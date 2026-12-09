@@ -37,3 +37,67 @@ jobs:
 
       - name: Build GUI Binary
         run: go build -v -o anti-gui${{ matrix.os == 'windows-latest' && '.exe' || '' }} ./cmd/anti-gui
+
+  desktop-frontend:
+    name: Desktop Frontend
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npx tsc --noEmit
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Upload desktop dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-dist
+          path: desktop/dist
+          retention-days: 1
+
+  desktop-tauri-check:
+    name: Desktop Tauri Check (Windows)
+    needs: desktop-frontend
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: desktop/src-tauri
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Download desktop dist
+        uses: actions/download-artifact@v4
+        with:
+          name: desktop-dist
+          path: desktop/dist
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+
+      - name: Cargo check
+        run: cargo check --locked --all-targets || cargo check --all-targets
+
+      - name: Cargo test
+        run: cargo test
