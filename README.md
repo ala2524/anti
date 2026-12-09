@@ -29,7 +29,7 @@ go build -o agyred .
 cp agyred ~/.local/bin/agyred
 ```
 
-Requires **Go 1.22+** to build. Runs on **macOS**, **Linux**, and **Windows**.
+Requires **Go 1.26+** to build. Runs on **macOS**, **Linux**, and **Windows**.
 
 ```bash
 agyred help
