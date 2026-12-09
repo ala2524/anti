@@ -644,6 +644,7 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/config", a.handleConfig)
 	mux.HandleFunc("POST /api/config", a.handleConfig)
 	mux.HandleFunc("POST /api/install-path", a.handleInstallPath)
+	mux.HandleFunc("POST /api/uninstall-path", a.handleUninstallPath)
 	mux.HandleFunc("POST /api/shutdown", a.handleShutdown)
 }
 
@@ -1249,6 +1250,39 @@ func (a *App) handleInstallPath(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"installed":       true,
+		"changed":         changed,
+		"path_target_dir": targetDir,
+		"message":         msg,
+	})
+}
+
+func (a *App) handleUninstallPath(w http.ResponseWriter, r *http.Request) {
+	a.refreshPortableState()
+
+	a.mu.RLock()
+	targetDir := a.portableRoot
+	if a.antiPath != "" {
+		targetDir = filepath.Dir(a.antiPath)
+	}
+	a.mu.RUnlock()
+
+	if strings.TrimSpace(targetDir) == "" {
+		writeError(w, http.StatusBadRequest, "PATH'ten kaldırılacak klasör bulunamadı")
+		return
+	}
+
+	changed, err := removeDirFromUserPath(targetDir)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	msg := "Zaten kullanıcı PATH ortam değişkeninde bulunmuyordu."
+	if changed {
+		msg = "Kullanıcı PATH ortam değişkeninden kaldırıldı. Değişiklik yeni açılacak terminallerde geçerli olur."
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"installed":       false,
 		"changed":         changed,
 		"path_target_dir": targetDir,
 		"message":         msg,

@@ -200,4 +200,19 @@ func TestPathEnvHelpers(t *testing.T) {
 	if changedAgain {
 		t.Fatalf("expected idempotent prepend when already present, got %q", again)
 	}
+
+	// Remove removes matching entry (case-insensitive) and preserves other entries.
+	removed, changedRemoved := removeDirFromPath(next, strings.ToUpper(dir), true)
+	if !changedRemoved {
+		t.Fatalf("expected removeDirFromPath to report changed=true")
+	}
+	if pathContainsDir(removed, dir, true) || !pathContainsDir(removed, other, true) {
+		t.Fatalf("unexpected PATH after remove: %q", removed)
+	}
+
+	// Removing last remaining entry returns empty string.
+	empty, changedLast := removeDirFromPath(removed, other, true)
+	if !changedLast || empty != "" {
+		t.Fatalf("expected empty PATH after removing last entry, got %q (changed=%v)", empty, changedLast)
+	}
 }

@@ -101,6 +101,49 @@ func installDirToUserPath(dir string) (bool, error) {
 	return true, nil
 }
 
+func removeDirFromUserPath(dir string) (bool, error) {
+	clean := normalizePathEntry(dir)
+	if clean == "" {
+		return false, fmt.Errorf("hedef klasör boş")
+	}
+
+	cur, valType, err := readUserPathWindows()
+	if err != nil {
+		return false, fmt.Errorf("kullanıcı PATH okunamadı: %w", err)
+	}
+
+	next, changed := removeDirFromPath(cur, clean, true)
+	if !changed {
+		return false, nil
+	}
+
+	k, err := registry.OpenKey(registry.CURRENT_USER, `Environment`, registry.QUERY_VALUE|registry.SET_VALUE)
+	if err != nil {
+		return false, fmt.Errorf("kayıt defteri Environment açılamadı: %w", err)
+	}
+	defer k.Close()
+
+	if next == "" {
+		if err := k.DeleteValue("Path"); err != nil && !errors.Is(err, registry.ErrNotExist) {
+			return false, fmt.Errorf("PATH silinemedi: %w", err)
+		}
+	} else if valType == registry.SZ {
+		if err := k.SetStringValue("Path", next); err != nil {
+			return false, fmt.Errorf("PATH güncellenemedi: %w", err)
+		}
+	} else {
+		if err := k.SetExpandStringValue("Path", next); err != nil {
+			return false, fmt.Errorf("PATH güncellenemedi: %w", err)
+		}
+	}
+
+	if procPath, ok := removeDirFromPath(os.Getenv("PATH"), clean, true); ok {
+		_ = os.Setenv("PATH", procPath)
+	}
+	broadcastEnvChange()
+	return true, nil
+}
+
 func broadcastEnvChange() {
 	envPtr, err := syscall.UTF16PtrFromString("Environment")
 	if err != nil {

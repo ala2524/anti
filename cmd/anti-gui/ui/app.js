@@ -28,6 +28,7 @@
     btnDismissPathAlert: document.getElementById("btnDismissPathAlert"),
     pathStatusBadge: document.getElementById("pathStatusBadge"),
     btnInstallPathCard: document.getElementById("btnInstallPathCard"),
+    btnUninstallPathCard: document.getElementById("btnUninstallPathCard"),
     cmdSearch: document.getElementById("cmdSearch"),
     commandsContainer: document.getElementById("commandsContainer"),
     inlineFormContainer: document.getElementById("inlineFormContainer"),
@@ -150,6 +151,7 @@
     if (!info.path_supported) {
       els.pathAlert.classList.add("hidden");
       els.btnInstallPathCard.classList.add("hidden");
+      els.btnUninstallPathCard.classList.add("hidden");
       els.pathStatusBadge.textContent = info.path_installed ? "PATH'te mevcut" : "Manuel (Unix)";
       els.pathStatusBadge.className = info.path_installed ? "badge badge-portable" : "badge badge-muted";
       return;
@@ -158,6 +160,7 @@
     if (info.path_installed) {
       els.pathAlert.classList.add("hidden");
       els.btnInstallPathCard.classList.add("hidden");
+      els.btnUninstallPathCard.classList.remove("hidden");
       els.pathStatusBadge.textContent = "Kurulu (PATH aktif)";
       els.pathStatusBadge.className = "badge badge-portable";
       return;
@@ -166,6 +169,7 @@
     els.pathStatusBadge.textContent = "Kurulu Değil";
     els.pathStatusBadge.className = "badge badge-standard";
     els.btnInstallPathCard.classList.remove("hidden");
+    els.btnUninstallPathCard.classList.add("hidden");
 
     if (info.anti_found && !state.pathAlertDismissed) {
       els.pathAlertDir.textContent = info.path_target_dir || info.portable_root || "-";
@@ -178,6 +182,7 @@
   async function installPathEnv() {
     els.btnInstallPath.disabled = true;
     els.btnInstallPathCard.disabled = true;
+    els.btnUninstallPathCard.disabled = true;
     const prevText = els.btnInstallPath.textContent;
     els.btnInstallPath.textContent = "Kuruluyor…";
     try {
@@ -192,6 +197,29 @@
       els.btnInstallPath.textContent = prevText;
       els.btnInstallPath.disabled = false;
       els.btnInstallPathCard.disabled = false;
+      els.btnUninstallPathCard.disabled = false;
+    }
+  }
+
+  async function uninstallPathEnv() {
+    els.btnInstallPath.disabled = true;
+    els.btnInstallPathCard.disabled = true;
+    els.btnUninstallPathCard.disabled = true;
+    const prevText = els.btnUninstallPathCard.textContent;
+    els.btnUninstallPathCard.textContent = "Kaldırılıyor…";
+    try {
+      const res = await apiJSON("/api/uninstall-path", { method: "POST" });
+      state.pathAlertDismissed = false;
+      await loadInfo();
+      showBanner(res.message || "PATH ortam değişkeninden kaldırıldı.", true);
+      setTimeout(() => showBanner(""), 5000);
+    } catch (err) {
+      showBanner(`PATH kaldırma başarısız: ${err.message}`);
+    } finally {
+      els.btnUninstallPathCard.textContent = prevText;
+      els.btnInstallPath.disabled = false;
+      els.btnInstallPathCard.disabled = false;
+      els.btnUninstallPathCard.disabled = false;
     }
   }
 
@@ -858,6 +886,7 @@
 
   els.btnInstallPath.addEventListener("click", installPathEnv);
   els.btnInstallPathCard.addEventListener("click", installPathEnv);
+  els.btnUninstallPathCard.addEventListener("click", uninstallPathEnv);
   els.btnDismissPathAlert.addEventListener("click", () => {
     state.pathAlertDismissed = true;
     els.pathAlert.classList.add("hidden");
