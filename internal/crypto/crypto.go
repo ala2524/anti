@@ -17,10 +17,12 @@ import (
 	"github.com/ala2524/agyred/internal/paths"
 )
 
-const (
-	versionPrefix = "agyred_enc_v1:"
-	legacyPrefix  = "agm_enc_v1:"
-)
+const versionPrefix = "anti_enc_v1:"
+
+var legacyPrefixes = []string{
+	"agyred_enc_v1:",
+	"agm_enc_v1:",
+}
 
 // MasterKey is a 32-byte AES-256 key.
 type MasterKey []byte
@@ -155,9 +157,14 @@ func DecryptValue(key MasterKey, value string) (string, error) {
 	if strings.HasPrefix(value, versionPrefix) {
 		payload = value[len(versionPrefix):]
 		hasPrefix = true
-	} else if strings.HasPrefix(value, legacyPrefix) {
-		payload = value[len(legacyPrefix):]
-		hasPrefix = true
+	} else {
+		for _, prefix := range legacyPrefixes {
+			if strings.HasPrefix(value, prefix) {
+				payload = value[len(prefix):]
+				hasPrefix = true
+				break
+			}
+		}
 	}
 
 	parts := strings.Split(payload, ":")

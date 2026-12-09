@@ -5,6 +5,7 @@ package credstore
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -72,9 +73,13 @@ func writeWindowsCredentialTarget(target, user, payload string) error {
 		// Retry once after deleting an existing entry in case Persist attributes differ.
 		_, _, _ = procCredDeleteW.Call(uintptr(unsafe.Pointer(targetPtr)), uintptr(credTypeGeneric), 0)
 		r, _, callErr = procCredWriteW.Call(uintptr(unsafe.Pointer(&cred)), 0)
-		if r == 0 {
-			return fmt.Errorf("CredWrite: %w", callErr)
-		}
+	}
+	runtime.KeepAlive(targetPtr)
+	runtime.KeepAlive(userPtr)
+	runtime.KeepAlive(blob)
+	runtime.KeepAlive(&cred)
+	if r == 0 {
+		return fmt.Errorf("CredWrite: %w", callErr)
 	}
 	return nil
 }

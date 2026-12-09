@@ -89,7 +89,7 @@ var aliasCmd = &cobra.Command{
 			return nil
 		}
 		if len(args) == 1 {
-			return fmt.Errorf("usage: agyred alias <name> <email>")
+			return fmt.Errorf("usage: anti alias <name> <email>")
 		}
 		name := strings.TrimSpace(args[0])
 		email := strings.TrimSpace(args[1])
@@ -321,7 +321,7 @@ var doctorCmd = &cobra.Command{
 		if err != nil {
 			checks = append(checks, check{"accounts", false, false, err.Error()})
 		} else if len(accounts) == 0 {
-			checks = append(checks, check{"accounts", false, true, "0 — run agyred login"})
+			checks = append(checks, check{"accounts", false, true, "0 — run anti login"})
 		} else {
 			checks = append(checks, check{"accounts", true, false, fmt.Sprintf("%d", len(accounts))})
 		}

@@ -9,7 +9,8 @@ import (
 
 func TestEnsureAndLoadMasterKey(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("AGYRED_DATA_DIR", dir)
+	t.Setenv("ANTI_DATA_DIR", dir)
+	t.Setenv("AGYRED_DATA_DIR", "")
 	t.Setenv("AGM_DATA_DIR", "")
 	t.Setenv("ANTIGRAVITY_AGENT_DIR", "")
 
@@ -49,7 +50,8 @@ func TestEnsureAndLoadMasterKey(t *testing.T) {
 
 func TestEnsureMasterKeyDoesNotOverwriteCorruptFile(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("AGYRED_DATA_DIR", dir)
+	t.Setenv("ANTI_DATA_DIR", dir)
+	t.Setenv("AGYRED_DATA_DIR", "")
 	t.Setenv("AGM_DATA_DIR", "")
 	t.Setenv("ANTIGRAVITY_AGENT_DIR", "")
 
@@ -95,14 +97,17 @@ func TestEncryptDecryptRoundTripAndLegacy(t *testing.T) {
 		t.Fatalf("got %q, want %q", dec, plaintext)
 	}
 
-	// Legacy agm_enc_v1: prefix
-	legacy := legacyPrefix + strings.TrimPrefix(enc, versionPrefix)
-	decLegacy, err := DecryptValue(key, legacy)
-	if err != nil {
-		t.Fatalf("DecryptValue(legacy prefix): %v", err)
-	}
-	if decLegacy != plaintext {
-		t.Fatalf("got %q, want %q", decLegacy, plaintext)
+	// Legacy prefixes (agyred_enc_v1:, agm_enc_v1:)
+	rawCipher := strings.TrimPrefix(enc, versionPrefix)
+	for _, prefix := range legacyPrefixes {
+		legacy := prefix + rawCipher
+		decLegacy, err := DecryptValue(key, legacy)
+		if err != nil {
+			t.Fatalf("DecryptValue(%s): %v", prefix, err)
+		}
+		if decLegacy != plaintext {
+			t.Fatalf("%s: got %q, want %q", prefix, decLegacy, plaintext)
+		}
 	}
 
 	// Unprefixed iv:tag:ct
@@ -142,8 +147,10 @@ func TestDecryptValueRejectsMalformedAndZeroIV(t *testing.T) {
 	if _, err := DecryptValue(key, versionPrefix+"corrupt"); err == nil {
 		t.Fatal("expected error for malformed prefixed ciphertext")
 	}
-	if _, err := DecryptValue(key, legacyPrefix+"corrupt"); err == nil {
-		t.Fatal("expected error for malformed legacy prefixed ciphertext")
+	for _, prefix := range legacyPrefixes {
+		if _, err := DecryptValue(key, prefix+"corrupt"); err == nil {
+			t.Fatalf("expected error for malformed legacy prefixed ciphertext (%s)", prefix)
+		}
 	}
 
 	// Invalid tag length

@@ -37,16 +37,34 @@ func userHomeDir() string {
 	return ""
 }
 
+var (
+	dataDirEnvKeys = []string{"ANTI_DATA_DIR", "AGYRED_DATA_DIR", "AGM_DATA_DIR", "ANTIGRAVITY_AGENT_DIR"}
+	dbPathEnvKeys  = []string{"ANTI_DB_PATH", "AGYRED_DB_PATH", "AGM_DB_PATH"}
+)
+
 func hasDataDirOverride() bool {
-	return envPath("AGYRED_DATA_DIR") != "" ||
-		envPath("AGM_DATA_DIR") != "" ||
-		envPath("ANTIGRAVITY_AGENT_DIR") != ""
+	for _, key := range dataDirEnvKeys {
+		if envPath(key) != "" {
+			return true
+		}
+	}
+	return false
 }
 
-// AgentDir is the local data directory for agyred.
-// Override: AGYRED_DATA_DIR, AGM_DATA_DIR, or ANTIGRAVITY_AGENT_DIR.
+// HasDBPathOverride reports whether an explicit DB path environment variable is set.
+func HasDBPathOverride() bool {
+	for _, key := range dbPathEnvKeys {
+		if envPath(key) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// AgentDir is the local data directory for anti.
+// Override: ANTI_DATA_DIR, AGYRED_DATA_DIR, AGM_DATA_DIR, or ANTIGRAVITY_AGENT_DIR.
 func AgentDir() string {
-	for _, key := range []string{"AGYRED_DATA_DIR", "AGM_DATA_DIR", "ANTIGRAVITY_AGENT_DIR"} {
+	for _, key := range dataDirEnvKeys {
 		if v := envPath(key); v != "" {
 			return v
 		}
@@ -66,13 +84,12 @@ func EnsureAgentDir() (string, error) {
 	return dir, nil
 }
 
-// CloudAccountsDBPath is the DB path used by this CLI (always under AgentDir unless AGYRED_DB_PATH or AGM_DB_PATH).
+// CloudAccountsDBPath is the DB path used by this CLI (always under AgentDir unless ANTI_DB_PATH, AGYRED_DB_PATH, or AGM_DB_PATH).
 func CloudAccountsDBPath() string {
-	if db := envPath("AGYRED_DB_PATH"); db != "" {
-		return db
-	}
-	if db := envPath("AGM_DB_PATH"); db != "" {
-		return db
+	for _, key := range dbPathEnvKeys {
+		if db := envPath(key); db != "" {
+			return db
+		}
 	}
 	return filepath.Join(AgentDir(), DBName)
 }
@@ -171,7 +188,7 @@ func uniqueStrings(dirs []string) []string {
 
 // FindDBPath returns an existing DB, or empty if none (use EnsureStore to create).
 func FindDBPath() string {
-	for _, key := range []string{"AGYRED_DB_PATH", "AGM_DB_PATH"} {
+	for _, key := range dbPathEnvKeys {
 		if db := envPath(key); db != "" {
 			if fileExists(db) {
 				return db

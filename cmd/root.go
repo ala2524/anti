@@ -13,11 +13,11 @@ import (
 var Version = "dev"
 
 var RootCmd = &cobra.Command{
-	Use:     "agyred",
-	Aliases: []string{"agm"},
+	Use:     "anti",
+	Aliases: []string{"agyred", "agm"},
 	Version: Version,
-	Short:   "agyred — multi-account CLI for Antigravity (agy / IDE / desktop)",
-	Long: `agyred — multi-account CLI for Antigravity (agy / IDE / desktop)
+	Short:   "anti — multi-account CLI for Antigravity (agy / IDE / desktop)",
+	Long: `anti — multi-account CLI for Antigravity (agy / IDE / desktop)
 
 Data: ~/.antigravity-agent/`,
 	SilenceErrors: true,

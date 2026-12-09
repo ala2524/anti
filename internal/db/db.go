@@ -74,7 +74,7 @@ func EnsureStore() error {
 func resolveDBPath() string {
 	dbPath := paths.CloudAccountsDBPath()
 	// Prefer an already-existing foreign path if env not set and we found one elsewhere
-	if os.Getenv("AGYRED_DB_PATH") == "" && os.Getenv("AGM_DB_PATH") == "" {
+	if !paths.HasDBPathOverride() {
 		if found := paths.FindDBPath(); found != "" {
 			dbPath = found
 		}
@@ -591,8 +591,12 @@ func ImportRawAccounts(inputPath string) (int, error) {
 
 // InjectTokenIntoStateDB writes unified OAuth into state.vscdb for product "ide".
 func InjectTokenIntoStateDB(account *Account, product string) error {
-	if account.Token == nil {
-		return fmt.Errorf("no decrypted token for %s", account.Email)
+	if account == nil || account.Token == nil {
+		email := ""
+		if account != nil {
+			email = account.Email
+		}
+		return fmt.Errorf("no decrypted token for %s", email)
 	}
 	dbPath := paths.FindStateDB(product)
 	if dbPath == "" {

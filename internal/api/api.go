@@ -59,21 +59,24 @@ func getUrlQuota() string    { return decryptPolyBytes(encUrlQuota) }
 func getUrlProject() string  { return decryptPolyBytes(encUrlProject) }
 func getOAuthScopes() string { return decryptPolyBytes(encOAuthScopes) }
 
-func getClientID() string {
-	if v := os.Getenv("AGYRED_CLIENT_ID"); v != "" {
-		return v
+func firstEnv(keys ...string) string {
+	for _, k := range keys {
+		if v := os.Getenv(k); v != "" {
+			return v
+		}
 	}
-	if v := os.Getenv("AGM_CLIENT_ID"); v != "" {
+	return ""
+}
+
+func getClientID() string {
+	if v := firstEnv("ANTI_CLIENT_ID", "AGYRED_CLIENT_ID", "AGM_CLIENT_ID"); v != "" {
 		return v
 	}
 	return decryptPolyBytes(encClientID)
 }
 
 func getClientSecret() string {
-	if v := os.Getenv("AGYRED_CLIENT_SECRET"); v != "" {
-		return v
-	}
-	if v := os.Getenv("AGM_CLIENT_SECRET"); v != "" {
+	if v := firstEnv("ANTI_CLIENT_SECRET", "AGYRED_CLIENT_SECRET", "AGM_CLIENT_SECRET"); v != "" {
 		return v
 	}
 	return decryptPolyBytes(encClientSecret)

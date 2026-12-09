@@ -10,7 +10,10 @@ import (
 func isolateAliasesDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	t.Setenv("AGYRED_DATA_DIR", dir)
+	t.Setenv("ANTI_DATA_DIR", dir)
+	t.Setenv("AGYRED_DATA_DIR", "")
+	t.Setenv("AGM_DATA_DIR", "")
+	t.Setenv("ANTIGRAVITY_AGENT_DIR", "")
 	return dir
 }
 

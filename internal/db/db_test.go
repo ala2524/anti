@@ -15,8 +15,10 @@ func setupTestEnv(t *testing.T) (dir string, dbPath string) {
 	t.Helper()
 	dir = t.TempDir()
 	dbPath = filepath.Join(dir, "cloud_accounts.db")
-	t.Setenv("AGYRED_DATA_DIR", dir)
-	t.Setenv("AGYRED_DB_PATH", dbPath)
+	t.Setenv("ANTI_DATA_DIR", dir)
+	t.Setenv("ANTI_DB_PATH", dbPath)
+	t.Setenv("AGYRED_DATA_DIR", "")
+	t.Setenv("AGYRED_DB_PATH", "")
 	t.Setenv("AGM_DATA_DIR", "")
 	t.Setenv("AGM_DB_PATH", "")
 	t.Setenv("ANTIGRAVITY_AGENT_DIR", "")
@@ -114,8 +116,8 @@ func TestExportAndImportRawAccountsWithNullQuota(t *testing.T) {
 
 	// Import into a second fresh DB store.
 	dir2 := t.TempDir()
-	t.Setenv("AGYRED_DATA_DIR", dir2)
-	t.Setenv("AGYRED_DB_PATH", filepath.Join(dir2, "cloud_accounts.db"))
+	t.Setenv("ANTI_DATA_DIR", dir2)
+	t.Setenv("ANTI_DB_PATH", filepath.Join(dir2, "cloud_accounts.db"))
 	// Copy master key so imported row can be decrypted in the second store too.
 	mkBytes, err := os.ReadFile(filepath.Join(dir, ".mk"))
 	if err != nil {
@@ -195,6 +197,14 @@ func TestInjectTokenAtPathBackupAndContents(t *testing.T) {
 	_ = conn.Close()
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	// Nil account and nil token must fail cleanly without panicking.
+	if err := InjectTokenIntoStateDB(nil, "ide"); err == nil {
+		t.Fatal("expected error for nil account")
+	}
+	if err := InjectTokenIntoStateDB(&Account{Email: "nil@example.com"}, "ide"); err == nil {
+		t.Fatal("expected error for nil token")
 	}
 
 	// Invalid token must fail BEFORE creating/overwriting backup or mutating DB.

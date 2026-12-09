@@ -33,4 +33,4 @@ jobs:
         run: go test -v ./...
 
       - name: Build Binary
-        run: go build -v -o agyred${{ matrix.os == 'windows-latest' && '.exe' || '' }} .
+        run: go build -v -o anti${{ matrix.os == 'windows-latest' && '.exe' || '' }} .

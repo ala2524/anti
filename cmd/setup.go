@@ -30,7 +30,7 @@ var initCmd = &cobra.Command{
 		fmt.Printf("  data dir: %s\n", paths.AgentDir())
 		fmt.Printf("  database: %s\n", paths.CloudAccountsDBPath())
 		fmt.Printf("  master key: %s\n", paths.MasterKeyPath())
-		fmt.Println("\nNext: agyred login  |  agyred import-cli  |  agyred import-ide")
+		fmt.Println("\nNext: anti login  |  anti import-cli  |  anti import-ide")
 		return nil
 	},
 }
@@ -55,7 +55,7 @@ var loginCmd = &cobra.Command{
 		}
 		fmt.Printf("Logged in as %s\n", acc.Email)
 		if acc.Quota != nil {
-			fmt.Println("Quota snapshot stored. Run: agyred info " + acc.Email)
+			fmt.Println("Quota snapshot stored. Run: anti info " + acc.Email)
 		}
 		return nil
 	},

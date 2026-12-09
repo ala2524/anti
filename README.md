@@ -1,4 +1,4 @@
-# agyred
+# anti
 
 Multi-account CLI for [Antigravity](https://antigravity.google/) products:
 
@@ -9,7 +9,7 @@ Multi-account CLI for [Antigravity](https://antigravity.google/) products:
 Manage Google accounts, quotas, and session switching from a single static binary. Own encrypted local store — no other apps required for login or account management.
 
 **Module:** [`github.com/ala2524/agyred`](https://github.com/ala2524/agyred)  
-*(Maintained by [@ala2524](https://github.com/ala2524), based on `agm`)*
+*(Maintained by [@ala2524](https://github.com/ala2524), previously `agyred` / `agm`. The CLI binary is `anti`, while the Go module and repository URL remain `github.com/ala2524/agyred`.)*
 
 ---
 
@@ -19,32 +19,36 @@ Manage Google accounts, quotas, and session switching from a single static binar
 go install github.com/ala2524/agyred@latest
 ```
 
+*(Note: `go install` places the binary under `$(go env GOPATH)/bin` named `agyred`; build from a clone with `-o anti` to install it as `anti`.)*
+
 Or from a clone of this repository:
 
 ```bash
 git clone https://github.com/ala2524/agyred.git
 cd agyred
-go build -o agyred .
+go build -o anti .
 # optional: install to PATH
-cp agyred ~/.local/bin/agyred
+cp anti ~/.local/bin/anti
 ```
 
 Requires **Go 1.26+** to build. Runs on **macOS**, **Linux**, and **Windows**.
 
 ```bash
-agyred help
+anti help
 ```
 
-*(Note: `agm` is registered as a command alias for complete backward compatibility)*
+*(Note: `agyred` and `agm` are registered as command aliases for complete backward compatibility)*
 
 ### Environment
 
 | Variable | Purpose |
 |----------|---------|
-| `AGYRED_DATA_DIR` | Data directory (default `~/.antigravity-agent`) |
-| `AGYRED_DB_PATH` | Full path to `cloud_accounts.db` |
-| `AGM_DATA_DIR` | Backward-compatible alias for `AGYRED_DATA_DIR` |
-| `AGM_DB_PATH` | Backward-compatible alias for `AGYRED_DB_PATH` |
+| `ANTI_DATA_DIR` | Data directory (default `~/.antigravity-agent`) |
+| `ANTI_DB_PATH` | Full path to `cloud_accounts.db` |
+| `AGYRED_DATA_DIR` | Backward-compatible alias for `ANTI_DATA_DIR` |
+| `AGYRED_DB_PATH` | Backward-compatible alias for `ANTI_DB_PATH` |
+| `AGM_DATA_DIR` | Legacy alias for `ANTI_DATA_DIR` |
+| `AGM_DB_PATH` | Legacy alias for `ANTI_DB_PATH` |
 | `ANTIGRAVITY_AGENT_DIR` | Legacy alias for agent data directory |
 
 ---
@@ -52,10 +56,10 @@ agyred help
 ## Quick start
 
 ```bash
-agyred init                          # create local store (also automatic)
-agyred login                         # add a Google account via browser OAuth
-agyred list
-agyred switch you@gmail.com --target agy
+anti init                          # create local store (also automatic)
+anti login                         # add a Google account via browser OAuth
+anti list
+anti switch you@gmail.com --target agy
 ```
 
 ---
@@ -65,8 +69,8 @@ agyred switch you@gmail.com --target agy
 ### Browser OAuth (recommended)
 
 ```bash
-agyred login
-# alias: agyred add
+anti login
+# alias: anti add
 ```
 
 1. Listens on `http://localhost:8888` (falls back through `8892` if busy)
@@ -79,26 +83,26 @@ Run once per Google account.
 
 | Command | Source |
 |---------|--------|
-| `agyred import-cli` | OS credential store used by **agy** |
-| `agyred import-ide` | Antigravity IDE `state.vscdb` |
+| `anti import-cli` | OS credential store used by **agy** |
+| `anti import-ide` | Antigravity IDE `state.vscdb` |
 
-Imports the **currently active** session only. For additional accounts, use `agyred login` or switch the product session and import again.
+Imports the **currently active** session only. For additional accounts, use `anti login` or switch the product session and import again.
 
 ### Backup / restore
 
 ```bash
-agyred export accounts_backup.json
-agyred import-backup accounts_backup.json
+anti export accounts_backup.json
+anti import-backup accounts_backup.json
 ```
 
-Exports keep fields **encrypted**. Restoring on another machine needs the same master key (`.mk`). Prefer `agyred login` on a fresh machine.
+Exports keep fields **encrypted**. Restoring on another machine needs the same master key (`.mk`). Prefer `anti login` on a fresh machine.
 
 ---
 
 ## Switching accounts
 
 ```bash
-agyred switch <email|alias|partial> [--target agy|ide|all]
+anti switch <email|alias|partial> [--target agy|ide|all]
 ```
 
 | Target | Product | Behavior |
@@ -108,9 +112,9 @@ agyred switch <email|alias|partial> [--target agy|ide|all]
 | `all` (default) | All surfaces | Applies `agy` → `ide` |
 
 ```bash
-agyred switch work --target agy
-agyred switch you@gmail.com -t ide
-agyred switch personal --target=all
+anti switch work --target agy
+anti switch you@gmail.com -t ide
+anti switch personal --target=all
 ```
 
 Expired access tokens are refreshed automatically when a refresh token is available.
@@ -118,10 +122,10 @@ Expired access tokens are refreshed automatically when a refresh token is availa
 ### Aliases
 
 ```bash
-agyred alias work you@gmail.com
-agyred switch work --target agy
-agyred alias          # list
-agyred unalias work
+anti alias work you@gmail.com
+anti switch work --target agy
+anti alias          # list
+anti unalias work
 ```
 
 ---
@@ -129,17 +133,17 @@ agyred unalias work
 ## Everyday usage
 
 ```bash
-agyred list                       # accounts + quota summary (tags: cli / ide)
-agyred info you@gmail.com         # per-model quotas
-agyred status                     # active account snapshot
-agyred refresh you@gmail.com
-agyred refresh-all
-agyred validate                   # refresh expired tokens only
-agyred sync                       # local DB vs IDE vs CLI credentials
-agyred doctor                     # diagnostics
-agyred watch --interval 15        # live list
-agyred remove you@gmail.com
-agyred auto-switch --min 40 --model claude
+anti list                       # accounts + quota summary (tags: cli / ide)
+anti info you@gmail.com         # per-model quotas
+anti status                     # active account snapshot
+anti refresh you@gmail.com
+anti refresh-all
+anti validate                   # refresh expired tokens only
+anti sync                       # local DB vs IDE vs CLI credentials
+anti doctor                     # diagnostics
+anti watch --interval 15        # live list
+anti remove you@gmail.com
+anti auto-switch --min 40 --model claude
 ```
 
 ---
@@ -162,13 +166,13 @@ Created automatically on first use.
 ## How switching works
 
 ```plaintext
-  agyred login / import-*
+  anti login / import-*
            │
            ▼
    ~/.antigravity-agent/
      cloud_accounts.db
            │
-           │  agyred switch --target …
+           │  anti switch --target …
      ┌─────┴─────┐
      ▼           ▼
     agy         IDE
@@ -194,7 +198,7 @@ Restarting IDE/desktop after `switch` is best-effort. Token injection still appl
 
 ## Security
 
-- Tokens encrypted at rest with **AES-256-GCM** (`agyred_enc_v1:…`, also transparently decrypts legacy `agm_enc_v1:…`)
+- Tokens encrypted at rest with **AES-256-GCM** (`anti_enc_v1:…`, also transparently decrypts legacy `agyred_enc_v1:…` and `agm_enc_v1:…`)
 - Master key in `.mk` — keep `~/.antigravity-agent` private (`0700` / `0600`)
 - Do not commit `.mk`, databases, or export files
 - Uses the public Antigravity OAuth client (same as the official apps)
@@ -227,15 +231,15 @@ Restarting IDE/desktop after `switch` is best-effort. Token injection still appl
 
 | Issue | Fix |
 |-------|-----|
-| Missing database / master key | `agyred init` or `agyred login` |
+| Missing database / master key | `anti init` or `anti login` |
 | OAuth never completes | Free ports `8888`–`8892`; allow localhost |
-| `import-cli` fails | Sign into `agy` once, or use `agyred login` |
+| `import-cli` fails | Sign into `agy` once, or use `anti login` |
 | IDE switch finds no DB | Open Antigravity IDE once |
-| Empty quotas | `agyred refresh <email>` |
-| Expired tokens | `agyred validate` |
+| Empty quotas | `anti refresh <email>` |
+| Expired tokens | `anti validate` |
 
 ```bash
-agyred doctor
+anti doctor
 ```
 
 ---
@@ -245,7 +249,7 @@ agyred doctor
 ```bash
 go test ./...
 go vet ./...
-go build -o agyred .
+go build -o anti .
 ```
 
 ```plaintext

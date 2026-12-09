@@ -19,9 +19,11 @@ import (
 func isolateStoreEnv(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
+	t.Setenv("ANTI_DATA_DIR", dir)
 	t.Setenv("AGYRED_DATA_DIR", dir)
 	t.Setenv("AGM_DATA_DIR", dir)
 	t.Setenv("ANTIGRAVITY_AGENT_DIR", dir)
+	t.Setenv("ANTI_DB_PATH", "")
 	t.Setenv("AGYRED_DB_PATH", "")
 	t.Setenv("AGM_DB_PATH", "")
 	return dir
@@ -340,16 +342,35 @@ func TestDoctorChecks(t *testing.T) {
 		t.Fatalf("doctor on healthy isolated store failed: %v", err)
 	}
 
-	// Point AGYRED_DATA_DIR to an existing regular file so EnsureStore fails.
+	// Point ANTI_DATA_DIR to an existing regular file so EnsureStore fails.
 	filePath := filepath.Join(t.TempDir(), "not-a-dir")
 	if err := os.WriteFile(filePath, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("ANTI_DATA_DIR", filePath)
 	t.Setenv("AGYRED_DATA_DIR", filePath)
 	t.Setenv("AGM_DATA_DIR", filePath)
 	t.Setenv("ANTIGRAVITY_AGENT_DIR", filePath)
 	if err := doctorCmd.RunE(doctorCmd, nil); err == nil {
 		t.Fatal("expected doctor to return error when data dir is a file")
+	}
+}
+
+func TestRootCommandMetadataAndAliases(t *testing.T) {
+	if RootCmd.Use != "anti" {
+		t.Errorf("RootCmd.Use = %q, want %q", RootCmd.Use, "anti")
+	}
+	if len(RootCmd.Aliases) != 2 || RootCmd.Aliases[0] != "agyred" || RootCmd.Aliases[1] != "agm" {
+		t.Errorf("RootCmd.Aliases = %v, want [agyred agm]", RootCmd.Aliases)
+	}
+	if !strings.HasPrefix(RootCmd.Short, "anti ") {
+		t.Errorf("RootCmd.Short = %q, expected prefix 'anti '", RootCmd.Short)
+	}
+	if !strings.HasPrefix(RootCmd.Long, "anti ") {
+		t.Errorf("RootCmd.Long = %q, expected prefix 'anti '", RootCmd.Long)
+	}
+	if !strings.Contains(RootCmd.UsageString(), "anti [command]") {
+		t.Errorf("RootCmd.UsageString() missing 'anti [command]':\n%s", RootCmd.UsageString())
 	}
 }
 

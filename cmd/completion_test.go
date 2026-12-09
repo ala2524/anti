@@ -12,9 +12,11 @@ import (
 func TestCompleteAccountsAndAliases(t *testing.T) {
 	// Isolate the test run by using a temporary directory for data
 	tmpDir := t.TempDir()
+	t.Setenv("ANTI_DATA_DIR", tmpDir)
 	t.Setenv("AGYRED_DATA_DIR", tmpDir)
 	t.Setenv("AGM_DATA_DIR", tmpDir)
 	t.Setenv("ANTIGRAVITY_AGENT_DIR", tmpDir)
+	t.Setenv("ANTI_DB_PATH", "")
 	t.Setenv("AGYRED_DB_PATH", "")
 	t.Setenv("AGM_DB_PATH", "")
 

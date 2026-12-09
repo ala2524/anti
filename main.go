@@ -1,4 +1,4 @@
-// agyred — multi-account CLI for Antigravity (agy / IDE / desktop).
+// anti — multi-account CLI for Antigravity (agy / IDE / desktop).
 package main
 
 import (

@@ -50,13 +50,13 @@ jobs:
           GOOS: ${{ matrix.os }}
           GOARCH: ${{ matrix.arch }}
         run: |
-          OUTPUT_NAME="agyred-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.suffix }}"
+          OUTPUT_NAME="anti-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.suffix }}"
           go build -trimpath -ldflags="-s -w" -o "dist/${OUTPUT_NAME}" .
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: agyred-${{ matrix.os }}-${{ matrix.arch }}
+          name: anti-${{ matrix.os }}-${{ matrix.arch }}
           path: dist/*
 
   publish:

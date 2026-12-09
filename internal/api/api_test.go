@@ -17,8 +17,10 @@ import (
 func setupAPITestDB(t *testing.T) {
 	t.Helper()
 	dir := t.TempDir()
-	t.Setenv("AGYRED_DATA_DIR", dir)
-	t.Setenv("AGYRED_DB_PATH", filepath.Join(dir, "cloud_accounts.db"))
+	t.Setenv("ANTI_DATA_DIR", dir)
+	t.Setenv("ANTI_DB_PATH", filepath.Join(dir, "cloud_accounts.db"))
+	t.Setenv("AGYRED_DATA_DIR", "")
+	t.Setenv("AGYRED_DB_PATH", "")
 	t.Setenv("AGM_DATA_DIR", "")
 	t.Setenv("AGM_DB_PATH", "")
 	t.Setenv("ANTIGRAVITY_AGENT_DIR", "")

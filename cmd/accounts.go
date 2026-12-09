@@ -46,8 +46,8 @@ func runList() error {
 	}
 	if len(accounts) == 0 {
 		fmt.Println("No accounts yet.")
-		fmt.Println("  agyred login        — browser OAuth")
-		fmt.Println("  agyred import-ide   — pull from signed-in Antigravity IDE")
+		fmt.Println("  anti login        — browser OAuth")
+		fmt.Println("  anti import-ide   — pull from signed-in Antigravity IDE")
 		return nil
 	}
 
@@ -142,7 +142,7 @@ var infoCmd = &cobra.Command{
 			fmt.Println()
 		}
 		if acc.Quota == nil || len(acc.Quota.Models) == 0 {
-			fmt.Println("No quota data. Run: agyred refresh " + acc.Email)
+			fmt.Println("No quota data. Run: anti refresh " + acc.Email)
 			return nil
 		}
 		fmt.Printf("\n%-12s %-48s %6s  %s\n", "PROVIDER", "MODEL", "SCORE", "RESET")
@@ -197,7 +197,7 @@ var statusCmd = &cobra.Command{
 			active = &accounts[0]
 		}
 		if active == nil {
-			fmt.Println("No accounts. Run: agyred login")
+			fmt.Println("No accounts. Run: anti login")
 			return nil
 		}
 		fmt.Printf("Active Account: %s\n", active.Email)
@@ -235,7 +235,7 @@ func switchAccountToTarget(acc *db.Account, tgt target.Target) error {
 		return fmt.Errorf("account is nil")
 	}
 	if acc.Token == nil {
-		return fmt.Errorf("could not decrypt token for %s (run agyred doctor)", acc.Email)
+		return fmt.Errorf("could not decrypt token for %s (run anti doctor)", acc.Email)
 	}
 	if db.IsTokenExpired(acc.Token) {
 		fmt.Println("Token expired; refreshing…")
@@ -358,7 +358,7 @@ var refreshAllCmd = &cobra.Command{
 			return err
 		}
 		if len(accounts) == 0 {
-			fmt.Println("No accounts. Run: agyred login")
+			fmt.Println("No accounts. Run: anti login")
 			return nil
 		}
 		fmt.Printf("Starting bulk refresh for %d accounts...\n\n", len(accounts))
@@ -395,7 +395,7 @@ var validateCmd = &cobra.Command{
 			return err
 		}
 		if len(accounts) == 0 {
-			fmt.Println("No accounts. Run: agyred login")
+			fmt.Println("No accounts. Run: anti login")
 			return nil
 		}
 		fmt.Println("Validating all account tokens...")
@@ -451,7 +451,7 @@ var syncCmd = &cobra.Command{
 		activeIDE := db.GetActiveForTarget(string(target.IDE))
 		cliSet := map[string]*db.Account{}
 		if len(accounts) == 0 {
-			fmt.Println("Local accounts: (none) — agyred login")
+			fmt.Println("Local accounts: (none) — anti login")
 		} else {
 			fmt.Println("Local accounts:")
 			for i := range accounts {
@@ -482,7 +482,7 @@ var syncCmd = &cobra.Command{
 			if _, ok := cliSet[ideEmail]; ok {
 				fmt.Println("  Present in local DB.")
 			} else {
-				fmt.Println("  Not in local DB — run: agyred import-ide")
+				fmt.Println("  Not in local DB — run: anti import-ide")
 			}
 		}
 
@@ -509,13 +509,13 @@ var syncCmd = &cobra.Command{
 			}
 			if email == "" {
 				fmt.Println("\nCLI (agy) credential store: present (email unknown)")
-				fmt.Println("  Run: agyred import-cli")
+				fmt.Println("  Run: anti import-cli")
 			} else {
 				fmt.Printf("\nCLI (agy) credential store: %s\n", email)
 				if _, ok := cliSet[email]; ok {
 					fmt.Println("  Present in local DB.")
 				} else {
-					fmt.Println("  Not in local DB — run: agyred import-cli")
+					fmt.Println("  Not in local DB — run: anti import-cli")
 				}
 			}
 		}

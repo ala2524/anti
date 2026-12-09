@@ -94,8 +94,26 @@ func TestIsIDEProcessSafety(t *testing.T) {
 			want: false,
 		},
 		{
+			name: "anti excluded",
+			proc: procInfo{pid: 203, ppid: 1, exePath: "/usr/local/bin/anti"},
+			goos: "linux",
+			want: false,
+		},
+		{
+			name: "anti windows release binary excluded",
+			proc: procInfo{pid: 205, ppid: 1, exePath: `C:\bin\anti-windows-amd64.exe`},
+			goos: "windows",
+			want: false,
+		},
+		{
 			name: "agyred excluded",
-			proc: procInfo{pid: 203, ppid: 1, exePath: "/usr/local/bin/agyred"},
+			proc: procInfo{pid: 206, ppid: 1, exePath: "/usr/local/bin/agyred"},
+			goos: "linux",
+			want: false,
+		},
+		{
+			name: "agm excluded",
+			proc: procInfo{pid: 207, ppid: 1, exePath: "/usr/local/bin/agm"},
 			goos: "linux",
 			want: false,
 		},

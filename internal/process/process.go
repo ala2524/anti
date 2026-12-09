@@ -309,12 +309,17 @@ func isIDEExecutable(exePath, cmdline, goos string) bool {
 	base := strings.ToLower(filepath.Base(slash))
 	baseNoExt := strings.TrimSuffix(base, ".exe")
 
-	// Exclude manager, agyred itself, and agy CLI.
+	// Exclude manager, anti (and legacy agyred/agm) itself, and agy CLI.
+	// Note: check exact/separator-prefixed "anti" so "antigravity*" is not excluded.
 	if strings.Contains(slash, "antigravity manager") ||
 		strings.Contains(slash, "antigravitymanager") ||
 		strings.Contains(slash, "antigravity-manager") ||
 		strings.Contains(slash, ".antigravity-agent") ||
+		baseNoExt == "anti" ||
+		strings.HasPrefix(baseNoExt, "anti-") ||
+		strings.HasPrefix(baseNoExt, "anti_") ||
 		strings.HasPrefix(baseNoExt, "agyred") ||
+		baseNoExt == "agm" ||
 		baseNoExt == "agy" {
 		return false
 	}

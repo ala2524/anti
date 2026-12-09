@@ -10,9 +10,11 @@ import (
 func clearPathEnvs(t *testing.T) {
 	t.Helper()
 	for _, k := range []string{
+		"ANTI_DATA_DIR",
 		"AGYRED_DATA_DIR",
 		"AGM_DATA_DIR",
 		"ANTIGRAVITY_AGENT_DIR",
+		"ANTI_DB_PATH",
 		"AGYRED_DB_PATH",
 		"AGM_DB_PATH",
 	} {
@@ -26,18 +28,24 @@ func TestAgentDirPrecedence(t *testing.T) {
 	d1 := filepath.Join(t.TempDir(), "one")
 	d2 := filepath.Join(t.TempDir(), "two")
 	d3 := filepath.Join(t.TempDir(), "three")
+	d4 := filepath.Join(t.TempDir(), "four")
 
-	t.Setenv("ANTIGRAVITY_AGENT_DIR", d3)
+	t.Setenv("ANTIGRAVITY_AGENT_DIR", d4)
+	if got := AgentDir(); got != d4 {
+		t.Errorf("got %q, want %q", got, d4)
+	}
+
+	t.Setenv("AGM_DATA_DIR", d3)
 	if got := AgentDir(); got != d3 {
 		t.Errorf("got %q, want %q", got, d3)
 	}
 
-	t.Setenv("AGM_DATA_DIR", d2)
+	t.Setenv("AGYRED_DATA_DIR", d2)
 	if got := AgentDir(); got != d2 {
 		t.Errorf("got %q, want %q", got, d2)
 	}
 
-	t.Setenv("AGYRED_DATA_DIR", "  "+d1+string(filepath.Separator)+" ")
+	t.Setenv("ANTI_DATA_DIR", "  "+d1+string(filepath.Separator)+" ")
 	if got := AgentDir(); got != d1 {
 		t.Errorf("got %q, want %q", got, d1)
 	}
@@ -47,14 +55,15 @@ func TestCloudAccountsDBPathPrecedence(t *testing.T) {
 	clearPathEnvs(t)
 
 	dataDir := filepath.Join(t.TempDir(), "data")
-	t.Setenv("AGYRED_DATA_DIR", dataDir)
+	t.Setenv("ANTI_DATA_DIR", dataDir)
 	wantDefault := filepath.Join(dataDir, DBName)
 	if got := CloudAccountsDBPath(); got != wantDefault {
 		t.Errorf("default DB path = %q, want %q", got, wantDefault)
 	}
 
 	agmDB := filepath.Join(t.TempDir(), "agm.db")
-	agyDB := filepath.Join(t.TempDir(), "agy.db")
+	agyDB := filepath.Join(t.TempDir(), "agyred.db")
+	antiDB := filepath.Join(t.TempDir(), "anti.db")
 
 	t.Setenv("AGM_DB_PATH", agmDB)
 	if got := CloudAccountsDBPath(); got != agmDB {
@@ -64,6 +73,11 @@ func TestCloudAccountsDBPathPrecedence(t *testing.T) {
 	t.Setenv("AGYRED_DB_PATH", agyDB)
 	if got := CloudAccountsDBPath(); got != agyDB {
 		t.Errorf("AGYRED_DB_PATH = %q, want %q", got, agyDB)
+	}
+
+	t.Setenv("ANTI_DB_PATH", antiDB)
+	if got := CloudAccountsDBPath(); got != antiDB {
+		t.Errorf("ANTI_DB_PATH = %q, want %q", got, antiDB)
 	}
 }
 
@@ -75,20 +89,25 @@ func TestFindDBPathExplicitOverrideDoesNotFallThrough(t *testing.T) {
 	if err := os.WriteFile(existingAGM, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	missingAGY := filepath.Join(tmp, "missing-agyred.db")
-
-	t.Setenv("AGM_DB_PATH", existingAGM)
-	t.Setenv("AGYRED_DB_PATH", missingAGY)
-
-	if got := FindDBPath(); got != "" {
-		t.Fatalf("expected empty when explicit AGYRED_DB_PATH does not exist, got %q", got)
-	}
-
-	if err := os.WriteFile(missingAGY, []byte("y"), 0o600); err != nil {
+	existingAGY := filepath.Join(tmp, "agyred.db")
+	if err := os.WriteFile(existingAGY, []byte("y"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := FindDBPath(); got != missingAGY {
-		t.Fatalf("got %q, want %q", got, missingAGY)
+	missingAnti := filepath.Join(tmp, "missing-anti.db")
+
+	t.Setenv("AGM_DB_PATH", existingAGM)
+	t.Setenv("AGYRED_DB_PATH", existingAGY)
+	t.Setenv("ANTI_DB_PATH", missingAnti)
+
+	if got := FindDBPath(); got != "" {
+		t.Fatalf("expected empty when explicit ANTI_DB_PATH does not exist, got %q", got)
+	}
+
+	if err := os.WriteFile(missingAnti, []byte("z"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := FindDBPath(); got != missingAnti {
+		t.Fatalf("got %q, want %q", got, missingAnti)
 	}
 }
 
@@ -96,7 +115,7 @@ func TestDataDirOverrideIsolation(t *testing.T) {
 	clearPathEnvs(t)
 
 	isolated := filepath.Join(t.TempDir(), "isolated")
-	t.Setenv("AGYRED_DATA_DIR", isolated)
+	t.Setenv("ANTI_DATA_DIR", isolated)
 
 	if got := FindDBPath(); got != "" {
 		t.Errorf("expected empty FindDBPath in fresh isolated dir, got %q", got)
