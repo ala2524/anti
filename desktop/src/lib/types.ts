@@ -1,0 +1,148 @@
+export interface PortableConfig {
+  portable?: boolean;
+  data_dir?: string;
+}
+
+export interface PortableFileInfo {
+  name: string;
+  path: string;
+  exists: boolean;
+  size: number;
+  modified?: string;
+  is_dir?: boolean;
+}
+
+export interface InfoResponse {
+  gui_version: string;
+  gui_commit: string;
+  gui_build_date: string;
+  cli_version: string;
+  anti_path: string;
+  anti_found: boolean;
+  anti_error?: string;
+  portable: boolean;
+  portable_root: string;
+  data_dir: string;
+  config_path: string;
+  config: PortableConfig;
+  files: PortableFileInfo[];
+  path_installed: boolean;
+  path_target_dir?: string;
+  path_supported: boolean;
+}
+
+export interface CommandSpec {
+  name: string;
+  description: string;
+  category: string;
+  needs_args: boolean;
+  dangerous: boolean;
+  long_running: boolean;
+}
+
+export interface ArgSpec {
+  name: string;
+  required: boolean;
+  raw: string;
+}
+
+export interface FlagSpec {
+  name: string;
+  shorthand?: string;
+  type: string;
+  default?: string;
+  description: string;
+  options?: string[];
+  global?: boolean;
+}
+
+export interface CommandsResponse {
+  commands: CommandSpec[];
+  root_flags?: FlagSpec[];
+  updated_at: string;
+}
+
+export interface CommandDetail {
+  name: string;
+  description: string;
+  usage: string;
+  aliases?: string[];
+  args?: ArgSpec[];
+  flags?: FlagSpec[];
+  subcommands?: CommandSpec[];
+  needs_args: boolean;
+  dangerous: boolean;
+  long_running: boolean;
+  raw_help: string;
+}
+
+export interface AccountSummary {
+  email: string;
+  status?: string;
+  gem_pro?: string;
+  gem_flash?: string;
+  claude?: string;
+}
+
+export interface AccountsResponse {
+  accounts: AccountSummary[];
+  raw?: string;
+  error?: string;
+}
+
+export interface RunRequest {
+  command: string;
+  args?: string[];
+  flags?: Record<string, unknown>;
+  confirm?: boolean;
+}
+
+export interface RunResponse {
+  job_id: string;
+  command_line: string;
+}
+
+export interface JobEvent {
+  job_id?: string;
+  kind: "output" | "clear" | "done";
+  text?: string;
+  exit_code?: number;
+  error?: string;
+}
+
+export interface ConfigUpdateRequest {
+  portable?: boolean;
+  data_dir?: string;
+  create_marker?: boolean;
+}
+
+export interface ConfigUpdateResponse {
+  saved?: boolean;
+  portable: boolean;
+  portable_root: string;
+  data_dir: string;
+  config_path: string;
+  config: PortableConfig;
+  files: PortableFileInfo[];
+}
+
+export interface PathActionResponse {
+  installed: boolean;
+  changed: boolean;
+  path_target_dir: string;
+  message: string;
+}
+
+export type OpenFolderTarget = "data" | "portable";
+
+export interface OpenFolderResponse {
+  opened: string;
+}
+
+export interface StopJobResponse {
+  stopped: boolean;
+}
+
+export interface ShutdownResponse {
+  status: string;
+}
