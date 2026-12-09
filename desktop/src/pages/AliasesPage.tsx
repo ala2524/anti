@@ -419,27 +419,14 @@ export function AliasesPage({
                 </p>
               </div>
             </div>
-            {!bridge.isTauri() ? (
-              <a
-                href={bridge.getPortableBackupZipUrl()}
-                download
-                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-destructive/40 bg-surface px-3 text-xs font-medium text-foreground transition-colors hover:bg-destructive/10"
-              >
-                <FileArchive className="h-3.5 w-3.5 text-destructive" />
-                <span>Tam Yedeği (.zip) İndir</span>
-              </a>
-            ) : (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => void bridge.openFolder("data")}
-                className="gap-1.5"
-              >
-                <FileArchive className="h-3.5 w-3.5" />
-                <span>Veri Klasörünü Aç</span>
-              </Button>
-            )}
+            <a
+              href={bridge.getPortableBackupZipUrl()}
+              download
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-destructive/40 bg-surface px-3 text-xs font-medium text-foreground transition-colors hover:bg-destructive/10"
+            >
+              <FileArchive className="h-3.5 w-3.5 text-destructive" />
+              <span>Tam Yedeği (.zip) İndir</span>
+            </a>
           </div>
 
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">

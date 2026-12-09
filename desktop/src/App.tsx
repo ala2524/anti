@@ -479,7 +479,7 @@ export default function App() {
       void runCliCommand({
         command: "switch",
         args: [email],
-        flags: { target: "agy", "no-sync": true },
+        flags: { target: "cli", "no-sync": true },
         showOutputDrawer: false,
         onDone: (code) => {
           if (code === 0) {
@@ -650,6 +650,19 @@ export default function App() {
 
   const handleSelectCliCommandFromPalette = React.useCallback(
     (cmd: CommandSpec) => {
+      if (cmd.name === "login") {
+        setActiveTab("accounts");
+        void runCliCommand({
+          command: "login",
+          showOutputDrawer: true,
+          onDone: (code) => {
+            if (code === 0) {
+              void loadAccounts();
+            }
+          },
+        });
+        return;
+      }
       if (cmd.needs_args) {
         setSelectedCommandName(cmd.name);
         setActiveTab("commands");

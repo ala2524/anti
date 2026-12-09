@@ -354,22 +354,42 @@ export function AccountsPage({
   );
 
   const handleSwitch = (email: string, target: "agy" | "ide" | "all") => {
-    onSelectEmail(email);
-    const flags: Record<string, unknown> = { target };
-    if (target === "agy") {
-      flags["no-sync"] = true;
+    const cliTarget = target === "agy" ? "cli" : target;
+    const executeSwitch = () => {
+      onSelectEmail(email);
+      const flags: Record<string, unknown> = { target: cliTarget };
+      if (target === "agy") {
+        flags["no-sync"] = true;
+      }
+      runAndRefresh({
+        command: "switch",
+        args: [email],
+        flags,
+        showOutputDrawer: target !== "agy",
+        onDone: (code) => {
+          if (code === 0 && target === "agy") {
+            window.setTimeout(() => onReloadAccounts(true), 900);
+          }
+        },
+      });
+    };
+
+    if (target !== "agy" && appStatus?.running) {
+      onConfirm({
+        title:
+          target === "ide"
+            ? "Antigravity IDE Hesabı Değiştirilsin mi?"
+            : "CLI ve Antigravity IDE Hesabı Değiştirilsin mi?",
+        description: `Açık olan Antigravity IDE penceresi kapatılıp ${email} hesabıyla yeniden başlatılacak. Kaydedilmemiş açık işiniz varsa önce kaydedin.`,
+        commandPreview: `anti switch ${email} --target ${cliTarget}`,
+        confirmLabel: "Geç ve Yeniden Başlat",
+        variant: "destructive",
+        onConfirm: executeSwitch,
+      });
+      return;
     }
-    runAndRefresh({
-      command: "switch",
-      args: [email],
-      flags,
-      showOutputDrawer: target !== "agy",
-      onDone: (code) => {
-        if (code === 0 && target === "agy") {
-          window.setTimeout(() => onReloadAccounts(true), 900);
-        }
-      },
-    });
+
+    executeSwitch();
   };
 
   const handleRemove = (email: string) => {

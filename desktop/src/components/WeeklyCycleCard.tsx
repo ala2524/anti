@@ -1,5 +1,5 @@
 import * as React from "react";
-import { CalendarClock, Flame, Terminal } from "lucide-react";
+import { CalendarClock, ChevronDown, ChevronRight, Flame, Terminal } from "lucide-react";
 import { RiskBadge } from "@/components/RiskBadge";
 import {
   getAccountAuthState,
@@ -48,6 +48,7 @@ export function WeeklyCycleCard({
 }: WeeklyCycleCardProps) {
   const [group, setGroup] = React.useState<WarmupGroupChoice>("gemini");
   const [batch, setBatch] = React.useState<WarmupBatchChoice>("3");
+  const [showAutoWarmup, setShowAutoWarmup] = React.useState(false);
   const userPickedGroupRef = React.useRef(false);
 
   const stats = React.useMemo(() => {
@@ -181,32 +182,19 @@ export function WeeklyCycleCard({
             <option value="both">İkisi (Gemini+Claude)</option>
           </select>
 
-          <select
-            aria-label="Başlatılacak hesap sayısı"
-            value={batch}
-            onChange={(e) => setBatch(e.target.value as WarmupBatchChoice)}
-            className="h-7 rounded border border-border bg-surface-sunken px-2 text-[11px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          >
-            <option value="3">Maks 3 hesap</option>
-            <option value="5">Maks 5 hesap</option>
-            <option value="all">Tümü ({allTargetCount} hesap)</option>
-          </select>
-
           <Button
+            type="button"
             size="sm"
             variant="outline"
-            disabled={runningCommand || stats.unstarted.length === 0}
-            onClick={handleConfirmWarmup}
-            className="h-7 gap-1.5 border-destructive/40 px-2.5 text-[11px] text-foreground hover:bg-destructive/10"
+            onClick={() => setShowAutoWarmup((prev) => !prev)}
+            className="h-7 gap-1 border-warning/40 px-2.5 text-[11px] text-foreground hover:bg-warning/10"
           >
-            <Flame className="h-3 w-3 text-destructive" />
-            <span>
-              {stats.unstarted.length > 0
-                ? batch === "all"
-                  ? `Tümünü Başlat (${targetCount} · 60sn)`
-                  : `Haftalık Sayaçları Başlat (60sn · Maks ${targetCount})`
-                : `${group} Tümü Başlatıldı`}
-            </span>
+            {showAutoWarmup ? (
+              <ChevronDown className="h-3 w-3 text-warning" />
+            ) : (
+              <ChevronRight className="h-3 w-3 text-warning" />
+            )}
+            <span>Kontrollü Otomatik Başlatıcı (Orta-Yüksek Risk)</span>
           </Button>
         </div>
       </div>
@@ -239,12 +227,51 @@ export function WeeklyCycleCard({
               <span className="font-mono text-foreground">{acc.email}</span>
               <span className="inline-flex items-center gap-0.5 text-[10px] text-primary">
                 <Terminal className="h-2.5 w-2.5" />
-                {rb.hasLiveUsage ? "Başlatılmadı" : "Veri Yok"}
+                {rb.hasLiveUsage ? "CLI Geç · Başlatılmadı" : "CLI Geç · Veri Yok"}
               </span>
             </button>
           );
         })}
       </div>
+
+      {showAutoWarmup ? (
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2">
+          <p className="min-w-0 flex-1 text-[11px] leading-snug text-muted-foreground">
+            Resmi <code className="font-mono text-foreground">agy --print</code> ile her hesap için 1 hafif istek gönderir;{" "}
+            <strong className="text-foreground">60sn zorunlu bekleme + 429&apos;da anında durma</strong> korumalıdır.
+          </p>
+
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            <select
+              aria-label="Başlatılacak hesap sayısı"
+              value={batch}
+              onChange={(e) => setBatch(e.target.value as WarmupBatchChoice)}
+              className="h-7 rounded border border-border bg-surface-sunken px-2 text-[11px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              <option value="3">Maks 3 hesap</option>
+              <option value="5">Maks 5 hesap</option>
+              <option value="all">Tümü ({allTargetCount} hesap)</option>
+            </select>
+
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={runningCommand || stats.unstarted.length === 0}
+              onClick={handleConfirmWarmup}
+              className="h-7 gap-1.5 border-destructive/40 px-2.5 text-[11px] text-foreground hover:bg-destructive/10"
+            >
+              <Flame className="h-3 w-3 text-destructive" />
+              <span>
+                {stats.unstarted.length > 0
+                  ? batch === "all"
+                    ? `Tümünü Başlat (${targetCount} · 60sn)`
+                    : `Haftalık Sayaçları Başlat (60sn · Maks ${targetCount})`
+                  : `${group} Tümü Başlatıldı`}
+              </span>
+            </Button>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

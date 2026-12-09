@@ -72,15 +72,17 @@ anti switch you@gmail.com --target agy
 ### Browser OAuth (recommended)
 
 ```bash
-anti login
+anti login                         # interactive Google OAuth
+anti login you@gmail.com           # pre-fill email via Google login_hint (aliases also work)
+anti login you@gmail.com --tier pro
 # alias: anti add
 ```
 
 1. Listens on `http://localhost:8888` (falls back through `8892` if busy)
 2. Opens the browser for Google consent (offline access + refresh token)
-3. Stores encrypted tokens and a quota snapshot locally
+3. Stores encrypted tokens, detected plan tier, and a quota snapshot locally
 
-Run once per Google account.
+You can also pre-register a roster without passwords (`anti register you@gmail.com --tier plus`) to track pending accounts before signing in. Run `anti login` once per Google account.
 
 ### Import an existing Antigravity session
 
@@ -110,12 +112,12 @@ anti switch <email|alias|partial> [--target agy|ide|all]
 
 | Target | Product | Behavior |
 |--------|---------|----------|
-| `agy` (`cli`) | Antigravity CLI | Write OS credential store only (no GUI process restart) |
-| `ide` | Antigravity IDE | Inject OAuth into `state.vscdb`, restart IDE if found |
+| `agy` (`cli`) | Antigravity CLI | Write OS credential store only (no GUI process restart; add `--no-sync` to skip live `agy usage` refresh) |
+| `ide` | Antigravity IDE / 2.0 Desktop | Inject OAuth into `state.vscdb` (or update OS credential store for Antigravity 2.0), restart app if found |
 | `all` (default) | All surfaces | Applies `agy` → `ide` |
 
 ```bash
-anti switch work --target agy
+anti switch work --target cli --no-sync
 anti switch you@gmail.com -t ide
 anti switch personal --target=all
 ```
@@ -138,16 +140,19 @@ anti unalias work
 ```bash
 anti version                    # CLI version, commit, and build date
 anti list                       # accounts + quota summary (tags: cli / ide)
-anti info you@gmail.com         # per-model quotas
+anti list --json --live         # structured JSON with live 5h/weekly limits from `agy usage --json`
+anti info you@gmail.com         # per-model and 5h/weekly quotas
 anti status                     # active account snapshot
+anti tier you@gmail.com pro     # set plan tier (ultra|pro|student|plus|free|clear)
 anti refresh you@gmail.com
 anti refresh-all
-anti validate                   # refresh expired tokens only
+anti validate                   # refresh expired tokens and report pending/reauth accounts
 anti sync                       # local DB vs IDE vs CLI credentials
-anti doctor                     # diagnostics
-anti watch --interval 15        # live list
+anti doctor                     # diagnostics (CLI, IDE/2.0, store, DB)
+anti watch --interval 60        # live list (min 60s)
 anti remove you@gmail.com       # add -y/--yes to skip confirmation
-anti auto-switch --min 40 --model claude
+anti auto-switch --min 40 --group claude --prefer-tier
+anti warmup --group claude --dry-run   # opt-in paced initializer (middle-high risk; requires --delay >= 30s)
 ```
 
 ---
@@ -198,12 +203,11 @@ When Portable Mode or `--data-dir` is active, `anti` enforces strict isolation a
 
 ## Desktop GUI (`anti-gui.exe`)
 
-`anti-gui.exe` is a pure-Go standalone desktop control panel (zero external runtime dependencies) that wraps `anti.exe` with an app-mode local UI:
+`anti-gui.exe` is a pure-Go standalone desktop control panel (zero external runtime dependencies) with an embedded React + TypeScript + Tailwind UI that wraps `anti.exe`:
 
-- **Dynamic `--help` buttons & forms** — executes `anti --help` and `anti <cmd> --help` live to generate categorized command buttons, positional argument fields, flag inputs, and confirmation toggles (`-y`) automatically as commands evolve
-- **Live terminal output** — streams real-time command output with Stop, Copy, and Clear controls
-- **Account suggestions** — reads `anti list` for quick account selection
-- **Portable folder management** — inspects `anti-config.json`, `anti.portable`, `data/cloud_accounts.db`, `.mk`, and `aliases.json`, toggles portable config, and opens the active data folder
+- **Priority-ordered workflow** — `1. Kurulum & PATH` (one-click Windows User `PATH` setup & uninstall + portable folder controls), `2. Hesaplar & View Usage` (tier-sorted account list, live 5h & weekly usage/reset timers, 1-click CLI/IDE switch, passwordless account pool & sequential OAuth login), `3. Komut Merkezi` (dynamic `--help` buttons, parameter forms, live streaming terminal with Stop/Copy/Clear), and `4. Takma Ad & Yedek` (aliases + full `.zip` portable backup)
+- **Live Antigravity open/close sync** — monitors Antigravity IDE/2.0 process state every ~2s so manual open/close stays synchronized with GUI controls, and prompts before restarting an open IDE
+- **Safety guardrails & risk badges** — displays clear risk badges (`En Güvenli`, `Düşük Risk`, `Orta Risk`, `Orta-Yüksek Risk`), enforces 429 cooldowns & token reuse, and keeps opt-in `anti warmup` collapsed by default with `--delay >= 30s` pacing
 
 ```powershell
 .\anti-gui.exe                       # auto-detect anti.exe + portable config, open app window
@@ -262,19 +266,22 @@ Restarting IDE/desktop after `switch` is best-effort. Token injection still appl
 | Command | Description |
 |---------|-------------|
 | `init` | Create data dir, key, and empty DB |
-| `login` / `add` | Browser OAuth |
+| `login` / `add` | Browser OAuth (`anti login [email] [--tier ...]`) |
+| `register` | Pre-register email(s) without password for OAuth tracking |
 | `import-cli` / `import-agy` | Import from agy credential store |
 | `import-ide` | Import from IDE database |
-| `list` / `ls` | List accounts |
+| `list` / `ls` | List accounts (`--json`, `--live`) |
 | `info` / `status` | Details / snapshot |
-| `switch` | Apply account to product surface(s) |
+| `switch` | Apply account to product surface(s) (`cli\|agy\|ide\|all`) |
+| `tier` | Assign or clear plan tier (`ultra\|pro\|student\|plus\|free\|clear`) |
 | `refresh` / `refresh-all` / `validate` | Tokens & quotas |
 | `sync` / `doctor` | Status & diagnostics |
 | `remove` / `rm` | Delete local account |
 | `alias` / `unalias` | Shortcuts |
 | `export` / `import-backup` | Backup |
-| `auto-switch` | Best quota account |
-| `watch` | Live monitoring |
+| `auto-switch` | Best quota account (`--group`, `--prefer-tier`) |
+| `warmup` | Opt-in paced weekly cycle initializer (middle-high risk) |
+| `watch` | Live monitoring (`--interval >= 60`) |
 | `version` | Print version, commit, and build date |
 | `help` | Help |
 
@@ -313,7 +320,7 @@ go build -o anti-gui ./cmd/anti-gui
 Build a self-contained Windows `amd64` portable release bundle (`dist/anti-<Version>-windows-amd64/` and `dist/anti-<Version>-windows-amd64.zip`) from PowerShell 5.1+:
 
 ```powershell
-.\scripts\build-release.ps1 -Version v1.0.0
+.\scripts\build-release.ps1 -Version v1.0.1
 # Optional flags: -OutDir dist -SkipZip
 ```
 

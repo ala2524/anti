@@ -10,8 +10,39 @@ permissions:
   contents: write
 
 jobs:
+  build-ui:
+    name: Build Embedded GUI Frontend
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install & build frontend
+        run: |
+          npm ci
+          npx tsc --noEmit
+          npm run build
+
+      - name: Upload embedded UI
+        uses: actions/upload-artifact@v4
+        with:
+          name: embedded-ui
+          path: desktop/dist
+          retention-days: 1
+
   release:
     name: Build & Release Artifacts
+    needs: [build-ui]
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -38,6 +69,12 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      - name: Download fresh embedded UI
+        uses: actions/download-artifact@v4
+        with:
+          name: embedded-ui
+          path: cmd/anti-gui/ui
+
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
@@ -53,7 +90,7 @@ jobs:
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             VERSION="${{ github.ref_name }}"
           else
-            VERSION="v1.0.0-dev"
+            VERSION="v1.0.1-dev"
           fi
           COMMIT="$(git rev-parse --short HEAD || echo none)"
           BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -87,104 +124,9 @@ jobs:
           name: anti-${{ matrix.os }}-${{ matrix.arch }}
           path: dist/*
 
-  release-desktop:
-    name: Build Desktop App (Windows)
-    runs-on: windows-latest
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.26.x'
-          cache: true
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-          cache: 'npm'
-          cache-dependency-path: desktop/package-lock.json
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: desktop/src-tauri
-
-      - name: Build anti.exe CLI
-        shell: pwsh
-        run: |
-          if ("${{ github.ref }}" -like "refs/tags/v*") {
-            $Version = "${{ github.ref_name }}"
-          } else {
-            $Version = "v1.0.1-dev"
-          }
-          $Commit = (git rev-parse --short HEAD)
-          if ([string]::IsNullOrWhiteSpace($Commit)) { $Commit = "none" }
-          $BuildDate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-
-          New-Item -ItemType Directory -Force -Path dist/desktop-bin | Out-Null
-          $env:CGO_ENABLED = "0"
-          $env:GOOS = "windows"
-          $env:GOARCH = "amd64"
-          $LdFlags = "-s -w -X github.com/ala2524/anti/internal/version.Version=$Version -X github.com/ala2524/anti/internal/version.Commit=$Commit -X github.com/ala2524/anti/internal/version.BuildDate=$BuildDate"
-          go build -trimpath -ldflags $LdFlags -o dist/desktop-bin/anti.exe .
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-          "VERSION=$Version" >> $env:GITHUB_ENV
-          "ANTI_BUILD_COMMIT=$Commit" >> $env:GITHUB_ENV
-          "ANTI_BUILD_DATE=$BuildDate" >> $env:GITHUB_ENV
-
-      - name: Install & build desktop frontend
-        working-directory: desktop
-        run: |
-          npm ci
-          npx tsc --noEmit
-          npm run build
-
-      - name: Build Tauri desktop binary and NSIS installer
-        working-directory: desktop
-        run: npx tauri build
-
-      - name: Collect desktop release artifacts
-        shell: pwsh
-        run: |
-          $OutDir = "dist/desktop-release"
-          New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
-
-          $TauriExe = "desktop/src-tauri/target/release/anti.exe"
-          if (Test-Path $TauriExe) {
-            Copy-Item $TauriExe "$OutDir/anti-desktop-$($env:VERSION)-windows-amd64.exe"
-          } else {
-            throw "Missing Tauri executable at $TauriExe"
-          }
-
-          $NsisInstallers = Get-ChildItem -Path "desktop/src-tauri/target/release/bundle/nsis" -Filter "*.exe" -ErrorAction SilentlyContinue
-          foreach ($inst in $NsisInstallers) {
-            Copy-Item $inst.FullName "$OutDir/anti-desktop-$($env:VERSION)-windows-amd64-setup.exe"
-          }
-
-          $PortableDir = "dist/desktop-portable/anti-desktop-$($env:VERSION)-windows-amd64"
-          New-Item -ItemType Directory -Force -Path "$PortableDir/data" | Out-Null
-          Copy-Item "dist/desktop-bin/anti.exe" "$PortableDir/anti.exe"
-          Copy-Item $TauriExe "$PortableDir/anti-desktop.exe"
-          New-Item -ItemType File -Force -Path "$PortableDir/anti.portable" | Out-Null
-          [System.IO.File]::WriteAllText("$PortableDir/anti-config.json", "{`n  `"portable`": true,`n  `"data_dir`": `"data`"`n}`n", [System.Text.UTF8Encoding]::new($false))
-          Compress-Archive -Path $PortableDir -DestinationPath "$OutDir/anti-desktop-$($env:VERSION)-windows-amd64-portable.zip" -Force
-
-      - name: Upload Desktop Artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: anti-desktop-windows-amd64
-          path: dist/desktop-release/*
-
   publish:
     name: Publish GitHub Release
-    needs: [release, release-desktop]
+    needs: [release]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:

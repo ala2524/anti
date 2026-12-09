@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,10 +14,8 @@ func openAppWindow(url string) error {
 	switch runtime.GOOS {
 	case "windows":
 		return openWindowsAppWindow(url)
-	case "darwin":
-		return startDetached("open", url)
 	default:
-		return startDetached("xdg-open", url)
+		return openURLInDefaultBrowser(url)
 	}
 }
 
@@ -29,13 +26,7 @@ func openWindowsAppWindow(url string) error {
 			return nil
 		}
 	}
-	cmd := exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
-	hideConsoleWindow(cmd)
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("launch browser fallback: %w", err)
-	}
-	go func() { _ = cmd.Wait() }()
-	return nil
+	return openURLInDefaultBrowser(url)
 }
 
 func findWindowsAppBrowsers() []string {
