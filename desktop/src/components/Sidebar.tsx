@@ -117,16 +117,16 @@ export function Sidebar({
 
       {/* Bottom Status Card */}
       <div className="mt-4 space-y-2 rounded-lg border border-border bg-surface-elevated/60 p-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+        <div className="flex items-center justify-between gap-1.5">
+          <span className="whitespace-nowrap text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
             Aktif Oturum
           </span>
           <button
             type="button"
             onClick={() => onSelectTab("portable")}
-            className="focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring rounded"
+            className="shrink-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring rounded"
           >
-            <Badge variant={pathBadgeVariant} className="h-5 px-1.5 text-[10px]">
+            <Badge variant={pathBadgeVariant} className="h-5 whitespace-nowrap px-1.5 text-[10px]">
               {info?.path_installed ? (
                 <CheckCircle2 className="h-2.5 w-2.5" />
               ) : info?.path_supported ? (
