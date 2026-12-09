@@ -32,5 +32,8 @@ jobs:
       - name: Run Tests
         run: go test -v ./...
 
-      - name: Build Binary
+      - name: Build CLI Binary
         run: go build -v -o anti${{ matrix.os == 'windows-latest' && '.exe' || '' }} .
+
+      - name: Build GUI Binary
+        run: go build -v -o anti-gui${{ matrix.os == 'windows-latest' && '.exe' || '' }} ./cmd/anti-gui

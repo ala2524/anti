@@ -44,14 +44,42 @@ jobs:
           go-version: '1.26.x'
           cache: true
 
-      - name: Build artifact
+      - name: Build artifacts
         env:
           CGO_ENABLED: '0'
           GOOS: ${{ matrix.os }}
           GOARCH: ${{ matrix.arch }}
         run: |
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            VERSION="${{ github.ref_name }}"
+          else
+            VERSION="v1.0.0-dev"
+          fi
+          COMMIT="$(git rev-parse --short HEAD || echo none)"
+          BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
           OUTPUT_NAME="anti-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.suffix }}"
-          go build -trimpath -ldflags="-s -w" -o "dist/${OUTPUT_NAME}" .
+          ANTI_LDFLAGS="-s -w -X github.com/ala2524/agyred/internal/version.Version=${VERSION} -X github.com/ala2524/agyred/internal/version.Commit=${COMMIT} -X github.com/ala2524/agyred/internal/version.BuildDate=${BUILD_DATE}"
+          go build -trimpath -ldflags="${ANTI_LDFLAGS}" -o "dist/${OUTPUT_NAME}" .
+
+          GUI_OUTPUT_NAME="anti-gui-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.suffix }}"
+          GUI_LDFLAGS="-s -w -X main.Version=${VERSION} -X main.Commit=${COMMIT} -X main.BuildDate=${BUILD_DATE}"
+          if [[ "${{ matrix.os }}" == "windows" ]]; then
+            GUI_LDFLAGS="-H=windowsgui ${GUI_LDFLAGS}"
+          fi
+          go build -trimpath -ldflags="${GUI_LDFLAGS}" -o "dist/${GUI_OUTPUT_NAME}" ./cmd/anti-gui
+
+          if [[ "${{ matrix.os }}" == "windows" && "${{ matrix.arch }}" == "amd64" ]]; then
+            BUNDLE_NAME="anti-${VERSION}-windows-amd64"
+            BUNDLE_DIR="dist/portable-staging/${BUNDLE_NAME}"
+            mkdir -p "${BUNDLE_DIR}/data"
+            cp "dist/${OUTPUT_NAME}" "${BUNDLE_DIR}/anti.exe"
+            cp "dist/${GUI_OUTPUT_NAME}" "${BUNDLE_DIR}/anti-gui.exe"
+            : > "${BUNDLE_DIR}/anti.portable"
+            printf '{\n  "portable": true,\n  "data_dir": "data"\n}\n' > "${BUNDLE_DIR}/anti-config.json"
+            (cd dist/portable-staging && zip -r "../anti-${VERSION}-windows-amd64-portable.zip" "${BUNDLE_NAME}")
+            rm -rf dist/portable-staging
+          fi
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4

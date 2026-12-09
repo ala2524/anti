@@ -1,10 +1,14 @@
 /anti
 /anti.exe
+/anti-gui
+/anti-gui.exe
+/anti.portable
+/anti-config.json
 /agyred
 /agyred.exe
 /agm
 /agm.exe
-dist/
+/dist/
 *.test
 .DS_Store
 *.db
