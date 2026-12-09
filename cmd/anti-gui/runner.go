@@ -48,9 +48,12 @@ type InfoResponse struct {
 	Portable     bool               `json:"portable"`
 	PortableRoot string             `json:"portable_root"`
 	DataDir      string             `json:"data_dir"`
-	ConfigPath   string             `json:"config_path"`
-	Config       PortableConfig     `json:"config"`
-	Files        []PortableFileInfo `json:"files"`
+	ConfigPath    string             `json:"config_path"`
+	Config        PortableConfig     `json:"config"`
+	Files         []PortableFileInfo `json:"files"`
+	PathInstalled bool               `json:"path_installed"`
+	PathTargetDir string             `json:"path_target_dir,omitempty"`
+	PathSupported bool               `json:"path_supported"`
 }
 
 // CommandsResponse is returned by GET /api/commands.
@@ -640,6 +643,7 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/open-folder", a.handleOpenFolder)
 	mux.HandleFunc("GET /api/config", a.handleConfig)
 	mux.HandleFunc("POST /api/config", a.handleConfig)
+	mux.HandleFunc("POST /api/install-path", a.handleInstallPath)
 	mux.HandleFunc("POST /api/shutdown", a.handleShutdown)
 }
 
@@ -672,6 +676,14 @@ func (a *App) handleInfo(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	resp.Files = a.buildPortableFiles(resp.PortableRoot, resp.DataDir)
+	resp.PathSupported = pathInstallSupported()
+	if resp.AntiFound {
+		resp.PathTargetDir = filepath.Dir(resp.AntiPath)
+		resp.PathInstalled = isDirInUserPath(resp.PathTargetDir)
+	} else if resp.PortableRoot != "" {
+		resp.PathTargetDir = resp.PortableRoot
+		resp.PathInstalled = isDirInUserPath(resp.PathTargetDir)
+	}
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -1208,6 +1220,39 @@ func writeJSONFileAtomic(path string, v any) error {
 		return err
 	}
 	return nil
+}
+
+func (a *App) handleInstallPath(w http.ResponseWriter, r *http.Request) {
+	a.refreshPortableState()
+
+	a.mu.RLock()
+	targetDir := a.portableRoot
+	if a.antiPath != "" {
+		targetDir = filepath.Dir(a.antiPath)
+	}
+	a.mu.RUnlock()
+
+	if strings.TrimSpace(targetDir) == "" {
+		writeError(w, http.StatusBadRequest, "PATH'e eklenecek klasör bulunamadı")
+		return
+	}
+
+	changed, err := installDirToUserPath(targetDir)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	msg := "Zaten kullanıcı PATH ortam değişkeninde tanımlı."
+	if changed {
+		msg = "Kullanıcı PATH ortam değişkenine eklendi. Açık terminalleri yeniden başlatarak her yerden 'anti' yazabilirsiniz."
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"installed":       true,
+		"changed":         changed,
+		"path_target_dir": targetDir,
+		"message":         msg,
+	})
 }
 
 func (a *App) handleShutdown(w http.ResponseWriter, r *http.Request) {

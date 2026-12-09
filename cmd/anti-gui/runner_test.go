@@ -174,3 +174,30 @@ func TestConfigAndRunValidationHandlers(t *testing.T) {
 		t.Fatalf("expected 400 for unknown command, got %d (%s)", badRec.Code, badRec.Body.String())
 	}
 }
+
+func TestPathEnvHelpers(t *testing.T) {
+	sep := string(filepath.ListSeparator)
+	dir := filepath.Join(t.TempDir(), "anti-v1.0.1-windows-amd64")
+	other := filepath.Join(t.TempDir(), "anti-v1")
+
+	if pathContainsDir("", dir, true) {
+		t.Fatalf("empty PATH should not match")
+	}
+	if pathContainsDir(other, dir, true) {
+		t.Fatalf("prefix-similar dir %q should not falsely match %q", other, dir)
+	}
+
+	next, changed := prependDirToPath(other+sep, dir, true)
+	if !changed {
+		t.Fatalf("expected prependDirToPath to report changed=true")
+	}
+	if !pathContainsDir(next, dir, true) {
+		t.Fatalf("expected %q to contain %q", next, dir)
+	}
+
+	// Idempotent when already present (even with trailing separator or different case on case-insensitive mode).
+	again, changedAgain := prependDirToPath(next, strings.ToUpper(dir)+string(filepath.Separator), true)
+	if changedAgain {
+		t.Fatalf("expected idempotent prepend when already present, got %q", again)
+	}
+}

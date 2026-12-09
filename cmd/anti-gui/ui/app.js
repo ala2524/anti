@@ -11,6 +11,7 @@
     activeJobId: null,
     eventSource: null,
     searchQuery: "",
+    pathAlertDismissed: false,
   };
 
   const els = {
@@ -21,6 +22,12 @@
     btnRefreshCmds: document.getElementById("btnRefreshCmds"),
     btnShutdown: document.getElementById("btnShutdown"),
     bannerAlert: document.getElementById("bannerAlert"),
+    pathAlert: document.getElementById("pathAlert"),
+    pathAlertDir: document.getElementById("pathAlertDir"),
+    btnInstallPath: document.getElementById("btnInstallPath"),
+    btnDismissPathAlert: document.getElementById("btnDismissPathAlert"),
+    pathStatusBadge: document.getElementById("pathStatusBadge"),
+    btnInstallPathCard: document.getElementById("btnInstallPathCard"),
     cmdSearch: document.getElementById("cmdSearch"),
     commandsContainer: document.getElementById("commandsContainer"),
     inlineFormContainer: document.getElementById("inlineFormContainer"),
@@ -126,6 +133,8 @@
       showBanner("");
     }
 
+    renderPathStatus(info);
+
     // Config inputs
     const cfg = info.config || {};
     els.cfgPortable.checked = cfg.portable !== undefined ? Boolean(cfg.portable) : Boolean(info.portable);
@@ -135,6 +144,55 @@
     els.cfgMarker.checked = Boolean(markerFile && markerFile.exists);
 
     renderPortableFiles(info.files || []);
+  }
+
+  function renderPathStatus(info) {
+    if (!info.path_supported) {
+      els.pathAlert.classList.add("hidden");
+      els.btnInstallPathCard.classList.add("hidden");
+      els.pathStatusBadge.textContent = info.path_installed ? "PATH'te mevcut" : "Manuel (Unix)";
+      els.pathStatusBadge.className = info.path_installed ? "badge badge-portable" : "badge badge-muted";
+      return;
+    }
+
+    if (info.path_installed) {
+      els.pathAlert.classList.add("hidden");
+      els.btnInstallPathCard.classList.add("hidden");
+      els.pathStatusBadge.textContent = "Kurulu (PATH aktif)";
+      els.pathStatusBadge.className = "badge badge-portable";
+      return;
+    }
+
+    els.pathStatusBadge.textContent = "Kurulu Değil";
+    els.pathStatusBadge.className = "badge badge-standard";
+    els.btnInstallPathCard.classList.remove("hidden");
+
+    if (info.anti_found && !state.pathAlertDismissed) {
+      els.pathAlertDir.textContent = info.path_target_dir || info.portable_root || "-";
+      els.pathAlert.classList.remove("hidden");
+    } else {
+      els.pathAlert.classList.add("hidden");
+    }
+  }
+
+  async function installPathEnv() {
+    els.btnInstallPath.disabled = true;
+    els.btnInstallPathCard.disabled = true;
+    const prevText = els.btnInstallPath.textContent;
+    els.btnInstallPath.textContent = "Kuruluyor…";
+    try {
+      const res = await apiJSON("/api/install-path", { method: "POST" });
+      state.pathAlertDismissed = false;
+      await loadInfo();
+      showBanner(res.message || "PATH ortam değişkeni güncellendi.", true);
+      setTimeout(() => showBanner(""), 5000);
+    } catch (err) {
+      showBanner(`PATH kurulumu başarısız: ${err.message}`);
+    } finally {
+      els.btnInstallPath.textContent = prevText;
+      els.btnInstallPath.disabled = false;
+      els.btnInstallPathCard.disabled = false;
+    }
   }
 
   function renderPortableFiles(files) {
@@ -797,6 +855,13 @@
   });
 
   els.btnRefreshAccounts.addEventListener("click", loadAccounts);
+
+  els.btnInstallPath.addEventListener("click", installPathEnv);
+  els.btnInstallPathCard.addEventListener("click", installPathEnv);
+  els.btnDismissPathAlert.addEventListener("click", () => {
+    state.pathAlertDismissed = true;
+    els.pathAlert.classList.add("hidden");
+  });
 
   els.btnOpenFolder.addEventListener("click", async () => {
     try {

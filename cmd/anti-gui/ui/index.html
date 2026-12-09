@@ -36,6 +36,18 @@
 
     <div id="bannerAlert" class="banner-alert hidden" role="alert"></div>
 
+    <div id="pathAlert" class="path-alert hidden" role="alert">
+      <div class="path-alert-body">
+        <strong>İlk Kurulum Önerisi:</strong>
+        <span><code>anti</code> komutu henüz Windows ortam değişkenlerine (<code>PATH</code>) kurulu değil. Her klasörden doğrudan <code>anti</code> yazarak çalıştırmak için kurulumu tamamlayın:</span>
+        <code id="pathAlertDir" class="path-alert-dir">-</code>
+      </div>
+      <div class="path-alert-actions">
+        <button id="btnInstallPath" class="btn btn-primary btn-sm" type="button">PATH'e Kur</button>
+        <button id="btnDismissPathAlert" class="btn btn-secondary btn-sm" type="button">Şimdi Değil</button>
+      </div>
+    </div>
+
     <!-- Main Workspace -->
     <main class="workspace">
       <!-- Left Column: Commands, Inline Form, Portable Card -->
@@ -77,6 +89,11 @@
             <div class="meta-item">
               <span class="meta-label">Aktif Veri Klasörü:</span>
               <code id="metaDataDir">-</code>
+            </div>
+            <div class="meta-item path-meta-item">
+              <span class="meta-label">Ortam Değişkeni (PATH):</span>
+              <span id="pathStatusBadge" class="badge badge-muted">Kontrol ediliyor…</span>
+              <button id="btnInstallPathCard" class="btn btn-secondary btn-sm hidden" type="button">PATH'e Kur</button>
             </div>
           </div>
 
