@@ -278,3 +278,91 @@ func TestIsTokenExpired(t *testing.T) {
 		t.Fatal("token 5m in future should not be expired")
 	}
 }
+
+func TestNormalizeTierAndPersistence(t *testing.T) {
+	_, dbPath := setupTestEnv(t)
+
+	// Legacy table without tier column should migrate cleanly.
+	conn, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = conn.Exec(`CREATE TABLE accounts (id TEXT PRIMARY KEY, email TEXT NOT NULL, token_json TEXT NOT NULL)`)
+	_ = conn.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureStore(); err != nil {
+		t.Fatalf("EnsureStore: %v", err)
+	}
+
+	cases := []struct {
+		in   string
+		want string
+		ok   bool
+	}{
+		{"ultra", "ultra", true},
+		{"AI Ultra", "ultra", true},
+		{"ai-pro", "pro", true},
+		{"Öğrenci", "student", true},
+		{"AI_Plus", "plus", true},
+		{"Standart", "free", true},
+		{"clear", "", true},
+		{"", "", true},
+		{"enterprise", "", false},
+	}
+	for _, tc := range cases {
+		got, err := NormalizeTier(tc.in)
+		if (err == nil) != tc.ok {
+			t.Fatalf("NormalizeTier(%q) err=%v wantOK=%v", tc.in, err, tc.ok)
+		}
+		if err == nil && got != tc.want {
+			t.Fatalf("NormalizeTier(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	tok := &Token{AccessToken: "a", RefreshToken: "r", ExpiryTimestamp: time.Now().Unix() + 3600}
+	if err := UpsertAccount("tier@example.com", "Tier", "", tok, nil); err != nil {
+		t.Fatalf("UpsertAccount: %v", err)
+	}
+	if err := SetAccountTierIfEmpty("tier@example.com", "student"); err != nil {
+		t.Fatalf("SetAccountTierIfEmpty: %v", err)
+	}
+	acc, err := FindAccount("tier@example.com")
+	if err != nil || acc.Tier != "student" {
+		t.Fatalf("expected tier=student, got %+v err=%v", acc, err)
+	}
+
+	// SetAccountTierIfEmpty must not overwrite an existing non-empty tier.
+	if err := SetAccountTierIfEmpty("tier@example.com", "ultra"); err != nil {
+		t.Fatalf("SetAccountTierIfEmpty second: %v", err)
+	}
+	acc, _ = FindAccount("tier@example.com")
+	if acc.Tier != "student" {
+		t.Fatalf("SetAccountTierIfEmpty overwrote manual tier: got %q", acc.Tier)
+	}
+
+	// UpdateAccountTier overwrites and UpsertAccount preserves it.
+	if err := UpdateAccountTier("tier@example.com", "AI Ultra"); err != nil {
+		t.Fatalf("UpdateAccountTier: %v", err)
+	}
+	if err := UpsertAccount("tier@example.com", "Tier Updated", "", tok, nil); err != nil {
+		t.Fatalf("UpsertAccount preserve: %v", err)
+	}
+	acc, _ = FindAccount("tier@example.com")
+	if acc.Tier != "ultra" {
+		t.Fatalf("expected tier=ultra preserved after upsert, got %q", acc.Tier)
+	}
+
+	// Clearing works and missing account returns error.
+	if err := UpdateAccountTier("tier@example.com", "clear"); err != nil {
+		t.Fatalf("UpdateAccountTier clear: %v", err)
+	}
+	acc, _ = FindAccount("tier@example.com")
+	if acc.Tier != "" {
+		t.Fatalf("expected empty tier after clear, got %q", acc.Tier)
+	}
+	if err := UpdateAccountTier("missing@example.com", "pro"); err == nil {
+		t.Fatal("expected error for missing account")
+	}
+}

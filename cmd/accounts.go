@@ -48,6 +48,7 @@ func init() {
 	RootCmd.AddCommand(syncCmd)
 	removeCmd.Flags().BoolVarP(&removeYes, "yes", "y", false, "Skip confirmation prompt")
 	RootCmd.AddCommand(removeCmd)
+	RootCmd.AddCommand(tierCmd)
 }
 
 type listModelJSON struct {
@@ -62,6 +63,7 @@ type listAccountJSON struct {
 	ID                   string          `json:"id"`
 	Email                string          `json:"email"`
 	Name                 string          `json:"name,omitempty"`
+	Tier                 string          `json:"tier,omitempty"`
 	Status               string          `json:"status,omitempty"`
 	ActiveCLI            bool            `json:"active_cli"`
 	ActiveIDE            bool            `json:"active_ide"`
@@ -259,6 +261,7 @@ func runListWithWriter(w io.Writer, asJSON bool, live bool) error {
 				ID:                   a.ID,
 				Email:                a.Email,
 				Name:                 a.Name,
+				Tier:                 a.Tier,
 				Status:               strings.Join(tags, ","),
 				ActiveCLI:            activeCLI,
 				ActiveIDE:            activeIDEFlag,
@@ -373,6 +376,9 @@ var infoCmd = &cobra.Command{
 			return err
 		}
 		fmt.Printf("Account: %s\n", acc.Email)
+		if acc.Tier != "" {
+			fmt.Printf("Tier: %s\n", acc.Tier)
+		}
 		if acc.Token != nil {
 			exp := "unknown"
 			if acc.Token.ExpiryTimestamp > 0 {
@@ -802,6 +808,40 @@ var removeCmd = &cobra.Command{
 			return err
 		}
 		cmd.Printf("Removed %s\n", acc.Email)
+		return nil
+	},
+}
+
+var tierCmd = &cobra.Command{
+	Use:   "tier <email|alias> <ultra|pro|student|plus|free|clear>",
+	Short: "Set or clear account plan tier (ultra|pro|student|plus|free|clear)",
+	Args:  cobra.ExactArgs(2),
+	ValidArgsFunction: func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+		if len(args) == 0 {
+			return completeAccountsAndAliases(cmd, args, toComplete)
+		}
+		if len(args) == 1 {
+			return []string{"ultra", "pro", "student", "plus", "free", "clear"}, cobra.ShellCompDirectiveNoFileComp
+		}
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	},
+	RunE: func(cmd *cobra.Command, args []string) error {
+		acc, err := findAccount(args[0])
+		if err != nil {
+			return err
+		}
+		norm, err := db.NormalizeTier(args[1])
+		if err != nil {
+			return err
+		}
+		if err := db.UpdateAccountTier(acc.Email, norm); err != nil {
+			return err
+		}
+		if norm == "" {
+			cmd.Printf("Cleared tier for %s\n", acc.Email)
+		} else {
+			cmd.Printf("Set tier for %s -> %s\n", acc.Email, norm)
+		}
 		return nil
 	},
 }

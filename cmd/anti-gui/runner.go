@@ -186,6 +186,8 @@ type App struct {
 	jobs     map[string]*Job
 	jobOrder []string
 	jobSeq   atomic.Uint64
+
+	runSimpleAntiFn func(ctx context.Context, args ...string) (string, error)
 }
 
 func NewApp(cfg AppConfig) *App {
@@ -649,6 +651,7 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/commands", a.handleCommands)
 	mux.HandleFunc("GET /api/commands/{name}", a.handleCommandDetail)
 	mux.HandleFunc("GET /api/accounts", a.handleAccounts)
+	mux.HandleFunc("POST /api/account-tier", a.handleSetAccountTier)
 	mux.HandleFunc("GET /api/doctor", a.handleDoctor)
 	mux.HandleFunc("GET /api/app-status", a.handleAppStatus)
 	mux.HandleFunc("POST /api/app-control", a.handleAppControl)
@@ -1403,6 +1406,78 @@ func (a *App) handleAppControl(w http.ResponseWriter, r *http.Request) {
 		ExePath:      st.ExePath,
 		Available:    st.Available,
 		Message:      msg,
+	})
+}
+
+func normalizeGuiTier(raw string) (string, error) {
+	cleaned := strings.ToLower(strings.TrimSpace(raw))
+	switch cleaned {
+	case "", "none", "clear", "-":
+		return "", nil
+	case "ultra", "ai-ultra", "ai ultra", "ai_ultra":
+		return "ultra", nil
+	case "pro", "ai-pro", "ai pro", "ai_pro":
+		return "pro", nil
+	case "student", "ogrenci", "öğrenci", "edu":
+		return "student", nil
+	case "plus", "ai-plus", "ai plus", "ai_plus":
+		return "plus", nil
+	case "free", "standard", "standart", "basic":
+		return "free", nil
+	default:
+		return "", fmt.Errorf("geçersiz plan %q (ultra, pro, student, plus, free veya clear olmalı)", raw)
+	}
+}
+
+func (a *App) handleSetAccountTier(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Email string `json:"email"`
+		Tier  string `json:"tier"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
+		return
+	}
+	email := strings.TrimSpace(req.Email)
+	if email == "" {
+		writeError(w, http.StatusBadRequest, "email is required")
+		return
+	}
+	norm, err := normalizeGuiTier(req.Tier)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	tierArg := norm
+	if tierArg == "" {
+		tierArg = "clear"
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+
+	runFn := a.runSimpleAntiFn
+	if runFn == nil {
+		runFn = a.runSimpleAnti
+	}
+	out, err := runFn(ctx, "tier", email, tierArg)
+	if err != nil {
+		msg := strings.TrimSpace(StripANSI(out))
+		if msg == "" {
+			msg = err.Error()
+		}
+		if strings.Contains(msg, "not found") || strings.Contains(msg, "invalid tier") {
+			writeError(w, http.StatusBadRequest, msg)
+			return
+		}
+		writeError(w, http.StatusInternalServerError, msg)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":    true,
+		"email": email,
+		"tier":  norm,
 	})
 }
 

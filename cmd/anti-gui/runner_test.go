@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -268,5 +269,79 @@ func TestAppStatusAndControlHandlers(t *testing.T) {
 	mux.ServeHTTP(badRec, badCtrl)
 	if badRec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for invalid action, got %d (%s)", badRec.Code, badRec.Body.String())
+	}
+}
+
+func TestSetAccountTierHandler(t *testing.T) {
+	var calledArgs [][]string
+	app := &App{
+		jobs: make(map[string]*Job),
+		runSimpleAntiFn: func(ctx context.Context, args ...string) (string, error) {
+			calledArgs = append(calledArgs, append([]string{}, args...))
+			return "ok", nil
+		},
+	}
+	mux := http.NewServeMux()
+	app.registerRoutes(mux)
+
+	// Valid ultra
+	req := httptest.NewRequest(http.MethodPost, "/api/account-tier", strings.NewReader(`{"email":"u@example.com","tier":"ultra"}`))
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp["ok"] != true || resp["tier"] != "ultra" || resp["email"] != "u@example.com" {
+		t.Fatalf("unexpected response: %+v", resp)
+	}
+
+	// Valid student
+	reqStu := httptest.NewRequest(http.MethodPost, "/api/account-tier", strings.NewReader(`{"email":"s@example.com","tier":"student"}`))
+	recStu := httptest.NewRecorder()
+	mux.ServeHTTP(recStu, reqStu)
+	if recStu.Code != http.StatusOK {
+		t.Fatalf("expected 200 for student, got %d (%s)", recStu.Code, recStu.Body.String())
+	}
+
+	// Clear tier maps to "clear" arg and returns ""
+	reqClr := httptest.NewRequest(http.MethodPost, "/api/account-tier", strings.NewReader(`{"email":"s@example.com","tier":""}`))
+	recClr := httptest.NewRecorder()
+	mux.ServeHTTP(recClr, reqClr)
+	if recClr.Code != http.StatusOK {
+		t.Fatalf("expected 200 for clear, got %d (%s)", recClr.Code, recClr.Body.String())
+	}
+	var clrResp map[string]any
+	_ = json.Unmarshal(recClr.Body.Bytes(), &clrResp)
+	if clrResp["tier"] != "" {
+		t.Fatalf("expected empty tier after clear, got %+v", clrResp)
+	}
+
+	wantCalls := [][]string{
+		{"tier", "u@example.com", "ultra"},
+		{"tier", "s@example.com", "student"},
+		{"tier", "s@example.com", "clear"},
+	}
+	if !reflect.DeepEqual(calledArgs, wantCalls) {
+		t.Fatalf("calledArgs = %v, want %v", calledArgs, wantCalls)
+	}
+
+	// Missing email returns 400
+	reqNoEmail := httptest.NewRequest(http.MethodPost, "/api/account-tier", strings.NewReader(`{"email":"  ","tier":"pro"}`))
+	recNoEmail := httptest.NewRecorder()
+	mux.ServeHTTP(recNoEmail, reqNoEmail)
+	if recNoEmail.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for missing email, got %d", recNoEmail.Code)
+	}
+
+	// Invalid tier returns 400
+	reqBadTier := httptest.NewRequest(http.MethodPost, "/api/account-tier", strings.NewReader(`{"email":"u@example.com","tier":"vip"}`))
+	recBadTier := httptest.NewRecorder()
+	mux.ServeHTTP(recBadTier, reqBadTier)
+	if recBadTier.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid tier, got %d", recBadTier.Code)
 	}
 }

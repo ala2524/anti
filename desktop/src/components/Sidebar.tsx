@@ -23,6 +23,7 @@ import {
   NAV_ITEMS,
   formatRelativeReset,
   getEarliestResetTime,
+  getTierMeta,
   parseAccountStatusTags,
   type NavTabId,
 } from "@/components/shared";
@@ -187,6 +188,7 @@ export function Sidebar({
             onChange={(e) => onSortModeChange(e.target.value as AccountSortMode)}
             className="h-6 rounded border border-border bg-surface-sunken px-1.5 text-[10.5px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
+            <option value="tier">Plan (Ultra→Plus)</option>
             <option value="recommended">Önerilen</option>
             <option value="weekly">Haftalık ↓</option>
             <option value="five_hour">5 Saatlik ↓</option>
@@ -211,6 +213,7 @@ export function Sidebar({
               const h5 = acc.five_hour_remaining_pct;
               const wk = acc.weekly_remaining_pct;
               const resetLabel = formatRelativeReset(getEarliestResetTime(acc));
+              const tierMeta = getTierMeta(acc.tier);
 
               return (
                 <div
@@ -240,6 +243,16 @@ export function Sidebar({
                         {acc.email}
                       </p>
                       <div className="mt-1 flex flex-wrap items-center gap-1">
+                        {tierMeta ? (
+                          <span
+                            className={cn(
+                              "inline-flex h-4 items-center rounded border px-1 text-[9px] font-semibold uppercase tracking-wide",
+                              tierMeta.pillClass,
+                            )}
+                          >
+                            {tierMeta.shortLabel}
+                          </span>
+                        ) : null}
                         {isCli ? (
                           <Badge
                             variant="default"

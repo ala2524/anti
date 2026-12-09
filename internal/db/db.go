@@ -71,6 +71,7 @@ type Account struct {
 	Email     string
 	Name      string
 	AvatarURL string
+	Tier      string
 	LastUsed  int64
 	CreatedAt int64
 	IsActive  bool
@@ -78,6 +79,28 @@ type Account struct {
 	QuotaJSON string
 	Token     *Token
 	Quota     *Quota
+}
+
+// NormalizeTier validates and normalizes an account tier tag.
+// Accepted tiers: ultra, pro, student, plus, free, or empty/clear to remove.
+func NormalizeTier(raw string) (string, error) {
+	cleaned := strings.ToLower(strings.TrimSpace(raw))
+	switch cleaned {
+	case "", "none", "clear", "-":
+		return "", nil
+	case "ultra", "ai-ultra", "ai ultra", "ai_ultra":
+		return "ultra", nil
+	case "pro", "ai-pro", "ai pro", "ai_pro":
+		return "pro", nil
+	case "student", "ogrenci", "öğrenci", "edu":
+		return "student", nil
+	case "plus", "ai-plus", "ai plus", "ai_plus":
+		return "plus", nil
+	case "free", "standard", "standart", "basic":
+		return "free", nil
+	default:
+		return "", fmt.Errorf("invalid tier %q (valid: ultra, pro, student, plus, free, clear)", raw)
+	}
 }
 
 // EnsureStore creates the data dir, master key, and SQLite schema if missing.
@@ -147,7 +170,8 @@ func ensureSchema(dbPath string) error {
 			status TEXT DEFAULT 'active',
 			status_reason TEXT,
 			is_active INTEGER DEFAULT 0,
-			proxy_url TEXT
+			proxy_url TEXT,
+			tier TEXT DEFAULT ''
 		);
 		CREATE INDEX IF NOT EXISTS idx_accounts_email ON accounts(email);
 		CREATE TABLE IF NOT EXISTS settings (
@@ -201,6 +225,7 @@ func migrateAccountsSchema(conn *sql.DB) error {
 		{"status_reason", "TEXT"},
 		{"is_active", "INTEGER DEFAULT 0"},
 		{"proxy_url", "TEXT"},
+		{"tier", "TEXT DEFAULT ''"},
 	}
 	for _, m := range migrations {
 		if existing[m.col] {
@@ -233,7 +258,7 @@ func ListAccounts() ([]Account, error) {
 	}
 	defer conn.Close()
 
-	rows, err := conn.Query(`SELECT id, provider, email, COALESCE(name,''), COALESCE(avatar_url,''),
+	rows, err := conn.Query(`SELECT id, provider, email, COALESCE(name,''), COALESCE(avatar_url,''), COALESCE(tier,''),
 		COALESCE(last_used,0), COALESCE(created_at,0), COALESCE(is_active,0),
 		COALESCE(token_json,''), COALESCE(quota_json,'')
 		FROM accounts ORDER BY last_used DESC`)
@@ -248,7 +273,7 @@ func ListAccounts() ([]Account, error) {
 	for rows.Next() {
 		var a Account
 		var active int
-		if err := rows.Scan(&a.ID, &a.Provider, &a.Email, &a.Name, &a.AvatarURL,
+		if err := rows.Scan(&a.ID, &a.Provider, &a.Email, &a.Name, &a.AvatarURL, &a.Tier,
 			&a.LastUsed, &a.CreatedAt, &active, &a.TokenJSON, &a.QuotaJSON); err != nil {
 			return nil, err
 		}
@@ -439,6 +464,46 @@ func UpdateQuotaJSON(email string, quota *Quota) error {
 		return err
 	}
 	return updateColumn(email, "quota_json", enc)
+}
+
+// UpdateAccountTier sets or clears the plan tier tag for an account.
+func UpdateAccountTier(email, tier string) error {
+	norm, err := NormalizeTier(tier)
+	if err != nil {
+		return err
+	}
+	conn, _, err := openDB()
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	res, err := conn.Exec(`UPDATE accounts SET tier = ? WHERE email = ?`, norm, email)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("account %s not found", email)
+	}
+	return nil
+}
+
+// SetAccountTierIfEmpty sets tier only if the account does not already have one assigned.
+func SetAccountTierIfEmpty(email, tier string) error {
+	norm, err := NormalizeTier(tier)
+	if err != nil || norm == "" {
+		return err
+	}
+	conn, _, err := openDB()
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	_, err = conn.Exec(`UPDATE accounts SET tier = ? WHERE email = ? AND COALESCE(tier, '') = ''`, norm, email)
+	return err
 }
 
 func updateColumn(email, column, value string) error {

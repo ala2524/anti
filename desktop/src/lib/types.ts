@@ -101,10 +101,13 @@ export interface QuotaGroup {
   buckets: QuotaBucket[];
 }
 
+export type AccountTier = "ultra" | "pro" | "student" | "plus" | "free" | "";
+
 export interface AccountSummary {
   id?: string;
   email: string;
   name?: string;
+  tier?: AccountTier;
   status?: string;
   active_cli?: boolean;
   active_ide?: boolean;
@@ -213,4 +216,15 @@ export interface AppStatusResponse {
 
 export type AppControlAction = "start" | "stop" | "restart";
 
-export type AccountSortMode = "recommended" | "weekly" | "five_hour" | "expiry";
+export interface SetAccountTierResponse {
+  ok: boolean;
+  email: string;
+  tier: AccountTier;
+}
+
+export type AccountSortMode =
+  | "tier"
+  | "recommended"
+  | "weekly"
+  | "five_hour"
+  | "expiry";

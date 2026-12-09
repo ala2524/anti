@@ -11,7 +11,14 @@ import (
 	"github.com/ala2524/anti/internal/target"
 )
 
+var (
+	loginEmailHint string
+	loginTierTag   string
+)
+
 func init() {
+	loginCmd.Flags().StringVar(&loginEmailHint, "email", "", "Pre-fill Google login screen with this email (login_hint)")
+	loginCmd.Flags().StringVar(&loginTierTag, "tier", "", "Assign plan tier after login (ultra|pro|student|plus|free)")
 	RootCmd.AddCommand(initCmd)
 	RootCmd.AddCommand(loginCmd)
 	RootCmd.AddCommand(importIDECmd)
@@ -42,8 +49,21 @@ var loginCmd = &cobra.Command{
 	Short:   "Add a Google account (browser OAuth)",
 	Args:    cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		emailHint := loginEmailHint
+		if v, err := cmd.Flags().GetString("email"); err == nil {
+			emailHint = v
+		}
+		tierTag := loginTierTag
+		if v, err := cmd.Flags().GetString("tier"); err == nil {
+			tierTag = v
+		}
+		normTier, err := db.NormalizeTier(tierTag)
+		if err != nil {
+			return err
+		}
+
 		fmt.Println("Starting Google OAuth login…")
-		acc, err := api.LoginAndSave(func(u string) {
+		acc, err := api.LoginAndSaveWithHint(emailHint, func(u string) {
 			fmt.Println("Open this URL if the browser does not open:")
 			fmt.Println(u)
 			fmt.Println()
@@ -54,7 +74,15 @@ var loginCmd = &cobra.Command{
 		if acc == nil {
 			return fmt.Errorf("login completed without returning an account")
 		}
+		if normTier != "" {
+			if err := db.UpdateAccountTier(acc.Email, normTier); err == nil {
+				acc.Tier = normTier
+			}
+		}
 		fmt.Printf("Logged in as %s\n", acc.Email)
+		if acc.Tier != "" {
+			fmt.Printf("Tier: %s\n", acc.Tier)
+		}
 		if acc.Quota != nil {
 			fmt.Println("Quota snapshot stored. Run: anti info " + acc.Email)
 		}

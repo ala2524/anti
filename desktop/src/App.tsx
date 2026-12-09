@@ -23,6 +23,7 @@ import { useTheme } from "@/lib/theme";
 import type {
   AccountSortMode,
   AccountSummary,
+  AccountTier,
   AppControlAction,
   AppStatusResponse,
   CommandSpec,
@@ -46,7 +47,7 @@ export default function App() {
   const [loadingAccounts, setLoadingAccounts] = React.useState(true);
   const [accountsError, setAccountsError] = React.useState<string | null>(null);
   const [selectedEmail, setSelectedEmail] = React.useState<string | null>(null);
-  const [sortMode, setSortMode] = React.useState<AccountSortMode>("recommended");
+  const [sortMode, setSortMode] = React.useState<AccountSortMode>("tier");
 
   const [appStatus, setAppStatus] = React.useState<AppStatusResponse | null>(null);
   const [appBusy, setAppBusy] = React.useState(false);
@@ -176,6 +177,31 @@ export default function App() {
       }
     },
     [toast],
+  );
+
+  const handleSetAccountTier = React.useCallback(
+    async (email: string, tier: AccountTier) => {
+      try {
+        const res = await bridge.setAccountTier(email, tier);
+        setAccounts((prev) =>
+          prev.map((a) => (a.email === email ? { ...a, tier: res.tier } : a)),
+        );
+        void loadAccounts();
+        toast({
+          title: res.tier
+            ? `${email} → ${res.tier.toUpperCase()} olarak işaretlendi`
+            : `${email} plan etiketi temizlendi`,
+          variant: "success",
+        });
+      } catch (err) {
+        toast({
+          title: "Plan güncellenemedi",
+          description: err instanceof Error ? err.message : String(err),
+          variant: "destructive",
+        });
+      }
+    },
+    [loadAccounts, toast],
   );
 
   const handleControlApp = React.useCallback(
@@ -565,6 +591,7 @@ export default function App() {
                   void loadAccounts();
                   void loadAppStatus();
                 }}
+                onSetTier={handleSetAccountTier}
                 onRunCommand={runCliCommand}
                 onStopJob={handleStopJob}
                 onConfirm={setConfirmState}

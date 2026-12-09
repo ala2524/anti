@@ -68,6 +68,10 @@ func resetRootCmdState() {
 	_ = autoSwitchCmd.Flags().Set("model", "")
 	_ = autoSwitchCmd.Flags().Set("yes", "false")
 	_ = watchCmd.Flags().Set("interval", "10")
+	_ = loginCmd.Flags().Set("email", "")
+	_ = loginCmd.Flags().Set("tier", "")
+	loginEmailHint = ""
+	loginTierTag = ""
 	paths.SetPortableOverride(false)
 	paths.SetDataDirOverride("")
 }
@@ -646,5 +650,56 @@ func TestListCommandJSON(t *testing.T) {
 		if m.RemainingPct+m.UsedPct != 100 {
 			t.Fatalf("expected remaining+used=100 for %s, got %d+%d", m.Name, m.RemainingPct, m.UsedPct)
 		}
+	}
+}
+
+func TestTierCommandAndListJSON(t *testing.T) {
+	isolateStoreEnv(t)
+	if err := db.EnsureStore(); err != nil {
+		t.Fatal(err)
+	}
+	tok := &db.Token{
+		AccessToken:     "tok-t",
+		RefreshToken:    "ref-t",
+		ExpiryTimestamp: time.Now().Add(time.Hour).Unix(),
+	}
+	if err := db.UpsertAccount("ultra@example.com", "Ultra", "", tok, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Set valid tier via CLI
+	out, _, err := executeRootWithOutput(t, "", "tier", "ultra@example.com", "ultra")
+	if err != nil {
+		t.Fatalf("anti tier ultra failed: %v", err)
+	}
+	if !strings.Contains(out, "ultra") {
+		t.Fatalf("unexpected tier output: %q", out)
+	}
+
+	// Verify tier appears in `anti list --json`
+	listOut, _, err := executeRootWithOutput(t, "", "list", "--json")
+	if err != nil {
+		t.Fatalf("list --json failed: %v", err)
+	}
+	var parsed []listAccountJSON
+	if err := json.Unmarshal([]byte(listOut), &parsed); err != nil {
+		t.Fatalf("unmarshal list --json: %v", err)
+	}
+	if len(parsed) != 1 || parsed[0].Tier != "ultra" {
+		t.Fatalf("expected tier=ultra in list --json, got %+v", parsed)
+	}
+
+	// Clear tier via CLI
+	out, _, err = executeRootWithOutput(t, "", "tier", "ultra@example.com", "clear")
+	if err != nil {
+		t.Fatalf("anti tier clear failed: %v", err)
+	}
+	if !strings.Contains(out, "Cleared tier") {
+		t.Fatalf("unexpected clear output: %q", out)
+	}
+
+	// Invalid tier fails
+	if _, _, err := executeRootWithOutput(t, "", "tier", "ultra@example.com", "platinum"); err == nil {
+		t.Fatal("expected error for invalid tier")
 	}
 }

@@ -1,4 +1,65 @@
-import type { AccountSortMode, AccountSummary } from "@/lib/types";
+import type {
+  AccountSortMode,
+  AccountSummary,
+  AccountTier,
+} from "@/lib/types";
+
+export interface AccountTierMeta {
+  id: Exclude<AccountTier, "">;
+  label: string;
+  shortLabel: string;
+  rank: number;
+  pillClass: string;
+}
+
+export const ACCOUNT_TIERS: AccountTierMeta[] = [
+  {
+    id: "ultra",
+    label: "AI Ultra",
+    shortLabel: "Ultra",
+    rank: 1,
+    pillClass:
+      "border-purple-500/40 bg-purple-500/15 text-purple-600 dark:text-purple-300",
+  },
+  {
+    id: "pro",
+    label: "AI Pro",
+    shortLabel: "Pro",
+    rank: 2,
+    pillClass: "border-primary/40 bg-primary/15 text-primary",
+  },
+  {
+    id: "student",
+    label: "Student",
+    shortLabel: "Student",
+    rank: 3,
+    pillClass:
+      "border-amber-500/40 bg-amber-500/15 text-amber-600 dark:text-amber-300",
+  },
+  {
+    id: "plus",
+    label: "AI Plus",
+    shortLabel: "Plus",
+    rank: 4,
+    pillClass: "border-success/40 bg-success/15 text-success",
+  },
+  {
+    id: "free",
+    label: "Free",
+    shortLabel: "Free",
+    rank: 5,
+    pillClass: "border-border bg-surface-sunken text-muted-foreground",
+  },
+];
+
+export function getTierMeta(tier?: string): AccountTierMeta | null {
+  const key = (tier ?? "").trim().toLowerCase();
+  return ACCOUNT_TIERS.find((t) => t.id === key) ?? null;
+}
+
+export function accountTierRank(tier?: string): number {
+  return getTierMeta(tier)?.rank ?? 99;
+}
 
 export type NavTabId = "setup" | "accounts" | "commands" | "aliases";
 
@@ -360,6 +421,17 @@ export function sortAccounts(
       }
       case "expiry": {
         const diff = accountExpiryRank(a) - accountExpiryRank(b);
+        if (diff !== 0) return diff;
+        return a.email.localeCompare(b.email);
+      }
+      case "tier": {
+        const rankDiff = accountTierRank(a.tier) - accountTierRank(b.tier);
+        if (rankDiff !== 0) return rankDiff;
+        if (aExp !== bExp) return aExp ? 1 : -1;
+        const aHasLive = (a.usage_groups?.length ?? 0) > 0 ? 1 : 0;
+        const bHasLive = (b.usage_groups?.length ?? 0) > 0 ? 1 : 0;
+        if (aHasLive !== bHasLive) return bHasLive - aHasLive;
+        const diff = accountRecommendedScore(b) - accountRecommendedScore(a);
         if (diff !== 0) return diff;
         return a.email.localeCompare(b.email);
       }

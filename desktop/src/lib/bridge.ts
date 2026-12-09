@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
+  AccountTier,
   AccountsResponse,
   AppControlAction,
   AppStatusResponse,
@@ -17,6 +18,7 @@ import type {
   PathActionResponse,
   RunRequest,
   RunResponse,
+  SetAccountTierResponse,
   ShutdownResponse,
   StopJobResponse,
 } from "@/lib/types";
@@ -100,6 +102,22 @@ export const bridge = {
       return invoke<AccountsResponse>("get_accounts");
     }
     return fetchJSON<AccountsResponse>("/api/accounts");
+  },
+
+  setAccountTier(
+    email: string,
+    tier: AccountTier,
+  ): Promise<SetAccountTierResponse> {
+    if (isTauri()) {
+      return invoke<RunResponse>("run_command", {
+        command: "tier",
+        args: [email, tier || "clear"],
+      }).then(() => ({ ok: true, email, tier }));
+    }
+    return fetchJSON<SetAccountTierResponse>("/api/account-tier", {
+      method: "POST",
+      body: JSON.stringify({ email, tier }),
+    });
   },
 
   getDoctor(): Promise<DoctorResponse> {

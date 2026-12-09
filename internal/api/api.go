@@ -122,6 +122,11 @@ func AuthURL(redirectURI string) string {
 
 // AuthURLWithState builds the Google OAuth authorization URL with an optional CSRF state parameter.
 func AuthURLWithState(redirectURI, state string) string {
+	return AuthURLWithOptions(redirectURI, state, "")
+}
+
+// AuthURLWithOptions builds the Google OAuth authorization URL with optional CSRF state and login_hint email.
+func AuthURLWithOptions(redirectURI, state, loginHint string) string {
 	params := url.Values{}
 	params.Set("access_type", "offline")
 	params.Set("scope", getOAuthScopes())
@@ -132,6 +137,9 @@ func AuthURLWithState(redirectURI, state string) string {
 	params.Set("include_granted_scopes", "true")
 	if state != "" {
 		params.Set("state", state)
+	}
+	if hint := strings.TrimSpace(loginHint); hint != "" {
+		params.Set("login_hint", hint)
 	}
 	return urlAuthFn() + "?" + params.Encode()
 }
@@ -219,6 +227,11 @@ func generateOAuthState() (string, error) {
 
 // LoginInteractive runs a local OAuth callback server, opens the browser, and returns tokens + profile.
 func LoginInteractive(onURL func(authURL string)) (*TokenResponse, *UserInfo, error) {
+	return LoginInteractiveWithHint("", onURL)
+}
+
+// LoginInteractiveWithHint runs a local OAuth callback server with an optional login_hint email pre-filled.
+func LoginInteractiveWithHint(loginHint string, onURL func(authURL string)) (*TokenResponse, *UserInfo, error) {
 	var ln net.Listener
 	var port int
 	var listenErr error
@@ -311,7 +324,7 @@ func LoginInteractive(onURL func(authURL string)) (*TokenResponse, *UserInfo, er
 		}
 	}()
 
-	authURL := AuthURLWithState(redirectURI, state)
+	authURL := AuthURLWithOptions(redirectURI, state, loginHint)
 	if onURL != nil {
 		onURL(authURL)
 	}
@@ -340,10 +353,15 @@ func LoginInteractive(onURL func(authURL string)) (*TokenResponse, *UserInfo, er
 
 // LoginAndSave runs interactive OAuth and upserts the account into the standalone DB.
 func LoginAndSave(onURL func(string)) (*db.Account, error) {
+	return LoginAndSaveWithHint("", onURL)
+}
+
+// LoginAndSaveWithHint runs interactive OAuth (with optional login_hint email) and upserts the account.
+func LoginAndSaveWithHint(loginHint string, onURL func(string)) (*db.Account, error) {
 	if err := db.EnsureStore(); err != nil {
 		return nil, err
 	}
-	tr, ui, err := LoginInteractive(onURL)
+	tr, ui, err := LoginInteractiveWithHint(loginHint, onURL)
 	if err != nil {
 		return nil, err
 	}
@@ -365,14 +383,21 @@ func LoginAndSave(onURL func(string)) (*db.Account, error) {
 		return nil, fmt.Errorf("no refresh_token returned (Google only issues it with prompt=consent; try again)")
 	}
 
-	// Best-effort project id + quota
-	if project, err := fetchProjectID(tr.AccessToken); err == nil && project != "" {
-		token.ProjectID = project
+	// Best-effort project id + detected tier + quota
+	var detectedTier string
+	if project, tier, err := fetchProjectAndTier(tr.AccessToken); err == nil {
+		if project != "" {
+			token.ProjectID = project
+		}
+		detectedTier = tier
 	}
 	quota, _ := FetchLiveQuota(tr.AccessToken)
 
 	if err := db.UpsertAccount(ui.Email, ui.Name, ui.Picture, token, quota); err != nil {
 		return nil, err
+	}
+	if detectedTier != "" {
+		_ = db.SetAccountTierIfEmpty(ui.Email, detectedTier)
 	}
 	_ = db.SetActive(ui.Email)
 
@@ -416,12 +441,19 @@ func ImportToken(token *db.Token, preferredEmail, preferredName string) (*db.Acc
 	if name == "" {
 		name = email
 	}
-	if project, err := fetchProjectID(token.AccessToken); err == nil {
-		token.ProjectID = project
+	var detectedTier string
+	if project, tier, err := fetchProjectAndTier(token.AccessToken); err == nil {
+		if project != "" {
+			token.ProjectID = project
+		}
+		detectedTier = tier
 	}
 	quota, _ := FetchLiveQuota(token.AccessToken)
 	if err := db.UpsertAccount(email, name, avatar, token, quota); err != nil {
 		return nil, err
+	}
+	if detectedTier != "" {
+		_ = db.SetAccountTierIfEmpty(email, detectedTier)
 	}
 	return db.FindAccount(email)
 }
@@ -576,10 +608,37 @@ func fractionToPercentage(frac float64) int {
 }
 
 func fetchProjectID(accessToken string) (string, error) {
+	project, _, err := fetchProjectAndTier(accessToken)
+	return project, err
+}
+
+func detectTierFromMetadata(values ...string) string {
+	for _, raw := range values {
+		v := strings.ToLower(strings.TrimSpace(raw))
+		if v == "" {
+			continue
+		}
+		switch {
+		case strings.Contains(v, "ultra"):
+			return "ultra"
+		case strings.Contains(v, "student"):
+			return "student"
+		case strings.Contains(v, "plus"):
+			return "plus"
+		case strings.Contains(v, "pro"):
+			return "pro"
+		case strings.Contains(v, "free"):
+			return "free"
+		}
+	}
+	return ""
+}
+
+func fetchProjectAndTier(accessToken string) (string, string, error) {
 	payload := []byte(`{"metadata":{"ideType":"ANTIGRAVITY"}}`)
 	req, err := http.NewRequest(http.MethodPost, urlProjectFn(), strings.NewReader(string(payload)))
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("User-Agent", getUserAgent())
@@ -587,23 +646,36 @@ func fetchProjectID(accessToken string) (string, error) {
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	defer resp.Body.Close()
 	body, err := readResponseBody(resp.Body)
 	if err != nil {
-		return "", fmt.Errorf("read project response: %w", err)
+		return "", "", fmt.Errorf("read project response: %w", err)
 	}
 	if resp.StatusCode >= 300 {
-		return "", fmt.Errorf("status %d: %s", resp.StatusCode, truncate(string(body), 200))
+		return "", "", fmt.Errorf("status %d: %s", resp.StatusCode, truncate(string(body), 200))
+	}
+	type tierMeta struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
 	}
 	var out struct {
-		Project string `json:"cloudaicompanionProject"`
+		Project     string    `json:"cloudaicompanionProject"`
+		PaidTier    *tierMeta `json:"paidTier"`
+		CurrentTier *tierMeta `json:"currentTier"`
 	}
 	if err := json.Unmarshal(body, &out); err != nil {
-		return "", err
+		return "", "", err
 	}
-	return out.Project, nil
+	var candidates []string
+	if out.PaidTier != nil {
+		candidates = append(candidates, out.PaidTier.ID, out.PaidTier.Name)
+	}
+	if out.CurrentTier != nil {
+		candidates = append(candidates, out.CurrentTier.ID, out.CurrentTier.Name)
+	}
+	return out.Project, detectTierFromMetadata(candidates...), nil
 }
 
 func applyTokenRefresh(token *db.Token, tr *TokenResponse) {

@@ -15,6 +15,7 @@ import {
   Power,
   RefreshCw,
   RotateCw,
+  ShieldCheck,
   Sparkles,
   Square,
   Terminal,
@@ -32,10 +33,12 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import {
+  ACCOUNT_TIERS,
   findActiveTargetAccounts,
   formatRelativeReset,
   formatShortDate,
   getEarliestResetTime,
+  getTierMeta,
   parseAccountStatusTags,
   parseQuotaPercent,
   type ConfirmOptions,
@@ -45,6 +48,7 @@ import {
 import type {
   AccountSortMode,
   AccountSummary,
+  AccountTier,
   AppControlAction,
   AppStatusResponse,
   QuotaBucket,
@@ -64,6 +68,7 @@ interface AccountsPageProps {
   error: string | null;
   terminal: TerminalJobState;
   onReloadAccounts: () => void;
+  onSetTier: (email: string, tier: AccountTier) => Promise<void>;
   onRunCommand: (opts: RunCommandOptions) => Promise<void>;
   onStopJob: () => void;
   onConfirm: (opts: ConfirmOptions) => void;
@@ -220,6 +225,7 @@ export function AccountsPage({
   error,
   terminal,
   onReloadAccounts,
+  onSetTier,
   onRunCommand,
   onStopJob,
   onConfirm,
@@ -433,6 +439,24 @@ export function AccountsPage({
             </TooltipTrigger>
             <TooltipContent>
               Tüm hesapların canlı kota verilerini günceller (anti refresh-all)
+            </TooltipContent>
+          </Tooltip>
+
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={runningCommand || accounts.length === 0}
+                onClick={() => runAndRefresh({ command: "validate" })}
+                className="gap-1.5"
+              >
+                <ShieldCheck className="h-3.5 w-3.5 text-success" />
+                <span>Tokenları Doğrula</span>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>
+              Süresi dolan 1 saatlik erişim tokenlarını kayıtlı OAuth refresh token ile tarayıcı açmadan sessizce yeniler (anti validate)
             </TooltipContent>
           </Tooltip>
 
@@ -774,6 +798,7 @@ export function AccountsPage({
         );
         const usageGroups = selectedAcc.usage_groups ?? [];
         const models = selectedAcc.models ?? [];
+        const selectedTierMeta = getTierMeta(selectedAcc.tier);
 
         return (
           <Card className="border-primary/40 bg-surface shadow-sm">
@@ -788,6 +813,16 @@ export function AccountsPage({
                     <span className="selectable truncate font-mono text-sm font-semibold text-foreground">
                       {selectedAcc.email}
                     </span>
+                    {selectedTierMeta ? (
+                      <span
+                        className={cn(
+                          "inline-flex h-5 items-center rounded border px-1.5 text-[10px] font-semibold uppercase tracking-wide",
+                          selectedTierMeta.pillClass,
+                        )}
+                      >
+                        {selectedTierMeta.label}
+                      </span>
+                    ) : null}
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
                     {tags.length > 0 ? (
@@ -800,10 +835,45 @@ export function AccountsPage({
                         pasif
                       </Badge>
                     )}
+                    <select
+                      aria-label="Hesap planı"
+                      value={selectedAcc.tier ?? ""}
+                      onChange={(e) =>
+                        void onSetTier(
+                          selectedAcc.email,
+                          e.target.value as AccountTier,
+                        )
+                      }
+                      className="h-5 rounded border border-border bg-surface-sunken px-1.5 text-[10.5px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    >
+                      <option value="">Plan seç…</option>
+                      {ACCOUNT_TIERS.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.label}
+                        </option>
+                      ))}
+                    </select>
                     {!isExpired && selectedAcc.token_expiry ? (
                       <Badge variant="outline" className="h-5 px-1.5 text-[10px]">
                         Token: {formatShortDate(selectedAcc.token_expiry)}
                       </Badge>
+                    ) : null}
+                    {isExpired ? (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={runningCommand}
+                        onClick={() =>
+                          runAndRefresh({
+                            command: "login",
+                            flags: { email: selectedAcc.email },
+                          })
+                        }
+                        className="h-5 gap-1 px-1.5 text-[10px]"
+                      >
+                        <LogIn className="h-2.5 w-2.5" />
+                        <span>Tekrar Giriş</span>
+                      </Button>
                     ) : null}
                     {selectedAcc.quota_updated_at ? (
                       <span className="text-[11px] text-muted-foreground">
@@ -1077,6 +1147,7 @@ export function AccountsPage({
                 }
                 className="h-7 rounded border border-border bg-surface-sunken px-2 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
               >
+                <option value="tier">Plan (AI Ultra → AI Pro → Student → AI Plus)</option>
                 <option value="recommended">Önerilen Sıra</option>
                 <option value="weekly">Haftalık Limite Göre</option>
                 <option value="five_hour">5 Saatlik Limite Göre</option>
@@ -1090,12 +1161,13 @@ export function AccountsPage({
               <table className="w-full border-collapse text-left text-xs">
                 <thead>
                   <tr className="border-b border-border bg-surface-sunken/80 text-[11px] font-medium text-muted-foreground">
-                    <th className="px-3 py-2">Hesap</th>
-                    <th className="px-3 py-2">Durum</th>
-                    <th className="px-3 py-2">5 Saatlik</th>
-                    <th className="px-3 py-2">Haftalık</th>
-                    <th className="px-3 py-2">Sıfırlama</th>
-                    <th className="px-3 py-2 text-right">İşlemler</th>
+                    <th className="px-2 py-2">Hesap</th>
+                    <th className="px-2 py-2">Plan</th>
+                    <th className="px-2 py-2">Durum</th>
+                    <th className="whitespace-nowrap px-2 py-2">5 Saatlik</th>
+                    <th className="whitespace-nowrap px-2 py-2">Haftalık</th>
+                    <th className="whitespace-nowrap px-2 py-2">Sıfırlama</th>
+                    <th className="whitespace-nowrap px-2 py-2 text-right">İşlemler</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/70">
@@ -1107,6 +1179,7 @@ export function AccountsPage({
                     const resetLabel = formatRelativeReset(
                       getEarliestResetTime(acc),
                     );
+                    const rowTierMeta = getTierMeta(acc.tier);
 
                     return (
                       <tr
@@ -1117,10 +1190,41 @@ export function AccountsPage({
                           isSelected && "bg-primary/5",
                         )}
                       >
-                        <td className="px-3 py-2 font-mono text-[11.5px] font-medium text-foreground">
+                        <td
+                          title={acc.email}
+                          className="max-w-[185px] truncate px-2 py-2 font-mono text-[11px] font-medium text-foreground"
+                        >
                           {acc.email}
                         </td>
-                        <td className="px-3 py-2">
+                        <td
+                          className="px-2 py-2"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <select
+                            aria-label={`${acc.email} planı`}
+                            value={acc.tier ?? ""}
+                            onChange={(e) =>
+                              void onSetTier(
+                                acc.email,
+                                e.target.value as AccountTier,
+                              )
+                            }
+                            className={cn(
+                              "h-6 rounded border px-1 text-[10.5px] font-semibold focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                              rowTierMeta
+                                ? rowTierMeta.pillClass
+                                : "border-border bg-surface-sunken text-muted-foreground",
+                            )}
+                          >
+                            <option value="">Seç…</option>
+                            {ACCOUNT_TIERS.map((t) => (
+                              <option key={t.id} value={t.id}>
+                                {t.label}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                        <td className="px-2 py-2">
                           <div className="flex flex-wrap gap-1">
                             {tags.length > 0 ? (
                               tags.map((t) => <StatusBadge key={t} tag={t} />)
@@ -1134,7 +1238,7 @@ export function AccountsPage({
                             )}
                           </div>
                         </td>
-                        <td className="px-3 py-2 font-mono text-[11px]">
+                        <td className="whitespace-nowrap px-2 py-2 font-mono text-[11px]">
                           {typeof h5 === "number" ? (
                             <span className={barColors(h5).text}>
                               %{h5}{" "}
@@ -1146,7 +1250,7 @@ export function AccountsPage({
                             <span className="text-muted-foreground">—</span>
                           )}
                         </td>
-                        <td className="px-3 py-2 font-mono text-[11px]">
+                        <td className="whitespace-nowrap px-2 py-2 font-mono text-[11px]">
                           {typeof wk === "number" ? (
                             <span className={barColors(wk).text}>
                               %{wk}{" "}
@@ -1158,11 +1262,11 @@ export function AccountsPage({
                             <span className="text-muted-foreground">—</span>
                           )}
                         </td>
-                        <td className="px-3 py-2 text-[11px] text-muted-foreground">
+                        <td className="whitespace-nowrap px-2 py-2 text-[11px] text-muted-foreground">
                           {resetLabel || "—"}
                         </td>
                         <td
-                          className="px-3 py-2 text-right"
+                          className="whitespace-nowrap px-2 py-2 text-right"
                           onClick={(e) => e.stopPropagation()}
                         >
                           <div className="inline-flex items-center gap-1">

@@ -402,3 +402,60 @@ func TestParseCLIUsageJSON(t *testing.T) {
 		t.Fatalf("expected epoch-0 reset_time stripped on 100%% bucket, got %+v", c5)
 	}
 }
+
+func TestAuthURLWithOptionsLoginHint(t *testing.T) {
+	u := AuthURLWithOptions("http://localhost:8888/oauth-callback", "st-1", "aliredpr1@gmail.com")
+	parsed, err := url.Parse(u)
+	if err != nil {
+		t.Fatalf("parse url: %v", err)
+	}
+	if got := parsed.Query().Get("login_hint"); got != "aliredpr1@gmail.com" {
+		t.Fatalf("expected login_hint=aliredpr1@gmail.com, got %q", got)
+	}
+	uNoHint := AuthURLWithOptions("http://localhost:8888/oauth-callback", "st-1", "   ")
+	parsedNoHint, _ := url.Parse(uNoHint)
+	if parsedNoHint.Query().Has("login_hint") {
+		t.Fatalf("expected no login_hint when blank, got %q", parsedNoHint.Query().Get("login_hint"))
+	}
+}
+
+func TestDetectTierAndFetchProjectAndTier(t *testing.T) {
+	saveAPIHooks(t)
+
+	if got := detectTierFromMetadata("g1-ultra-tier", "Google AI Ultra"); got != "ultra" {
+		t.Fatalf("got %q want ultra", got)
+	}
+	if got := detectTierFromMetadata("", "Google AI Pro"); got != "pro" {
+		t.Fatalf("got %q want pro", got)
+	}
+	if got := detectTierFromMetadata("student-pack"); got != "student" {
+		t.Fatalf("got %q want student", got)
+	}
+	if got := detectTierFromMetadata("ai-plus"); got != "plus" {
+		t.Fatalf("got %q want plus", got)
+	}
+	if got := detectTierFromMetadata("standard-free"); got != "free" {
+		t.Fatalf("got %q want free", got)
+	}
+	if got := detectTierFromMetadata("unknown-tier"); got != "" {
+		t.Fatalf("got %q want empty", got)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{
+			"cloudaicompanionProject":"proj-ultra",
+			"paidTier":{"id":"g1-ultra-tier","name":"Google AI Ultra"},
+			"currentTier":{"id":"free-tier","name":"Free"}
+		}`))
+	}))
+	defer srv.Close()
+	urlProjectFn = func() string { return srv.URL }
+
+	proj, tier, err := fetchProjectAndTier("tok-123")
+	if err != nil {
+		t.Fatalf("fetchProjectAndTier: %v", err)
+	}
+	if proj != "proj-ultra" || tier != "ultra" {
+		t.Fatalf("got proj=%q tier=%q, want proj-ultra / ultra", proj, tier)
+	}
+}
