@@ -1,42 +1,523 @@
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import * as React from "react";
+import { AnimatePresence, motion } from "framer-motion";
+import { CommandPalette } from "@/components/CommandPalette";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { LiveTerminal } from "@/components/LiveTerminal";
+import { PathAlertBanner } from "@/components/PathAlertBanner";
+import { Sidebar } from "@/components/Sidebar";
+import { Titlebar } from "@/components/Titlebar";
+import {
+  INITIAL_TERMINAL_STATE,
+  NAV_ITEMS,
+  stripAnsi,
+  type ConfirmOptions,
+  type NavTabId,
+  type RunCommandOptions,
+  type TerminalJobState,
+} from "@/components/shared";
+import { useToast } from "@/components/ui/toast";
 import { bridge } from "@/lib/bridge";
 import { useTheme } from "@/lib/theme";
-import { Moon, Sun, Terminal } from "lucide-react";
+import type {
+  AccountSummary,
+  CommandSpec,
+  InfoResponse,
+} from "@/lib/types";
+import { AccountsPage } from "@/pages/AccountsPage";
+import { AliasesPage } from "@/pages/AliasesPage";
+import { CommandsPage } from "@/pages/CommandsPage";
+import { PortablePage } from "@/pages/PortablePage";
 
 export default function App() {
-  const { theme, toggleTheme } = useTheme();
-  const modeLabel = bridge.isTauri() ? "Tauri Desktop" : "Browser Dev";
+  const { toggleTheme } = useTheme();
+  const { toast } = useToast();
+
+  const [activeTab, setActiveTab] = React.useState<NavTabId>("accounts");
+  const [info, setInfo] = React.useState<InfoResponse | null>(null);
+  const [loadingInfo, setLoadingInfo] = React.useState(true);
+
+  const [accounts, setAccounts] = React.useState<AccountSummary[]>([]);
+  const [loadingAccounts, setLoadingAccounts] = React.useState(true);
+  const [accountsError, setAccountsError] = React.useState<string | null>(null);
+
+  const [commands, setCommands] = React.useState<CommandSpec[]>([]);
+  const [loadingCommands, setLoadingCommands] = React.useState(true);
+  const [selectedCommandName, setSelectedCommandName] = React.useState<
+    string | null
+  >(null);
+
+  const [pathBannerDismissed, setPathBannerDismissed] = React.useState(false);
+  const [paletteOpen, setPaletteOpen] = React.useState(false);
+  const [confirmState, setConfirmState] =
+    React.useState<ConfirmOptions | null>(null);
+
+  const [terminal, setTerminal] = React.useState<TerminalJobState>(
+    INITIAL_TERMINAL_STATE,
+  );
+  const [drawerOpen, setDrawerOpen] = React.useState(false);
+  const activeJobUnsubRef = React.useRef<(() => void) | null>(null);
+
+  const loadInfo = React.useCallback(async () => {
+    setLoadingInfo(true);
+    try {
+      const res = await bridge.getInfo();
+      setInfo(res);
+    } catch (err) {
+      toast({
+        title: "Sistem bilgisi alınamadı",
+        description: err instanceof Error ? err.message : String(err),
+        variant: "destructive",
+      });
+    } finally {
+      setLoadingInfo(false);
+    }
+  }, [toast]);
+
+  const loadAccounts = React.useCallback(async () => {
+    setLoadingAccounts(true);
+    try {
+      const res = await bridge.getAccounts();
+      setAccounts(res.accounts ?? []);
+      setAccountsError(res.error ? res.error : null);
+    } catch (err) {
+      setAccountsError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoadingAccounts(false);
+    }
+  }, []);
+
+  const loadCommands = React.useCallback(
+    async (force = false) => {
+      setLoadingCommands(true);
+      try {
+        const res = await bridge.getCommands(force);
+        setCommands(res.commands ?? []);
+      } catch (err) {
+        toast({
+          title: "Komut listesi yüklenemedi",
+          description: err instanceof Error ? err.message : String(err),
+          variant: "destructive",
+        });
+      } finally {
+        setLoadingCommands(false);
+      }
+    },
+    [toast],
+  );
+
+  React.useEffect(() => {
+    void loadInfo();
+    void loadAccounts();
+    void loadCommands(false);
+  }, [loadAccounts, loadCommands, loadInfo]);
+
+  React.useEffect(() => {
+    return () => {
+      if (activeJobUnsubRef.current) {
+        activeJobUnsubRef.current();
+        activeJobUnsubRef.current = null;
+      }
+    };
+  }, []);
+
+  const runCliCommand = React.useCallback(
+    async (opts: RunCommandOptions) => {
+      if (activeJobUnsubRef.current) {
+        activeJobUnsubRef.current();
+        activeJobUnsubRef.current = null;
+      }
+
+      try {
+        const res = await bridge.runCommand({
+          command: opts.command,
+          args: opts.args,
+          flags: opts.flags,
+          confirm: opts.confirm,
+        });
+
+        if (opts.showOutputDrawer && activeTab !== "commands") {
+          setDrawerOpen(true);
+        }
+
+        let collected = "";
+        setTerminal((prev) => ({
+          jobId: res.job_id,
+          commandLine: res.command_line,
+          output: opts.clearBeforeRun === false ? prev.output : "",
+          status: "running",
+          exitCode: null,
+          error: null,
+        }));
+
+        const unsub = bridge.subscribeJobEvents(res.job_id, (evt) => {
+          if (evt.kind === "clear") {
+            collected = "";
+            setTerminal((prev) => ({ ...prev, output: "" }));
+            return;
+          }
+          if (evt.kind === "output" && evt.text) {
+            const clean = stripAnsi(evt.text);
+            collected += clean;
+            setTerminal((prev) => ({
+              ...prev,
+              output: prev.output + clean,
+            }));
+            return;
+          }
+          if (evt.kind === "done") {
+            if (activeJobUnsubRef.current === unsub) {
+              activeJobUnsubRef.current = null;
+            }
+            unsub();
+            const exitCode = evt.exit_code ?? 0;
+            const stopped = evt.error === "stopped";
+            const status = stopped
+              ? "stopped"
+              : exitCode === 0
+                ? "success"
+                : "error";
+
+            setTerminal((prev) => ({
+              ...prev,
+              jobId: null,
+              status,
+              exitCode,
+              error: evt.error ?? null,
+            }));
+
+            if (stopped) {
+              toast({
+                title: "Komut durduruldu",
+                description: res.command_line,
+                variant: "warning",
+              });
+            } else if (exitCode === 0) {
+              toast({
+                title: "Komut tamamlandı",
+                description: res.command_line,
+                variant: "success",
+                durationMs: 2600,
+              });
+              opts.onSuccess?.(collected);
+            } else {
+              toast({
+                title: "Komut başarısız oldu",
+                description: evt.error || `Çıkış kodu: ${exitCode}`,
+                variant: "destructive",
+              });
+            }
+
+            opts.onDone?.(exitCode, collected);
+          }
+        });
+
+        activeJobUnsubRef.current = unsub;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        setTerminal((prev) => ({
+          ...prev,
+          jobId: null,
+          status: "error",
+          exitCode: -1,
+          error: message,
+        }));
+        toast({
+          title: "Komut başlatılamadı",
+          description: message,
+          variant: "destructive",
+        });
+      }
+    },
+    [activeTab, toast],
+  );
+
+  const handleStopJob = React.useCallback(() => {
+    if (!terminal.jobId) {
+      return;
+    }
+    void bridge.stopJob(terminal.jobId).catch((err) => {
+      toast({
+        title: "İşlem durdurulamadı",
+        description: err instanceof Error ? err.message : String(err),
+        variant: "destructive",
+      });
+    });
+  }, [terminal.jobId, toast]);
+
+  const handleClearTerminal = React.useCallback(() => {
+    setTerminal((prev) => ({
+      ...prev,
+      output: "",
+      ...(prev.status !== "running"
+        ? { commandLine: "", status: "idle", exitCode: null, error: null }
+        : {}),
+    }));
+  }, []);
+
+  const handleInstallPath = React.useCallback(async () => {
+    try {
+      const res = await bridge.installPath();
+      await loadInfo();
+      toast({
+        title: res.changed ? "PATH'e kuruldu" : "PATH zaten güncel",
+        description: res.message,
+        variant: "success",
+      });
+    } catch (err) {
+      toast({
+        title: "PATH kurulumu başarısız",
+        description: err instanceof Error ? err.message : String(err),
+        variant: "destructive",
+      });
+    }
+  }, [loadInfo, toast]);
+
+  const handleUninstallPath = React.useCallback(async () => {
+    try {
+      const res = await bridge.uninstallPath();
+      await loadInfo();
+      toast({
+        title: res.changed ? "PATH'ten kaldırıldı" : "PATH zaten temiz",
+        description: res.message,
+        variant: "success",
+      });
+    } catch (err) {
+      toast({
+        title: "PATH kaldırma başarısız",
+        description: err instanceof Error ? err.message : String(err),
+        variant: "destructive",
+      });
+    }
+  }, [loadInfo, toast]);
+
+  const handleSelectCliCommandFromPalette = React.useCallback(
+    (cmd: CommandSpec) => {
+      if (cmd.needs_args) {
+        setSelectedCommandName(cmd.name);
+        setActiveTab("commands");
+        return;
+      }
+      if (cmd.dangerous) {
+        setConfirmState({
+          title: `Tehlikeli Komutu Çalıştır: anti ${cmd.name}`,
+          description:
+            "Bu komut yerel yapılandırmayı veya aktif hesap durumunu değiştirebilir. Devam etmek istiyor musunuz?",
+          commandPreview: `anti ${cmd.name} --yes`,
+          confirmLabel: "Çalıştır",
+          variant: "destructive",
+          onConfirm: () =>
+            runCliCommand({
+              command: cmd.name,
+              confirm: true,
+              showOutputDrawer: activeTab !== "commands",
+              onDone: (code) => {
+                if (code === 0) {
+                  void loadAccounts();
+                }
+              },
+            }),
+        });
+        return;
+      }
+      void runCliCommand({
+        command: cmd.name,
+        showOutputDrawer: activeTab !== "commands",
+        onDone: (code) => {
+          if (code === 0) {
+            void loadAccounts();
+          }
+        },
+      });
+    },
+    [activeTab, loadAccounts, runCliCommand],
+  );
+
+  // Global Keyboard Shortcuts
+  React.useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const key = e.key.toLowerCase();
+
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && key === "k") {
+        e.preventDefault();
+        setPaletteOpen((prev) => !prev);
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && key === "l") {
+        e.preventDefault();
+        toggleTheme();
+        return;
+      }
+
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        const idx = Number(e.key) - 1;
+        if (idx >= 0 && idx < NAV_ITEMS.length) {
+          e.preventDefault();
+          setActiveTab(NAV_ITEMS[idx].id);
+          return;
+        }
+      }
+
+      if (e.key === "Escape") {
+        if (paletteOpen) {
+          setPaletteOpen(false);
+        } else if (confirmState) {
+          setConfirmState(null);
+        }
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [confirmState, paletteOpen, toggleTheme]);
+
+  // Disable browser context menu outside selectable / input areas for native feel
+  const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (!target) {
+      e.preventDefault();
+      return;
+    }
+    if (
+      target.closest(
+        ".selectable, input, textarea, [contenteditable='true']",
+      )
+    ) {
+      return;
+    }
+    e.preventDefault();
+  };
 
   return (
-    <main className="flex h-screen w-screen items-center justify-center bg-background p-6 text-foreground">
-      <Card className="w-full max-w-md border-border bg-surface">
-        <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-3">
-          <div className="flex items-center gap-2">
-            <Terminal className="h-4 w-4 text-primary" />
-            <CardTitle>anti desktop</CardTitle>
+    <div
+      onContextMenu={handleContextMenu}
+      className="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground"
+    >
+      <Titlebar
+        info={info}
+        onOpenCommandPalette={() => setPaletteOpen(true)}
+      />
+
+      <PathAlertBanner
+        info={info}
+        dismissed={pathBannerDismissed}
+        onDismiss={() => setPathBannerDismissed(true)}
+        onInstallPath={handleInstallPath}
+      />
+
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        <Sidebar
+          activeTab={activeTab}
+          onSelectTab={setActiveTab}
+          accounts={accounts}
+          info={info}
+        />
+
+        <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
+          <div className="min-h-0 flex-1 overflow-y-auto p-4 lg:p-5">
+            {activeTab === "accounts" ? (
+              <AccountsPage
+                accounts={accounts}
+                loading={loadingAccounts}
+                error={accountsError}
+                runningCommand={terminal.status === "running"}
+                onReloadAccounts={() => void loadAccounts()}
+                onRunCommand={runCliCommand}
+                onConfirm={setConfirmState}
+              />
+            ) : null}
+
+            {activeTab === "commands" ? (
+              <CommandsPage
+                commands={commands}
+                loadingCommands={loadingCommands}
+                accounts={accounts}
+                selectedCommandName={selectedCommandName}
+                onClearSelectedCommand={() => setSelectedCommandName(null)}
+                onRefreshCommands={loadCommands}
+                terminal={terminal}
+                onRunCommand={runCliCommand}
+                onStopJob={handleStopJob}
+                onClearTerminal={handleClearTerminal}
+                onConfirm={setConfirmState}
+              />
+            ) : null}
+
+            {activeTab === "portable" ? (
+              <PortablePage
+                info={info}
+                loadingInfo={loadingInfo}
+                runningCommand={terminal.status === "running"}
+                onRefreshInfo={loadInfo}
+                onRefreshAccounts={() => void loadAccounts()}
+                onInstallPath={handleInstallPath}
+                onUninstallPath={handleUninstallPath}
+                onRunCommand={runCliCommand}
+                onConfirm={setConfirmState}
+              />
+            ) : null}
+
+            {activeTab === "aliases" ? (
+              <AliasesPage
+                accounts={accounts}
+                runningCommand={terminal.status === "running"}
+                onReloadAccounts={() => void loadAccounts()}
+                onRunCommand={runCliCommand}
+                onConfirm={setConfirmState}
+              />
+            ) : null}
           </div>
-          <div className="flex items-center gap-2">
-            <Badge variant="secondary">{modeLabel}</Badge>
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={toggleTheme}
-              aria-label="Toggle theme"
-            >
-              {theme === "dark" ? (
-                <Sun className="h-4 w-4" />
-              ) : (
-                <Moon className="h-4 w-4" />
-              )}
-            </Button>
-          </div>
-        </CardHeader>
-        <CardContent className="text-xs text-muted-foreground">
-          Scaffold ready. UI modules can now be mounted here.
-        </CardContent>
-      </Card>
-    </main>
+
+          {/* Collapsible Live Output Drawer for non-Commands pages */}
+          <AnimatePresence initial={false}>
+            {activeTab !== "commands" && drawerOpen ? (
+              <motion.div
+                key="live-output-drawer"
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: 210 }}
+                exit={{ opacity: 0, height: 0 }}
+                transition={{ duration: 0.18, ease: "easeOut" }}
+                className="shrink-0 overflow-hidden border-t border-border bg-surface/60 px-4 py-2.5"
+              >
+                <LiveTerminal
+                  terminal={terminal}
+                  onStop={handleStopJob}
+                  onClear={handleClearTerminal}
+                  onClose={() => setDrawerOpen(false)}
+                  title="İşlem Çıktısı"
+                  className="h-full"
+                  bodyClassName="min-h-0"
+                />
+              </motion.div>
+            ) : null}
+          </AnimatePresence>
+        </main>
+      </div>
+
+      <CommandPalette
+        open={paletteOpen}
+        onOpenChange={setPaletteOpen}
+        commands={commands}
+        info={info}
+        onNavigate={setActiveTab}
+        onSelectCliCommand={handleSelectCliCommandFromPalette}
+        onRefreshAccounts={() => void loadAccounts()}
+        onInstallPath={() => void handleInstallPath()}
+        onOpenFolder={() => {
+          void bridge.openFolder("data").catch((err) => {
+            toast({
+              title: "Klasör açılamadı",
+              description: err instanceof Error ? err.message : String(err),
+              variant: "destructive",
+            });
+          });
+        }}
+      />
+
+      <ConfirmDialog
+        state={confirmState}
+        onClose={() => setConfirmState(null)}
+      />
+    </div>
   );
 }
