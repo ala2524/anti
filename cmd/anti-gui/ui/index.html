@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>anti — Kontrol Paneli</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Bar -->
+    <header class="topbar">
+      <div class="topbar-brand">
+        <div class="brand-logo" aria-hidden="true">A</div>
+        <div class="brand-text">
+          <div class="brand-row">
+            <h1>anti</h1>
+            <span id="versionBadge" class="badge badge-muted">GUI dev</span>
+            <span id="portableBadge" class="badge badge-portable">Kontrol ediliyor…</span>
+          </div>
+          <div id="dataDirLabel" class="data-dir-path" title="Aktif veri klasörü">Yükleniyor…</div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button id="btnOpenFolder" class="btn btn-secondary" type="button" title="Veri klasörünü dosya yöneticisinde aç">
+          Klasörü Aç
+        </button>
+        <button id="btnRefreshCmds" class="btn btn-secondary" type="button" title="anti --help çıktısını yeniden tara">
+          Komutları Yenile
+        </button>
+        <button id="btnShutdown" class="btn btn-danger-outline" type="button" title="anti-gui uygulamasını kapat">
+          Kapat
+        </button>
+      </div>
+    </header>
+
+    <div id="bannerAlert" class="banner-alert hidden" role="alert"></div>
+
+    <!-- Main Workspace -->
+    <main class="workspace">
+      <!-- Left Column: Commands, Inline Form, Portable Card -->
+      <section class="left-col">
+        <!-- Commands Card -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Komutlar</h2>
+              <p class="card-sub"><code>anti --help</code> çıktısından dinamik olarak yüklenir. Argümansız komutlar tıklandığında hemen çalışır.</p>
+            </div>
+            <div class="search-wrap">
+              <input id="cmdSearch" type="search" placeholder="Komut veya açıklama ara…" autocomplete="off">
+            </div>
+          </div>
+
+          <div id="inlineFormContainer" class="inline-form hidden"></div>
+
+          <div id="commandsContainer" class="commands-container">
+            <div class="empty-state">Komutlar yükleniyor…</div>
+          </div>
+        </div>
+
+        <!-- Portable Folder Management Card -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Taşınabilir Klasör Yönetimi</h2>
+              <p class="card-sub"><code>anti-config.json</code>, <code>anti.portable</code> ve veri dosyalarını yönetin.</p>
+            </div>
+            <span id="portableRootBadge" class="badge badge-muted">-</span>
+          </div>
+
+          <div class="portable-meta">
+            <div class="meta-item">
+              <span class="meta-label">Taşınabilir Kök:</span>
+              <code id="metaPortableRoot">-</code>
+            </div>
+            <div class="meta-item">
+              <span class="meta-label">Aktif Veri Klasörü:</span>
+              <code id="metaDataDir">-</code>
+            </div>
+          </div>
+
+          <div class="files-table-wrap">
+            <table class="files-table">
+              <thead>
+                <tr>
+                  <th>Dosya</th>
+                  <th>Durum</th>
+                  <th>Boyut</th>
+                  <th>Güncelleme</th>
+                </tr>
+              </thead>
+              <tbody id="portableFilesBody">
+                <tr><td colspan="4" class="muted">Yükleniyor…</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <form id="portableConfigForm" class="config-form">
+            <div class="config-row">
+              <label class="toggle-label">
+                <input id="cfgPortable" type="checkbox">
+                <span>Taşınabilir Mod Etkin (<code>portable</code>)</span>
+              </label>
+              <label class="toggle-label">
+                <input id="cfgMarker" type="checkbox">
+                <span><code>anti.portable</code> işaret dosyası</span>
+              </label>
+            </div>
+            <div class="config-row config-input-row">
+              <label class="field-group">
+                <span>Veri Klasörü (<code>data_dir</code>)</span>
+                <input id="cfgDataDir" type="text" placeholder="data">
+              </label>
+              <div class="config-actions">
+                <button id="btnSaveConfig" class="btn btn-primary" type="submit">Yapılandırmayı Kaydet</button>
+              </div>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <!-- Right Column: Live Terminal & Accounts -->
+      <aside class="right-col">
+        <!-- Live Terminal Panel -->
+        <div class="card terminal-card">
+          <div class="card-header terminal-header">
+            <div class="terminal-title-wrap">
+              <h2>Canlı Çıktı</h2>
+              <span id="jobStatusBadge" class="badge badge-muted">Hazır</span>
+            </div>
+            <div class="terminal-actions">
+              <button id="btnStopJob" class="btn btn-danger btn-sm" type="button" disabled>Durdur</button>
+              <button id="btnCopyOutput" class="btn btn-secondary btn-sm" type="button">Kopyala</button>
+              <button id="btnClearOutput" class="btn btn-secondary btn-sm" type="button">Temizle</button>
+            </div>
+          </div>
+          <div class="cmd-preview-bar">
+            <span class="prompt-glyph">$</span>
+            <code id="cmdPreview">Henüz komut çalıştırılmadı</code>
+          </div>
+          <pre id="terminalOutput" class="terminal-output">Komut çalıştırmak için soldaki butonlardan birine tıklayın.</pre>
+        </div>
+
+        <!-- Quick Accounts Panel -->
+        <div class="card accounts-card">
+          <div class="card-header">
+            <div>
+              <h2>Kayıtlı Hesaplar</h2>
+              <p class="card-sub"><code>anti list</code> üzerinden hızlı öneriler</p>
+            </div>
+            <button id="btnRefreshAccounts" class="btn btn-secondary btn-sm" type="button">Yenile</button>
+          </div>
+          <div id="accountsContainer" class="accounts-list">
+            <div class="muted">Hesaplar yükleniyor…</div>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <datalist id="accountsDatalist"></datalist>
+  <script src="app.js"></script>
+</body>
+</html>

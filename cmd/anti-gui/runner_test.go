@@ -1,0 +1,176 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func TestResolvePortableState(t *testing.T) {
+	root := t.TempDir()
+
+	// 1. Default standard mode when no markers or flags exist.
+	on, dir := resolvePortableState(root, PortableConfig{}, false, false, "")
+	if on {
+		t.Fatalf("expected standard mode, got portable (%s)", dir)
+	}
+
+	// 2. anti.portable marker activates portable <root>/data.
+	marker := filepath.Join(root, "anti.portable")
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	on, dir = resolvePortableState(root, PortableConfig{}, false, false, "")
+	if !on || dir != filepath.Join(root, "data") {
+		t.Fatalf("expected portable <root>/data, got on=%v dir=%s", on, dir)
+	}
+
+	// 3. anti-config.json with portable:false disables auto-portable.
+	falseVal := false
+	on, _ = resolvePortableState(root, PortableConfig{Portable: &falseVal, DataDir: "custom"}, true, false, "")
+	if on {
+		t.Fatal("expected portable:false config to disable auto-portable")
+	}
+
+	// 4. --portable flag overrides portable:false config and uses cfg.DataDir.
+	on, dir = resolvePortableState(root, PortableConfig{Portable: &falseVal, DataDir: "custom"}, true, true, "")
+	if !on || dir != filepath.Join(root, "custom") {
+		t.Fatalf("expected --portable to use <root>/custom, got on=%v dir=%s", on, dir)
+	}
+
+	// 5. --data-dir overrides everything.
+	explicit := filepath.Join(root, "explicit-dir")
+	on, dir = resolvePortableState(root, PortableConfig{DataDir: "custom"}, true, true, explicit)
+	if on || dir != explicit {
+		t.Fatalf("expected explicit data-dir %s with portable=false, got on=%v dir=%s", explicit, on, dir)
+	}
+}
+
+func TestBuildValidatedCommandArgs(t *testing.T) {
+	det := CommandDetail{
+		Name:      "switch",
+		Dangerous: false,
+		Flags: []FlagSpec{
+			{Name: "target", Shorthand: "t", Type: "string", Default: "all"},
+			{Name: "help", Shorthand: "h", Type: "bool"},
+		},
+	}
+
+	args, stdin, err := buildValidatedCommandArgs(det, RunRequest{
+		Command: "switch",
+		Args:    []string{"alice@example.com"},
+		Flags:   map[string]any{"target": "ide"},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if stdin != "" {
+		t.Fatalf("unexpected stdin: %q", stdin)
+	}
+	want := []string{"switch", "--target", "ide", "alice@example.com"}
+	if !reflect.DeepEqual(args, want) {
+		t.Fatalf("got %v, want %v", args, want)
+	}
+
+	// Unknown flag rejected.
+	if _, _, err := buildValidatedCommandArgs(det, RunRequest{
+		Command: "switch",
+		Flags:   map[string]any{"shell": "bash"},
+	}); err == nil {
+		t.Fatal("expected unknown flag error")
+	}
+
+	// Dangerous command without --yes uses stdin fallback when Confirm=true.
+	rmNoYes := CommandDetail{Name: "remove", Dangerous: true}
+	args, stdin, err = buildValidatedCommandArgs(rmNoYes, RunRequest{
+		Command: "remove",
+		Args:    []string{"alice@example.com"},
+		Confirm: true,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if stdin != "y\n" {
+		t.Fatalf("expected stdin y\\n, got %q", stdin)
+	}
+	if !reflect.DeepEqual(args, []string{"remove", "alice@example.com"}) {
+		t.Fatalf("unexpected args: %v", args)
+	}
+
+	// Dangerous command with --yes flag appends --yes instead of stdin.
+	rmWithYes := CommandDetail{
+		Name:      "remove",
+		Dangerous: true,
+		Flags:     []FlagSpec{{Name: "yes", Shorthand: "y", Type: "bool"}},
+	}
+	args, stdin, err = buildValidatedCommandArgs(rmWithYes, RunRequest{
+		Command: "remove",
+		Args:    []string{"alice@example.com"},
+		Confirm: true,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if stdin != "" {
+		t.Fatalf("expected empty stdin when --yes exists, got %q", stdin)
+	}
+	if !reflect.DeepEqual(args, []string{"remove", "--yes", "alice@example.com"}) {
+		t.Fatalf("unexpected args: %v", args)
+	}
+}
+
+func TestConfigAndRunValidationHandlers(t *testing.T) {
+	root := t.TempDir()
+	app := &App{
+		portableRootOverride: root,
+		cmdMap: map[string]CommandSpec{
+			"list": {Name: "list", Description: "List accounts"},
+		},
+		cmdDetails: map[string]CommandDetail{
+			"list": {Name: "list"},
+		},
+		jobs: make(map[string]*Job),
+	}
+	app.refreshPortableState()
+
+	mux := http.NewServeMux()
+	app.registerRoutes(mux)
+
+	// POST /api/config writes anti-config.json and anti.portable marker.
+	payload := `{"portable":true,"data_dir":"portable_data","create_marker":true}`
+	req := httptest.NewRequest(http.MethodPost, "/api/config", strings.NewReader(payload))
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/config status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	if _, err := os.Stat(filepath.Join(root, "anti-config.json")); err != nil {
+		t.Fatalf("expected anti-config.json to be created: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "anti.portable")); err != nil {
+		t.Fatalf("expected anti.portable to be created: %v", err)
+	}
+
+	var cfgResp map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &cfgResp); err != nil {
+		t.Fatal(err)
+	}
+	if cfgResp["portable"] != true {
+		t.Fatalf("expected portable=true, got %v", cfgResp["portable"])
+	}
+
+	// POST /api/run rejects unknown command not in --help.
+	badRun := httptest.NewRequest(http.MethodPost, "/api/run", bytes.NewBufferString(`{"command":"sh -c whoami"}`))
+	badRec := httptest.NewRecorder()
+	mux.ServeHTTP(badRec, badRun)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unknown command, got %d (%s)", badRec.Code, badRec.Body.String())
+	}
+}
