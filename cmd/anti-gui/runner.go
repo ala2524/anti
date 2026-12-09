@@ -18,6 +18,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/ala2524/anti/internal/process"
+	"github.com/ala2524/anti/internal/target"
 )
 
 // PortableConfig mirrors anti-config.json next to anti.exe / anti-gui.exe.
@@ -34,6 +37,15 @@ type PortableFileInfo struct {
 	Size     int64  `json:"size"`
 	Modified string `json:"modified,omitempty"`
 	IsDir    bool   `json:"is_dir,omitempty"`
+}
+
+// PathActionResponse is not listed here; AppStatusResponse describes Antigravity IDE status.
+type AppStatusResponse struct {
+	Running      bool   `json:"running"`
+	ProcessCount int    `json:"process_count"`
+	ExePath      string `json:"exe_path"`
+	Available    bool   `json:"available"`
+	Message      string `json:"message,omitempty"`
 }
 
 // InfoResponse is returned by GET /api/info.
@@ -638,6 +650,8 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/commands/{name}", a.handleCommandDetail)
 	mux.HandleFunc("GET /api/accounts", a.handleAccounts)
 	mux.HandleFunc("GET /api/doctor", a.handleDoctor)
+	mux.HandleFunc("GET /api/app-status", a.handleAppStatus)
+	mux.HandleFunc("POST /api/app-control", a.handleAppControl)
 	mux.HandleFunc("POST /api/run", a.handleRun)
 	mux.HandleFunc("GET /api/jobs/{id}/stream", a.handleJobStream)
 	mux.HandleFunc("POST /api/jobs/{id}/stop", a.handleJobStop)
@@ -1329,6 +1343,66 @@ func (a *App) handleUninstallPath(w http.ResponseWriter, r *http.Request) {
 		"changed":         changed,
 		"path_target_dir": targetDir,
 		"message":         msg,
+	})
+}
+
+func (a *App) handleAppStatus(w http.ResponseWriter, r *http.Request) {
+	st := process.GetIDEStatus()
+	writeJSON(w, http.StatusOK, AppStatusResponse{
+		Running:      st.Running,
+		ProcessCount: st.ProcessCount,
+		ExePath:      st.ExePath,
+		Available:    st.Available,
+	})
+}
+
+func (a *App) handleAppControl(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Action string `json:"action"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
+		return
+	}
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	var msg string
+	switch action {
+	case "start":
+		if err := process.StartForTarget(target.IDE); err != nil {
+			writeError(w, http.StatusBadRequest, "Antigravity başlatılamadı: "+err.Error())
+			return
+		}
+		time.Sleep(450 * time.Millisecond)
+		msg = "Antigravity IDE başlatıldı."
+	case "stop":
+		if err := process.KillForTarget(target.IDE); err != nil {
+			writeError(w, http.StatusInternalServerError, "Antigravity kapatılamadı: "+err.Error())
+			return
+		}
+		msg = "Antigravity IDE kapatıldı."
+	case "restart":
+		if err := process.KillForTarget(target.IDE); err != nil {
+			writeError(w, http.StatusInternalServerError, "Antigravity kapatılamadı: "+err.Error())
+			return
+		}
+		if err := process.StartForTarget(target.IDE); err != nil {
+			writeError(w, http.StatusBadRequest, "Antigravity yeniden başlatılamadı: "+err.Error())
+			return
+		}
+		time.Sleep(450 * time.Millisecond)
+		msg = "Antigravity IDE yeniden başlatıldı."
+	default:
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("geçersiz işlem %q (start, stop veya restart olmalı)", req.Action))
+		return
+	}
+
+	st := process.GetIDEStatus()
+	writeJSON(w, http.StatusOK, AppStatusResponse{
+		Running:      st.Running,
+		ProcessCount: st.ProcessCount,
+		ExePath:      st.ExePath,
+		Available:    st.Available,
+		Message:      msg,
 	})
 }
 

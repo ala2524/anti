@@ -218,3 +218,16 @@ func TestSwitchFlowValidationAndAgy(t *testing.T) {
 		t.Errorf("got %v, want %v", err, sentinel)
 	}
 }
+
+func TestGetIDEStatusSafe(t *testing.T) {
+	st := GetIDEStatus()
+	if st.ProcessCount < 0 {
+		t.Fatalf("invalid process count: %d", st.ProcessCount)
+	}
+	if st.Running && st.ProcessCount == 0 {
+		t.Fatalf("running=true must have ProcessCount > 0")
+	}
+	if (st.Running || st.ExePath != "") && !st.Available {
+		t.Fatalf("expected Available=true when running or ExePath non-empty: %+v", st)
+	}
+}

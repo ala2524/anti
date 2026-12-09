@@ -3,6 +3,8 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   AccountsResponse,
+  AppControlAction,
+  AppStatusResponse,
   CommandDetail,
   CommandsResponse,
   ConfigUpdateRequest,
@@ -109,6 +111,30 @@ export const bridge = {
       });
     }
     return fetchJSON<DoctorResponse>("/api/doctor");
+  },
+
+  getAppStatus(): Promise<AppStatusResponse> {
+    if (isTauri()) {
+      return Promise.resolve({
+        running: false,
+        process_count: 0,
+        exe_path: "",
+        available: false,
+      });
+    }
+    return fetchJSON<AppStatusResponse>("/api/app-status");
+  },
+
+  controlApp(action: AppControlAction): Promise<AppStatusResponse> {
+    if (isTauri()) {
+      return Promise.reject(
+        new Error("Antigravity aç/kapa kontrolü anti-gui arka ucu gerektirir."),
+      );
+    }
+    return fetchJSON<AppStatusResponse>("/api/app-control", {
+      method: "POST",
+      body: JSON.stringify({ action }),
+    });
   },
 
   runCommand(req: RunRequest): Promise<RunResponse> {

@@ -244,3 +244,29 @@ func TestParseAccountsJSONAndDoctorOutput(t *testing.T) {
 		t.Fatalf("unexpected doctor checks: %+v", doc.Checks)
 	}
 }
+
+func TestAppStatusAndControlHandlers(t *testing.T) {
+	app := &App{
+		jobs: make(map[string]*Job),
+	}
+	mux := http.NewServeMux()
+	app.registerRoutes(mux)
+
+	statusReq := httptest.NewRequest(http.MethodGet, "/api/app-status", nil)
+	statusRec := httptest.NewRecorder()
+	mux.ServeHTTP(statusRec, statusReq)
+	if statusRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/app-status status=%d body=%s", statusRec.Code, statusRec.Body.String())
+	}
+	var st AppStatusResponse
+	if err := json.Unmarshal(statusRec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("invalid app-status json: %v", err)
+	}
+
+	badCtrl := httptest.NewRequest(http.MethodPost, "/api/app-control", strings.NewReader(`{"action":"invalid"}`))
+	badRec := httptest.NewRecorder()
+	mux.ServeHTTP(badRec, badCtrl)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid action, got %d (%s)", badRec.Code, badRec.Body.String())
+	}
+}

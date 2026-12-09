@@ -1,4 +1,4 @@
-import type { AccountSummary } from "@/lib/types";
+import type { AccountSortMode, AccountSummary } from "@/lib/types";
 
 export type NavTabId = "setup" | "accounts" | "commands" | "aliases";
 
@@ -216,6 +216,166 @@ export function formatShortDate(iso?: string): string {
     hour: "2-digit",
     minute: "2-digit",
   });
+}
+
+export function getEarliestResetTime(acc: AccountSummary): string | null {
+  const groups = acc.usage_groups ?? [];
+  let earliestMs: number | null = null;
+  let earliestIso: string | null = null;
+  const now = Date.now();
+  for (const g of groups) {
+    for (const b of g.buckets) {
+      if (!b.reset_time) {
+        continue;
+      }
+      const ms = Date.parse(b.reset_time);
+      if (Number.isNaN(ms) || ms <= now) {
+        continue;
+      }
+      if (earliestMs === null || ms < earliestMs) {
+        earliestMs = ms;
+        earliestIso = b.reset_time;
+      }
+    }
+  }
+  if (earliestIso) {
+    return earliestIso;
+  }
+  const models = acc.models ?? [];
+  for (const m of models) {
+    if (!m.reset_time) {
+      continue;
+    }
+    const ms = Date.parse(m.reset_time);
+    if (Number.isNaN(ms) || ms <= now) {
+      continue;
+    }
+    if (earliestMs === null || ms < earliestMs) {
+      earliestMs = ms;
+      earliestIso = m.reset_time;
+    }
+  }
+  return earliestIso;
+}
+
+export function formatRelativeReset(iso?: string | null): string {
+  if (!iso) {
+    return "";
+  }
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) {
+    return "";
+  }
+  const diffMs = ms - Date.now();
+  if (diffMs <= 0) {
+    return "Süresi doldu";
+  }
+  const totalMin = Math.floor(diffMs / 60000);
+  const days = Math.floor(totalMin / (60 * 24));
+  const hours = Math.floor((totalMin % (60 * 24)) / 60);
+  const mins = totalMin % 60;
+  if (days > 0) {
+    return hours > 0 ? `${days}g ${hours}s` : `${days}g`;
+  }
+  if (hours > 0) {
+    return mins > 0 ? `${hours}s ${mins}dk` : `${hours}s`;
+  }
+  return `${Math.max(1, mins)}dk`;
+}
+
+function accountWeeklyScore(acc: AccountSummary): number {
+  if (typeof acc.weekly_remaining_pct === "number") {
+    return acc.weekly_remaining_pct;
+  }
+  return -1;
+}
+
+function accountFiveHourScore(acc: AccountSummary): number {
+  if (typeof acc.five_hour_remaining_pct === "number") {
+    return acc.five_hour_remaining_pct;
+  }
+  return -1;
+}
+
+function accountRecommendedScore(acc: AccountSummary): number {
+  const wk = typeof acc.weekly_remaining_pct === "number" ? acc.weekly_remaining_pct : null;
+  const h5 = typeof acc.five_hour_remaining_pct === "number" ? acc.five_hour_remaining_pct : null;
+  if (wk !== null && h5 !== null) {
+    return wk * 0.6 + h5 * 0.4;
+  }
+  if (wk !== null) {
+    return wk;
+  }
+  if (h5 !== null) {
+    return h5;
+  }
+  if (typeof acc.avg_remaining_pct === "number") {
+    return acc.avg_remaining_pct;
+  }
+  return -1;
+}
+
+function accountExpiryRank(acc: AccountSummary): number {
+  const tags = parseAccountStatusTags(acc.status);
+  if (acc.token_expired || tags.includes("token-exp")) {
+    return 0; // expired token first so user notices it immediately
+  }
+  const earliest = getEarliestResetTime(acc);
+  if (earliest) {
+    const ms = Date.parse(earliest);
+    if (!Number.isNaN(ms)) {
+      return ms;
+    }
+  }
+  if (acc.token_expiry) {
+    const ms = Date.parse(acc.token_expiry);
+    if (!Number.isNaN(ms)) {
+      return ms;
+    }
+  }
+  return Number.MAX_SAFE_INTEGER;
+}
+
+export function sortAccounts(
+  accounts: AccountSummary[],
+  mode: AccountSortMode,
+): AccountSummary[] {
+  const copy = [...accounts];
+  copy.sort((a, b) => {
+    const aExp = a.token_expired || parseAccountStatusTags(a.status).includes("token-exp");
+    const bExp = b.token_expired || parseAccountStatusTags(b.status).includes("token-exp");
+
+    switch (mode) {
+      case "weekly": {
+        const diff = accountWeeklyScore(b) - accountWeeklyScore(a);
+        if (diff !== 0) return diff;
+        if (aExp !== bExp) return aExp ? 1 : -1;
+        return a.email.localeCompare(b.email);
+      }
+      case "five_hour": {
+        const diff = accountFiveHourScore(b) - accountFiveHourScore(a);
+        if (diff !== 0) return diff;
+        if (aExp !== bExp) return aExp ? 1 : -1;
+        return a.email.localeCompare(b.email);
+      }
+      case "expiry": {
+        const diff = accountExpiryRank(a) - accountExpiryRank(b);
+        if (diff !== 0) return diff;
+        return a.email.localeCompare(b.email);
+      }
+      case "recommended":
+      default: {
+        if (aExp !== bExp) return aExp ? 1 : -1;
+        const aHasLive = (a.usage_groups?.length ?? 0) > 0 ? 1 : 0;
+        const bHasLive = (b.usage_groups?.length ?? 0) > 0 ? 1 : 0;
+        if (aHasLive !== bHasLive) return bHasLive - aHasLive;
+        const diff = accountRecommendedScore(b) - accountRecommendedScore(a);
+        if (diff !== 0) return diff;
+        return a.email.localeCompare(b.email);
+      }
+    }
+  });
+  return copy;
 }
 
 export async function copyToClipboard(text: string): Promise<boolean> {

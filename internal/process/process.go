@@ -447,6 +447,27 @@ func parsePSOutput(raw string) []procInfo {
 	return procs
 }
 
+// IDEAppStatus describes whether Antigravity IDE is installed and currently running.
+type IDEAppStatus struct {
+	Running      bool   `json:"running"`
+	ProcessCount int    `json:"process_count"`
+	ExePath      string `json:"exe_path"`
+	Available    bool   `json:"available"`
+}
+
+// GetIDEStatus inspects running Antigravity IDE processes and executable path.
+func GetIDEStatus() IDEAppStatus {
+	procs, _ := listIDEProcesses()
+	exe := FindExecutable(target.IDE)
+	running := len(procs) > 0
+	return IDEAppStatus{
+		Running:      running,
+		ProcessCount: len(procs),
+		ExePath:      exe,
+		Available:    exe != "" || running,
+	}
+}
+
 func fileExists(p string) bool {
 	if p == "" {
 		return false

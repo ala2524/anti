@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Moon, Search, Sun, Terminal } from "lucide-react";
+import { Loader2, Moon, Power, Search, Sun, Terminal } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -9,14 +9,28 @@ import {
 } from "@/components/ui/tooltip";
 import { bridge } from "@/lib/bridge";
 import { useTheme } from "@/lib/theme";
-import type { InfoResponse } from "@/lib/types";
+import type {
+  AppControlAction,
+  AppStatusResponse,
+  InfoResponse,
+} from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 interface TitlebarProps {
   info: InfoResponse | null;
+  appStatus: AppStatusResponse | null;
+  appBusy: boolean;
+  onControlApp: (action: AppControlAction) => void;
   onOpenCommandPalette: () => void;
 }
 
-export function Titlebar({ info, onOpenCommandPalette }: TitlebarProps) {
+export function Titlebar({
+  info,
+  appStatus,
+  appBusy,
+  onControlApp,
+  onOpenCommandPalette,
+}: TitlebarProps) {
   const { theme, toggleTheme } = useTheme();
   const [maximized, setMaximized] = React.useState(false);
 
@@ -139,8 +153,59 @@ export function Titlebar({ info, onOpenCommandPalette }: TitlebarProps) {
         </Tooltip>
       </div>
 
-      {/* Right: Theme Toggle + Windows 11 Fluent Window Controls */}
-      <div className="flex shrink-0 items-center" data-no-drag="true">
+      {/* Right: Antigravity Toggle + Theme Toggle + Windows 11 Fluent Window Controls */}
+      <div className="flex shrink-0 items-center gap-1" data-no-drag="true">
+        {appStatus ? (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={appBusy || (!appStatus.available && !appStatus.running)}
+                onClick={() =>
+                  onControlApp(appStatus.running ? "stop" : "start")
+                }
+                className={cn(
+                  "mr-1 h-7 gap-1.5 px-2 text-[11px] font-medium",
+                  appStatus.running
+                    ? "border-success/40 bg-success/10 text-foreground hover:bg-destructive/10 hover:text-destructive hover:border-destructive/40"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {appBusy ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <span
+                    className={cn(
+                      "h-2 w-2 rounded-full",
+                      appStatus.running
+                        ? "bg-success"
+                        : appStatus.available
+                          ? "bg-muted-foreground/60"
+                          : "bg-destructive/50",
+                    )}
+                  />
+                )}
+                <Power className="h-3 w-3 hidden sm:inline" />
+                <span className="whitespace-nowrap">
+                  {appStatus.running
+                    ? "Antigravity Açık"
+                    : appStatus.available
+                      ? "Antigravity Aç"
+                      : "IDE Yok"}
+                </span>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">
+              {appStatus.running
+                ? `Antigravity IDE çalışıyor (${appStatus.process_count} süreç). Kapatmak için tıklayın.`
+                : appStatus.available
+                  ? `Antigravity IDE'yi başlat (${appStatus.exe_path})`
+                  : "Antigravity IDE kurulumu bulunamadı"}
+            </TooltipContent>
+          </Tooltip>
+        ) : null}
+
         <Tooltip>
           <TooltipTrigger asChild>
             <Button

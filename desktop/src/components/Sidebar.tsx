@@ -1,13 +1,18 @@
 import { motion } from "framer-motion";
 import {
   AlertTriangle,
+  ArrowRightLeft,
   Bookmark,
   CheckCircle2,
   FolderCog,
+  Loader2,
+  Power,
+  RotateCw,
   Terminal,
   Users,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import {
   Tooltip,
@@ -16,17 +21,34 @@ import {
 } from "@/components/ui/tooltip";
 import {
   NAV_ITEMS,
-  findActiveTargetAccounts,
+  formatRelativeReset,
+  getEarliestResetTime,
+  parseAccountStatusTags,
   type NavTabId,
 } from "@/components/shared";
-import type { AccountSummary, InfoResponse } from "@/lib/types";
+import type {
+  AccountSortMode,
+  AccountSummary,
+  AppControlAction,
+  AppStatusResponse,
+  InfoResponse,
+} from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 interface SidebarProps {
   activeTab: NavTabId;
   onSelectTab: (tab: NavTabId) => void;
   accounts: AccountSummary[];
+  selectedEmail: string | null;
+  onSelectAccount: (email: string) => void;
+  onQuickSwitchCLI: (email: string) => void;
+  sortMode: AccountSortMode;
+  onSortModeChange: (mode: AccountSortMode) => void;
   info: InfoResponse | null;
+  appStatus: AppStatusResponse | null;
+  appBusy: boolean;
+  onControlApp: (action: AppControlAction) => void;
+  runningCommand: boolean;
 }
 
 const TAB_ICONS: Record<NavTabId, typeof Users> = {
@@ -36,14 +58,34 @@ const TAB_ICONS: Record<NavTabId, typeof Users> = {
   aliases: Bookmark,
 };
 
+function pillTone(pct?: number | null): string {
+  if (typeof pct !== "number") {
+    return "border-border bg-surface-sunken text-muted-foreground";
+  }
+  if (pct >= 60) {
+    return "border-success/35 bg-success/10 text-success";
+  }
+  if (pct >= 25) {
+    return "border-warning/35 bg-warning/10 text-warning";
+  }
+  return "border-destructive/35 bg-destructive/10 text-destructive";
+}
+
 export function Sidebar({
   activeTab,
   onSelectTab,
   accounts,
+  selectedEmail,
+  onSelectAccount,
+  onQuickSwitchCLI,
+  sortMode,
+  onSortModeChange,
   info,
+  appStatus,
+  appBusy,
+  onControlApp,
+  runningCommand,
 }: SidebarProps) {
-  const { cli, ide } = findActiveTargetAccounts(accounts);
-
   const pathBadgeVariant = !info
     ? "secondary"
     : !info.path_supported
@@ -61,8 +103,9 @@ export function Sidebar({
         : "PATH Eksik";
 
   return (
-    <aside className="flex w-52 shrink-0 flex-col justify-between border-r border-border bg-surface/75 p-2.5 lg:w-56">
-      <nav aria-label="Ana menü" className="space-y-1">
+    <aside className="flex w-60 shrink-0 flex-col overflow-hidden border-r border-border bg-surface/75 p-2.5 lg:w-64">
+      {/* Top Navigation */}
+      <nav aria-label="Ana menü" className="shrink-0 space-y-1">
         {NAV_ITEMS.map((item) => {
           const Icon = TAB_ICONS[item.id];
           const isActive = activeTab === item.id;
@@ -74,7 +117,7 @@ export function Sidebar({
                   type="button"
                   onClick={() => onSelectTab(item.id)}
                   className={cn(
-                    "relative flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                    "relative flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
                     isActive
                       ? "text-foreground"
                       : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
@@ -103,7 +146,9 @@ export function Sidebar({
                   </span>
 
                   <span className="relative z-10 flex shrink-0 items-center gap-1">
-                    {item.id === "setup" && info?.path_supported && !info.path_installed ? (
+                    {item.id === "setup" &&
+                    info?.path_supported &&
+                    !info.path_installed ? (
                       <span
                         className="h-2 w-2 rounded-full bg-warning"
                         title="PATH kurulumu önerilir"
@@ -128,18 +173,175 @@ export function Sidebar({
         })}
       </nav>
 
-      {/* Bottom Status Card */}
-      <div className="mt-4 space-y-2 rounded-lg border border-border bg-surface-elevated/60 p-2.5">
+      <Separator className="my-2.5 shrink-0 bg-border/70" />
+
+      {/* Middle: Stacked Sortable Accounts List */}
+      <div className="flex min-h-0 flex-1 flex-col">
+        <div className="mb-2 flex items-center justify-between gap-1.5 px-0.5">
+          <span className="text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
+            Hesaplar ({accounts.length})
+          </span>
+          <select
+            aria-label="Hesap sıralama ölçütü"
+            value={sortMode}
+            onChange={(e) => onSortModeChange(e.target.value as AccountSortMode)}
+            className="h-6 rounded border border-border bg-surface-sunken px-1.5 text-[10.5px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          >
+            <option value="recommended">Önerilen</option>
+            <option value="weekly">Haftalık ↓</option>
+            <option value="five_hour">5 Saatlik ↓</option>
+            <option value="expiry">Süre / Sıfırlama</option>
+          </select>
+        </div>
+
+        <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-0.5">
+          {accounts.length === 0 ? (
+            <div className="rounded-md border border-dashed border-border bg-surface-sunken/40 p-2.5 text-center text-[11px] text-muted-foreground">
+              Henüz hesap yok.
+            </div>
+          ) : (
+            accounts.map((acc) => {
+              const tags = parseAccountStatusTags(acc.status);
+              const isCli = Boolean(acc.active_cli || tags.includes("cli"));
+              const isIde = Boolean(acc.active_ide || tags.includes("ide"));
+              const isExpired = Boolean(
+                acc.token_expired || tags.includes("token-exp"),
+              );
+              const isSelected = selectedEmail === acc.email;
+              const h5 = acc.five_hour_remaining_pct;
+              const wk = acc.weekly_remaining_pct;
+              const resetLabel = formatRelativeReset(getEarliestResetTime(acc));
+
+              return (
+                <div
+                  key={acc.email}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => onSelectAccount(acc.email)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      onSelectAccount(acc.email);
+                    }
+                  }}
+                  className={cn(
+                    "group cursor-pointer rounded-lg border p-2 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                    isSelected
+                      ? "border-primary/60 bg-surface-elevated shadow-sm"
+                      : "border-border/80 bg-surface-sunken/40 hover:border-border-strong hover:bg-surface-elevated/60",
+                  )}
+                >
+                  <div className="flex items-start justify-between gap-1.5">
+                    <div className="min-w-0 flex-1">
+                      <p
+                        title={acc.email}
+                        className="truncate font-mono text-[11px] font-semibold text-foreground"
+                      >
+                        {acc.email}
+                      </p>
+                      <div className="mt-1 flex flex-wrap items-center gap-1">
+                        {isCli ? (
+                          <Badge
+                            variant="default"
+                            className="h-4 px-1 text-[9px] uppercase"
+                          >
+                            CLI
+                          </Badge>
+                        ) : null}
+                        {isIde ? (
+                          <Badge
+                            variant="secondary"
+                            className="h-4 px-1 text-[9px] uppercase"
+                          >
+                            IDE
+                          </Badge>
+                        ) : null}
+                        {isExpired ? (
+                          <Badge
+                            variant="destructive"
+                            className="h-4 px-1 text-[9px]"
+                          >
+                            Süre Doldu
+                          </Badge>
+                        ) : null}
+                        {typeof h5 === "number" ? (
+                          <span
+                            className={cn(
+                              "rounded border px-1 py-0 font-mono text-[9.5px] font-medium",
+                              pillTone(h5),
+                            )}
+                          >
+                            5s %{h5}
+                          </span>
+                        ) : null}
+                        {typeof wk === "number" ? (
+                          <span
+                            className={cn(
+                              "rounded border px-1 py-0 font-mono text-[9.5px] font-medium",
+                              pillTone(wk),
+                            )}
+                          >
+                            Hf %{wk}
+                          </span>
+                        ) : null}
+                        {typeof h5 !== "number" && typeof wk !== "number" ? (
+                          <span className="text-[9.5px] text-muted-foreground">
+                            Önbellek
+                          </span>
+                        ) : null}
+                      </div>
+                      {resetLabel ? (
+                        <p className="mt-1 text-[9.5px] text-muted-foreground">
+                          Sıfırlama: {resetLabel}
+                        </p>
+                      ) : null}
+                    </div>
+
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Button
+                          variant={isCli ? "default" : "ghost"}
+                          size="icon"
+                          disabled={runningCommand}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onQuickSwitchCLI(acc.email);
+                          }}
+                          aria-label={`${acc.email} CLI geçişi yap`}
+                          className="h-6 w-6 shrink-0"
+                        >
+                          <ArrowRightLeft className="h-3 w-3" />
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent side="right">
+                        {isCli
+                          ? "Aktif CLI hesabı (yeniden uygula)"
+                          : `Tek tıkla CLI geç (${acc.email})`}
+                      </TooltipContent>
+                    </Tooltip>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
+
+      {/* Bottom Compact Status & Antigravity Aç/Kapa */}
+      <div className="mt-2.5 shrink-0 space-y-2 rounded-lg border border-border bg-surface-elevated/60 p-2.5">
         <div className="flex items-center justify-between gap-1.5">
           <span className="whitespace-nowrap text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
-            Aktif Oturum
+            Sistem
           </span>
           <button
             type="button"
             onClick={() => onSelectTab("setup")}
-            className="shrink-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring rounded"
+            className="shrink-0 rounded focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
-            <Badge variant={pathBadgeVariant} className="h-5 whitespace-nowrap px-1.5 text-[10px]">
+            <Badge
+              variant={pathBadgeVariant}
+              className="h-5 whitespace-nowrap px-1.5 text-[10px]"
+            >
               {info?.path_installed ? (
                 <CheckCircle2 className="h-2.5 w-2.5" />
               ) : info?.path_supported ? (
@@ -152,44 +354,76 @@ export function Sidebar({
 
         <Separator className="bg-border/70" />
 
-        <div className="space-y-2 text-xs">
-          <div className="space-y-0.5">
-            <div className="flex items-center justify-between gap-1">
-              <span className="text-[11px] font-medium text-muted-foreground">
-                CLI (agy)
-              </span>
-              {cli ? (
-                <Badge variant="default" className="h-4 px-1 text-[9px]">
-                  cli
-                </Badge>
-              ) : null}
-            </div>
-            <p
-              title={cli?.email ?? "Seçili hesap yok"}
-              className="selectable truncate font-mono text-[11px] text-foreground"
-            >
-              {cli?.email ?? "Seçili değil"}
-            </p>
+        <div className="flex items-center justify-between gap-1.5">
+          <div className="flex min-w-0 items-center gap-1.5 text-[11px]">
+            <span
+              className={cn(
+                "h-2 w-2 shrink-0 rounded-full",
+                appStatus?.running
+                  ? "bg-success"
+                  : appStatus?.available
+                    ? "bg-muted-foreground/60"
+                    : "bg-destructive/50",
+              )}
+            />
+            <span className="truncate font-medium text-foreground">
+              {appStatus?.running
+                ? "Antigravity Açık"
+                : appStatus?.available
+                  ? "Antigravity Kapalı"
+                  : "IDE Bulunamadı"}
+            </span>
           </div>
 
-          <div className="space-y-0.5">
-            <div className="flex items-center justify-between gap-1">
-              <span className="text-[11px] font-medium text-muted-foreground">
-                IDE
-              </span>
-              {ide ? (
-                <Badge variant="secondary" className="h-4 px-1 text-[9px]">
-                  ide
-                </Badge>
-              ) : null}
+          {appStatus && (appStatus.available || appStatus.running) ? (
+            <div className="flex shrink-0 items-center gap-1">
+              {appStatus.running ? (
+                <>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        disabled={appBusy}
+                        onClick={() => onControlApp("restart")}
+                        aria-label="Antigravity IDE yeniden başlat"
+                        className="h-6 w-6"
+                      >
+                        <RotateCw
+                          className={cn("h-3 w-3", appBusy && "animate-spin")}
+                        />
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent side="right">Yeniden Başlat</TooltipContent>
+                  </Tooltip>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={appBusy}
+                    onClick={() => onControlApp("stop")}
+                    className="h-6 px-2 text-[10.5px] text-destructive hover:text-destructive"
+                  >
+                    Kapat
+                  </Button>
+                </>
+              ) : (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={appBusy}
+                  onClick={() => onControlApp("start")}
+                  className="h-6 gap-1 px-2 text-[10.5px]"
+                >
+                  {appBusy ? (
+                    <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                  ) : (
+                    <Power className="h-2.5 w-2.5" />
+                  )}
+                  <span>Aç</span>
+                </Button>
+              )}
             </div>
-            <p
-              title={ide?.email ?? "Seçili hesap yok"}
-              className="selectable truncate font-mono text-[11px] text-foreground"
-            >
-              {ide?.email ?? "Seçili değil"}
-            </p>
-          </div>
+          ) : null}
         </div>
 
         {info && !info.anti_found ? (

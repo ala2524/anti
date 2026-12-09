@@ -9,6 +9,8 @@ import { Titlebar } from "@/components/Titlebar";
 import {
   INITIAL_TERMINAL_STATE,
   NAV_ITEMS,
+  findActiveTargetAccounts,
+  sortAccounts,
   stripAnsi,
   type ConfirmOptions,
   type NavTabId,
@@ -19,7 +21,10 @@ import { useToast } from "@/components/ui/toast";
 import { bridge } from "@/lib/bridge";
 import { useTheme } from "@/lib/theme";
 import type {
+  AccountSortMode,
   AccountSummary,
+  AppControlAction,
+  AppStatusResponse,
   CommandSpec,
   InfoResponse,
 } from "@/lib/types";
@@ -40,6 +45,11 @@ export default function App() {
   const [accounts, setAccounts] = React.useState<AccountSummary[]>([]);
   const [loadingAccounts, setLoadingAccounts] = React.useState(true);
   const [accountsError, setAccountsError] = React.useState<string | null>(null);
+  const [selectedEmail, setSelectedEmail] = React.useState<string | null>(null);
+  const [sortMode, setSortMode] = React.useState<AccountSortMode>("recommended");
+
+  const [appStatus, setAppStatus] = React.useState<AppStatusResponse | null>(null);
+  const [appBusy, setAppBusy] = React.useState(false);
 
   const [commands, setCommands] = React.useState<CommandSpec[]>([]);
   const [loadingCommands, setLoadingCommands] = React.useState(true);
@@ -85,12 +95,29 @@ export default function App() {
     setLoadingAccounts(true);
     try {
       const res = await bridge.getAccounts();
-      setAccounts(res.accounts ?? []);
+      const list = res.accounts ?? [];
+      setAccounts(list);
       setAccountsError(res.error ? res.error : null);
+      setSelectedEmail((prev) => {
+        if (prev && list.some((a) => a.email === prev)) {
+          return prev;
+        }
+        const { cli } = findActiveTargetAccounts(list);
+        return cli?.email ?? list[0]?.email ?? null;
+      });
     } catch (err) {
       setAccountsError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoadingAccounts(false);
+    }
+  }, []);
+
+  const loadAppStatus = React.useCallback(async () => {
+    try {
+      const st = await bridge.getAppStatus();
+      setAppStatus(st);
+    } catch {
+      // ignore if unsupported
     }
   }, []);
 
@@ -120,7 +147,59 @@ export default function App() {
     void loadInfo();
     void loadAccounts();
     void loadCommands(false);
-  }, [loadAccounts, loadCommands, loadInfo]);
+    void loadAppStatus();
+  }, [loadAccounts, loadAppStatus, loadCommands, loadInfo]);
+
+  const sortedAccounts = React.useMemo(
+    () => sortAccounts(accounts, sortMode),
+    [accounts, sortMode],
+  );
+
+  const executeControlApp = React.useCallback(
+    async (action: AppControlAction) => {
+      setAppBusy(true);
+      try {
+        const res = await bridge.controlApp(action);
+        setAppStatus(res);
+        toast({
+          title: res.message || "Antigravity durumu güncellendi",
+          variant: "success",
+        });
+      } catch (err) {
+        toast({
+          title: "Antigravity işlemi başarısız",
+          description: err instanceof Error ? err.message : String(err),
+          variant: "destructive",
+        });
+      } finally {
+        setAppBusy(false);
+      }
+    },
+    [toast],
+  );
+
+  const handleControlApp = React.useCallback(
+    (action: AppControlAction) => {
+      if (action === "start") {
+        void executeControlApp("start");
+        return;
+      }
+      setConfirmState({
+        title:
+          action === "restart"
+            ? "Antigravity IDE Yeniden Başlatılsın mı?"
+            : "Antigravity IDE Kapatılsın mı?",
+        description:
+          action === "restart"
+            ? "Açık olan Antigravity IDE penceresi kapatılıp tekrar başlatılacaktır."
+            : "Açık olan Antigravity IDE süreçleri güvenli şekilde kapatılacaktır.",
+        confirmLabel: action === "restart" ? "Yeniden Başlat" : "Kapat",
+        variant: "destructive",
+        onConfirm: () => executeControlApp(action),
+      });
+    },
+    [executeControlApp],
+  );
 
   React.useEffect(() => {
     return () => {
@@ -406,6 +485,9 @@ export default function App() {
     >
       <Titlebar
         info={info}
+        appStatus={appStatus}
+        appBusy={appBusy}
+        onControlApp={handleControlApp}
         onOpenCommandPalette={() => setPaletteOpen(true)}
       />
 
@@ -420,8 +502,34 @@ export default function App() {
         <Sidebar
           activeTab={activeTab}
           onSelectTab={setActiveTab}
-          accounts={accounts}
+          accounts={sortedAccounts}
+          selectedEmail={selectedEmail}
+          onSelectAccount={(email) => {
+            setSelectedEmail(email);
+            setActiveTab("accounts");
+          }}
+          onQuickSwitchCLI={(email) => {
+            setSelectedEmail(email);
+            setActiveTab("accounts");
+            void runCliCommand({
+              command: "switch",
+              args: [email],
+              flags: { target: "agy" },
+              showOutputDrawer: false,
+              onDone: (code) => {
+                if (code === 0) {
+                  void loadAccounts();
+                }
+              },
+            });
+          }}
+          sortMode={sortMode}
+          onSortModeChange={setSortMode}
           info={info}
+          appStatus={appStatus}
+          appBusy={appBusy}
+          onControlApp={handleControlApp}
+          runningCommand={terminal.status === "running"}
         />
 
         <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
@@ -442,11 +550,21 @@ export default function App() {
 
             {activeTab === "accounts" ? (
               <AccountsPage
-                accounts={accounts}
+                accounts={sortedAccounts}
+                selectedEmail={selectedEmail}
+                onSelectEmail={setSelectedEmail}
+                sortMode={sortMode}
+                onSortModeChange={setSortMode}
+                appStatus={appStatus}
+                appBusy={appBusy}
+                onControlApp={handleControlApp}
                 loading={loadingAccounts}
                 error={accountsError}
                 terminal={terminal}
-                onReloadAccounts={() => void loadAccounts()}
+                onReloadAccounts={() => {
+                  void loadAccounts();
+                  void loadAppStatus();
+                }}
                 onRunCommand={runCliCommand}
                 onStopJob={handleStopJob}
                 onConfirm={setConfirmState}

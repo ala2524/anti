@@ -202,3 +202,15 @@ export interface StopJobResponse {
 export interface ShutdownResponse {
   status: string;
 }
+
+export interface AppStatusResponse {
+  running: boolean;
+  process_count: number;
+  exe_path: string;
+  available: boolean;
+  message?: string;
+}
+
+export type AppControlAction = "start" | "stop" | "restart";
+
+export type AccountSortMode = "recommended" | "weekly" | "five_hour" | "expiry";
