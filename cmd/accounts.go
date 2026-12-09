@@ -23,12 +23,14 @@ import (
 )
 
 var (
-	switchTarget string
-	removeYes    bool
-	listJSON     bool
-	listLive     bool
-	registerTier string
-	registerName string
+	switchTarget      string
+	switchNoSync      bool
+	removeYes         bool
+	listJSON          bool
+	listLive          bool
+	registerTier      string
+	registerName      string
+	refreshAllSpacing = 350 * time.Millisecond
 )
 
 func init() {
@@ -39,6 +41,7 @@ func init() {
 	RootCmd.AddCommand(statusCmd)
 
 	switchCmd.Flags().StringVarP(&switchTarget, "target", "t", "all", "Apply account to target product(s) (agy|ide|all)")
+	switchCmd.Flags().BoolVar(&switchNoSync, "no-sync", false, "Skip live usage sync after switching CLI for instant response")
 	_ = switchCmd.RegisterFlagCompletionFunc("target", func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 		return []string{"all", "ide", "agy"}, cobra.ShellCompDirectiveNoFileComp
 	})
@@ -73,6 +76,7 @@ type listAccountJSON struct {
 	LoggedIn             bool            `json:"logged_in"`
 	AuthState            string          `json:"auth_state"`
 	StatusReason         string          `json:"status_reason,omitempty"`
+	CooldownUntil        string          `json:"cooldown_until,omitempty"`
 	Status               string          `json:"status,omitempty"`
 	ActiveCLI            bool            `json:"active_cli"`
 	ActiveIDE            bool            `json:"active_ide"`
@@ -196,6 +200,11 @@ func runListWithWriter(w io.Writer, asJSON bool, live bool) error {
 					tags = append(tags, "token-exp")
 				}
 			}
+			cooldownISO := ""
+			if a.IsInCooldown() {
+				cooldownISO = time.Unix(a.CooldownUntil, 0).UTC().Format(time.RFC3339)
+				tags = append(tags, "cooldown")
+			}
 			tokExpiry := ""
 			if a.Token != nil && a.Token.ExpiryTimestamp > 0 {
 				tokExpiry = time.Unix(a.Token.ExpiryTimestamp, 0).UTC().Format(time.RFC3339)
@@ -286,6 +295,7 @@ func runListWithWriter(w io.Writer, asJSON bool, live bool) error {
 				LoggedIn:             loggedIn,
 				AuthState:            authState,
 				StatusReason:         a.StatusReason,
+				CooldownUntil:        cooldownISO,
 				Status:               strings.Join(tags, ","),
 				ActiveCLI:            activeCLI,
 				ActiveIDE:            activeIDEFlag,
@@ -516,11 +526,19 @@ var switchCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		return switchAccountToTarget(acc, tgt)
+		noSync := switchNoSync
+		if v, err := cmd.Flags().GetBool("no-sync"); err == nil {
+			noSync = v
+		}
+		return switchAccountToTargetWithOptions(acc, tgt, noSync)
 	},
 }
 
 func switchAccountToTarget(acc *db.Account, tgt target.Target) error {
+	return switchAccountToTargetWithOptions(acc, tgt, false)
+}
+
+func switchAccountToTargetWithOptions(acc *db.Account, tgt target.Target, noSync bool) error {
 	if acc == nil {
 		return fmt.Errorf("account is nil")
 	}
@@ -558,7 +576,7 @@ func switchAccountToTarget(acc *db.Account, tgt target.Target) error {
 	}
 	if succeeded > 0 {
 		_ = db.SetActive(acc.Email)
-		if target.UsesCredentialStore(tgt) {
+		if !noSync && target.UsesCredentialStore(tgt) {
 			_ = api.SyncActiveCLIUsage(context.Background())
 		}
 	}
@@ -665,6 +683,14 @@ var refreshAllCmd = &cobra.Command{
 				fmt.Println("  ○ skipped (not logged in yet)")
 				skipped++
 				continue
+			}
+			if accounts[i].IsInCooldown() {
+				fmt.Printf("  ○ skipped (cooldown until %s)\n", time.Unix(accounts[i].CooldownUntil, 0).Local().Format(time.RFC3339))
+				skipped++
+				continue
+			}
+			if i > 0 && refreshAllSpacing > 0 {
+				time.Sleep(refreshAllSpacing)
 			}
 			if err := api.RefreshAccountQuota(&accounts[i]); err != nil {
 				fmt.Printf("  ✗ %v\n", err)

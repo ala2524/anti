@@ -25,6 +25,8 @@ import {
   Zap,
 } from "lucide-react";
 import { RegisterAccountsDialog } from "@/components/RegisterAccountsDialog";
+import { RiskBadge } from "@/components/RiskBadge";
+import { SmartRecommendationCard } from "@/components/SmartRecommendationCard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
@@ -71,7 +73,7 @@ interface AccountsPageProps {
   loading: boolean;
   error: string | null;
   terminal: TerminalJobState;
-  onReloadAccounts: () => void;
+  onReloadAccounts: (live?: boolean) => void;
   onSetTier: (email: string, tier: AccountTier) => Promise<void>;
   onRegisterAccounts: (entries: RegisterAccountEntry[]) => Promise<void>;
   onQuickLoginEmail: (email: string) => void;
@@ -124,6 +126,12 @@ function StatusBadge({ tag }: { tag: string }) {
       return (
         <Badge variant="destructive" className="h-5 px-1.5 text-[10px]">
           token süresi doldu
+        </Badge>
+      );
+    case "cooldown":
+      return (
+        <Badge variant="warning" className="h-5 px-1.5 text-[10px]">
+          soğuma (429)
         </Badge>
       );
     default:
@@ -346,10 +354,19 @@ export function AccountsPage({
 
   const handleSwitch = (email: string, target: "agy" | "ide" | "all") => {
     onSelectEmail(email);
+    const flags: Record<string, unknown> = { target };
+    if (target === "agy") {
+      flags["no-sync"] = true;
+    }
     runAndRefresh({
       command: "switch",
       args: [email],
-      flags: { target },
+      flags,
+      onDone: (code) => {
+        if (code === 0 && target === "agy") {
+          window.setTimeout(() => onReloadAccounts(true), 900);
+        }
+      },
     });
   };
 
@@ -420,7 +437,7 @@ export function AccountsPage({
               </Button>
             </TooltipTrigger>
             <TooltipContent>
-              Tarayıcı üzerinden Google OAuth girişi başlatır (anti login)
+              [Orta Risk] Tarayıcı üzerinden Google OAuth girişi başlatır (anti login)
             </TooltipContent>
           </Tooltip>
 
@@ -456,7 +473,7 @@ export function AccountsPage({
               </Button>
             </TooltipTrigger>
             <TooltipContent>
-              Açık Antigravity IDE oturumunu içe aktarır (anti import-ide)
+              [En Güvenli] Açık Antigravity IDE oturumunu dış istek olmadan içe aktarır (anti import-ide)
             </TooltipContent>
           </Tooltip>
 
@@ -474,7 +491,7 @@ export function AccountsPage({
               </Button>
             </TooltipTrigger>
             <TooltipContent>
-              Antigravity CLI kimlik deposundan içe aktarır (anti import-cli)
+              [En Güvenli] Antigravity CLI kimlik deposundan salt-okunur içe aktarır (anti import-cli)
             </TooltipContent>
           </Tooltip>
 
@@ -497,7 +514,7 @@ export function AccountsPage({
               </Button>
             </TooltipTrigger>
             <TooltipContent>
-              Tüm hesapların canlı kota verilerini günceller (anti refresh-all)
+              [Orta Risk · API] Tüm hesapların kota verisini günceller (429 soğuma &amp; token korumalı)
             </TooltipContent>
           </Tooltip>
 
@@ -515,7 +532,7 @@ export function AccountsPage({
               </Button>
             </TooltipTrigger>
             <TooltipContent>
-              Süresi dolan 1 saatlik erişim tokenlarını kayıtlı OAuth refresh token ile tarayıcı açmadan sessizce yeniler (anti validate)
+              [Orta Risk · API] Süresi dolan 1 saatlik erişim tokenlarını kayıtlı OAuth refresh token ile yeniler (anti validate)
             </TooltipContent>
           </Tooltip>
 
@@ -593,7 +610,7 @@ export function AccountsPage({
                 variant="ghost"
                 size="icon"
                 disabled={loading}
-                onClick={onReloadAccounts}
+                onClick={() => onReloadAccounts(true)}
                 aria-label="Listeyi yenile"
                 className="h-8 w-8"
               >
@@ -975,6 +992,15 @@ export function AccountsPage({
         </Card>
       ) : null}
 
+      {/* Smart Recommendation & Safety Risk Guide */}
+      <SmartRecommendationCard
+        accounts={accounts}
+        activeCli={cli}
+        runningCommand={runningCommand}
+        onFastSwitchCLI={(email) => handleSwitch(email, "agy")}
+        onSelectEmail={onSelectEmail}
+      />
+
       {/* Selected Account `View Usage` Hero Card */}
       {selectedAcc ? (() => {
         const tags = parseAccountStatusTags(selectedAcc.status);
@@ -1049,6 +1075,13 @@ export function AccountsPage({
                         Token: {formatShortDate(selectedAcc.token_expiry)}
                       </Badge>
                     ) : null}
+                    {selectedAcc.cooldown_until &&
+                    formatRelativeReset(selectedAcc.cooldown_until) &&
+                    formatRelativeReset(selectedAcc.cooldown_until) !== "Süresi doldu" ? (
+                      <Badge variant="warning" className="h-5 px-1.5 text-[10px]">
+                        Soğuma: {formatRelativeReset(selectedAcc.cooldown_until)}
+                      </Badge>
+                    ) : null}
                     {(isExpired || isSelectedPending || isSelectedReauth) ? (
                       <Button
                         variant={isSelectedPending || isSelectedReauth ? "default" : "outline"}
@@ -1074,38 +1107,60 @@ export function AccountsPage({
 
                 {/* One-Click Actions for Selected Account */}
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <Button
-                    variant={isCliActive ? "secondary" : "default"}
-                    size="sm"
-                    disabled={runningCommand || isSelectedPending}
-                    onClick={() => handleSwitch(selectedAcc.email, "agy")}
-                    className="h-8 gap-1.5 px-3 text-xs"
-                  >
-                    <Terminal className="h-3.5 w-3.5" />
-                    <span>{isCliActive ? "CLI Aktif (Yenile)" : "CLI Geç"}</span>
-                  </Button>
+                  <RiskBadge command="switch" target="agy" compact />
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        variant={isCliActive ? "secondary" : "default"}
+                        size="sm"
+                        disabled={runningCommand || isSelectedPending}
+                        onClick={() => handleSwitch(selectedAcc.email, "agy")}
+                        className="h-8 gap-1.5 px-3 text-xs"
+                      >
+                        <Terminal className="h-3.5 w-3.5" />
+                        <span>{isCliActive ? "CLI Aktif (Yenile)" : "CLI Geç"}</span>
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent>
+                      [Düşük Risk] Credential Manager&apos;a hızlı CLI geçişi yapar (--no-sync); IDE&apos;yi kapatmaz
+                    </TooltipContent>
+                  </Tooltip>
 
-                  <Button
-                    variant={isIdeActive ? "secondary" : "outline"}
-                    size="sm"
-                    disabled={runningCommand || isSelectedPending}
-                    onClick={() => handleSwitch(selectedAcc.email, "ide")}
-                    className="h-8 gap-1.5 px-3 text-xs"
-                  >
-                    <Monitor className="h-3.5 w-3.5" />
-                    <span>IDE Geç</span>
-                  </Button>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        variant={isIdeActive ? "secondary" : "outline"}
+                        size="sm"
+                        disabled={runningCommand || isSelectedPending}
+                        onClick={() => handleSwitch(selectedAcc.email, "ide")}
+                        className="h-8 gap-1.5 px-3 text-xs"
+                      >
+                        <Monitor className="h-3.5 w-3.5" />
+                        <span>IDE Geç</span>
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent>
+                      [Orta Risk] Antigravity IDE&apos;yi kapatır, state.vscdb&apos;ye yazar ve PRAGMA quick_check doğrulaması yapar
+                    </TooltipContent>
+                  </Tooltip>
 
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={runningCommand || isSelectedPending}
-                    onClick={() => handleSwitch(selectedAcc.email, "all")}
-                    className="h-8 gap-1.5 px-2.5 text-xs"
-                  >
-                    <Layers className="h-3.5 w-3.5" />
-                    <span>Hepsi</span>
-                  </Button>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={runningCommand || isSelectedPending}
+                        onClick={() => handleSwitch(selectedAcc.email, "all")}
+                        className="h-8 gap-1.5 px-2.5 text-xs"
+                      >
+                        <Layers className="h-3.5 w-3.5" />
+                        <span>Hepsi</span>
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent>
+                      [Orta Risk] Hem agy CLI hem Antigravity IDE hesabını aynı anda değiştirir
+                    </TooltipContent>
+                  </Tooltip>
 
                   <Tooltip>
                     <TooltipTrigger asChild>

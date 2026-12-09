@@ -61,13 +61,20 @@ func resetRootCmdState() {
 	flagPortable = false
 	flagDataDir = ""
 	_ = switchCmd.Flags().Set("target", "all")
+	_ = switchCmd.Flags().Set("no-sync", "false")
+	switchNoSync = false
 	_ = listCmd.Flags().Set("json", "false")
 	_ = listCmd.Flags().Set("live", "false")
 	_ = removeCmd.Flags().Set("yes", "false")
 	_ = autoSwitchCmd.Flags().Set("min", "50")
 	_ = autoSwitchCmd.Flags().Set("model", "")
+	_ = autoSwitchCmd.Flags().Set("group", "all")
+	_ = autoSwitchCmd.Flags().Set("prefer-tier", "true")
 	_ = autoSwitchCmd.Flags().Set("yes", "false")
-	_ = watchCmd.Flags().Set("interval", "10")
+	autoSwitchGroup = "all"
+	autoSwitchPreferTier = true
+	_ = watchCmd.Flags().Set("interval", "60")
+	watchInterval = 60
 	_ = loginCmd.Flags().Set("email", "")
 	_ = loginCmd.Flags().Set("tier", "")
 	loginEmailHint = ""
@@ -328,6 +335,9 @@ func TestWatchValidationAndCancel(t *testing.T) {
 
 	if err := executeRoot(t, "", "watch", "--interval", "0"); err == nil {
 		t.Fatal("expected error for --interval 0")
+	}
+	if err := executeRoot(t, "", "watch", "--interval", "30"); err == nil {
+		t.Fatal("expected error for --interval < 60")
 	}
 	if err := executeRoot(t, "", "watch", "--interval", "-5"); err == nil {
 		t.Fatal("expected error for --interval -5")
@@ -752,5 +762,71 @@ func TestRegisterCommandPendingValidationAndSwitchGuard(t *testing.T) {
 	}
 	if !strings.Contains(valOut, "pending login") || !strings.Contains(valOut, "Pending login: 2") {
 		t.Fatalf("expected pending login summary in validate output, got %q", valOut)
+	}
+}
+
+func TestAutoSwitchUsageGroupsCooldownAndPreferTier(t *testing.T) {
+	isolateStoreEnv(t)
+	if err := db.EnsureStore(); err != nil {
+		t.Fatal(err)
+	}
+	tok := &db.Token{AccessToken: "a", RefreshToken: "r", ExpiryTimestamp: time.Now().Add(time.Hour).Unix()}
+
+	// Account 1: Ultra, high Claude (90%) + low Gemini (10%)
+	qUltra := &db.Quota{
+		Models: map[string]db.ModelQuota{"gemini-2.5-pro": {Percentage: 100}},
+		UsageGroups: []db.QuotaGroup{
+			{Name: "Gemini Models", Buckets: []db.QuotaBucket{{Window: "weekly", RemainingPct: 10}, {Window: "5h", RemainingPct: 20}}},
+			{Name: "Claude and GPT models", Buckets: []db.QuotaBucket{{Window: "weekly", RemainingPct: 90}, {Window: "5h", RemainingPct: 95}}},
+		},
+	}
+	// Account 2: Plus, high Gemini (85%) + high Claude (85%), in cooldown!
+	qCooldown := &db.Quota{
+		Models: map[string]db.ModelQuota{"gemini-2.5-pro": {Percentage: 100}},
+		UsageGroups: []db.QuotaGroup{
+			{Name: "Gemini Models", Buckets: []db.QuotaBucket{{Window: "weekly", RemainingPct: 85}, {Window: "5h", RemainingPct: 90}}},
+		},
+	}
+	// Account 3: Student, healthy Gemini (75%) + low Claude (15%)
+	qStudent := &db.Quota{
+		Models: map[string]db.ModelQuota{"gemini-2.5-pro": {Percentage: 100}},
+		UsageGroups: []db.QuotaGroup{
+			{Name: "Gemini Models", Buckets: []db.QuotaBucket{{Window: "weekly", RemainingPct: 75}, {Window: "5h", RemainingPct: 80}}},
+			{Name: "Claude and GPT models", Buckets: []db.QuotaBucket{{Window: "weekly", RemainingPct: 15}, {Window: "5h", RemainingPct: 20}}},
+		},
+	}
+
+	if err := db.UpsertAccount("ultra@example.com", "U", "", tok, qUltra); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.UpdateAccountTier("ultra@example.com", "ultra")
+
+	if err := db.UpsertAccount("cooled@example.com", "C", "", tok, qCooldown); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.UpdateAccountTier("cooled@example.com", "pro")
+	_ = db.SetAccountCooldown("cooled@example.com", time.Now().Add(10*time.Minute).Unix())
+
+	if err := db.UpsertAccount("student@example.com", "S", "", tok, qStudent); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.UpdateAccountTier("student@example.com", "student")
+
+	// --group gemini must skip cooled@example.com AND ultra@example.com (10% < 60%) -> picks student@example.com (75%)
+	outGem, _, err := executeRootWithOutput(t, "n\n", "auto-switch", "--group", "gemini", "--min", "60")
+	if err != nil {
+		t.Fatalf("auto-switch --group gemini failed: %v", err)
+	}
+	if !strings.Contains(outGem, "student@example.com") {
+		t.Fatalf("expected student@example.com for gemini group, got: %q", outGem)
+	}
+
+	// --group claude picks ultra@example.com (90%)
+	outClaude, _, err := executeRootWithOutput(t, "n\n", "auto-switch", "--group", "claude", "--min", "60")
+	if err != nil {
+		t.Fatalf("auto-switch --group claude failed: %v", err)
+	}
+	if !strings.Contains(outClaude, "ultra@example.com") {
+		t.Fatalf("expected ultra@example.com for claude group, got: %q", outClaude)
 	}
 }

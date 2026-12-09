@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestResolvePortableState(t *testing.T) {
@@ -399,5 +401,102 @@ func TestRegisterAccountsHandler(t *testing.T) {
 	mux.ServeHTTP(recBad, reqBad)
 	if recBad.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 when all entries fail validation, got %d", recBad.Code)
+	}
+}
+
+func TestAccountsTTLCacheAndPortableZipBackup(t *testing.T) {
+	root := t.TempDir()
+	dataDir := filepath.Join(root, "data")
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "anti.portable"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "cloud_accounts.db"), []byte("sqlite-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, ".mk"), []byte("secret-master-key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	doneCh := make(chan struct{}, 2)
+	app := &App{
+		portableRootOverride: root,
+		jobs:                 make(map[string]*Job),
+		liveSyncTTL:          60 * time.Second,
+		runSimpleAntiFn: func(ctx context.Context, args ...string) (string, error) {
+			for _, a := range args {
+				if a == "--live" {
+					select {
+					case doneCh <- struct{}{}:
+					default:
+					}
+					break
+				}
+			}
+			return `[{"id":"1","email":"fast@example.com","logged_in":true,"auth_state":"logged_in"}]`, nil
+		},
+	}
+	app.refreshPortableState()
+
+	mux := http.NewServeMux()
+	app.registerRoutes(mux)
+
+	// 1. Default GET /api/accounts serves fast non-live SQLite response immediately & triggers background sync.
+	reqFast := httptest.NewRequest(http.MethodGet, "/api/accounts", nil)
+	recFast := httptest.NewRecorder()
+	mux.ServeHTTP(recFast, reqFast)
+	if recFast.Code != http.StatusOK {
+		t.Fatalf("GET /api/accounts status=%d body=%s", recFast.Code, recFast.Body.String())
+	}
+	var respFast AccountsResponse
+	if err := json.Unmarshal(recFast.Body.Bytes(), &respFast); err != nil {
+		t.Fatal(err)
+	}
+	if !respFast.Cached || len(respFast.Accounts) != 1 || respFast.Accounts[0].Email != "fast@example.com" {
+		t.Fatalf("unexpected fast cached response: %+v", respFast)
+	}
+	select {
+	case <-doneCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected background live sync to run")
+	}
+
+	// 2. Forced ?live=1 runs synchronous live sync and sets Cached=false.
+	reqLive := httptest.NewRequest(http.MethodGet, "/api/accounts?live=1", nil)
+	recLive := httptest.NewRecorder()
+	mux.ServeHTTP(recLive, reqLive)
+	if recLive.Code != http.StatusOK {
+		t.Fatalf("GET /api/accounts?live=1 status=%d", recLive.Code)
+	}
+	var respLive AccountsResponse
+	_ = json.Unmarshal(recLive.Body.Bytes(), &respLive)
+	if respLive.Cached || respLive.LiveSyncedAt == "" {
+		t.Fatalf("expected Cached=false and LiveSyncedAt populated, got %+v", respLive)
+	}
+
+	// 3. GET /api/backup/portable-zip returns valid zip archive containing .db, .mk, and BACKUP_README.txt.
+	reqZip := httptest.NewRequest(http.MethodGet, "/api/backup/portable-zip", nil)
+	recZip := httptest.NewRecorder()
+	mux.ServeHTTP(recZip, reqZip)
+	if recZip.Code != http.StatusOK {
+		t.Fatalf("GET /api/backup/portable-zip status=%d body=%s", recZip.Code, recZip.Body.String())
+	}
+	if ct := recZip.Header().Get("Content-Type"); ct != "application/zip" {
+		t.Fatalf("unexpected Content-Type: %q", ct)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(recZip.Body.Bytes()), int64(recZip.Body.Len()))
+	if err != nil {
+		t.Fatalf("open returned zip: %v", err)
+	}
+	names := map[string]bool{}
+	for _, f := range zr.File {
+		names[f.Name] = true
+	}
+	for _, required := range []string{"data/cloud_accounts.db", "data/.mk", "BACKUP_README.txt"} {
+		if !names[required] {
+			t.Fatalf("expected %q in portable zip archive, got %v", required, names)
+		}
 	}
 }

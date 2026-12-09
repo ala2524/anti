@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -84,6 +85,58 @@ func getClientSecret() string {
 // END POLYMORPHIC ENCRYPTED CONSTANTS
 
 const maxResponseBodyBytes = 4 << 20
+
+// APIError captures HTTP status and Retry-After hints from OAuth or quota endpoints.
+type APIError struct {
+	Op         string
+	StatusCode int
+	Message    string
+	RetryAfter time.Duration
+}
+
+func (e *APIError) Error() string {
+	return fmt.Sprintf("%s (%d): %s", e.Op, e.StatusCode, e.Message)
+}
+
+// IsRateLimited reports whether the upstream returned HTTP 429 Too Many Requests.
+func (e *APIError) IsRateLimited() bool {
+	return e != nil && e.StatusCode == http.StatusTooManyRequests
+}
+
+// IsAuthRevoked reports whether the upstream rejected/revoked credentials permanently until re-login.
+func (e *APIError) IsAuthRevoked() bool {
+	if e == nil {
+		return false
+	}
+	if e.StatusCode == http.StatusUnauthorized || e.StatusCode == http.StatusForbidden {
+		return true
+	}
+	low := strings.ToLower(e.Message)
+	return strings.Contains(low, "invalid_grant") || strings.Contains(low, "token has been expired or revoked")
+}
+
+func parseRetryAfter(h string) time.Duration {
+	cleaned := strings.TrimSpace(h)
+	if cleaned == "" {
+		return 0
+	}
+	var d time.Duration
+	if secs, err := strconv.Atoi(cleaned); err == nil {
+		d = time.Duration(secs) * time.Second
+	} else if t, err := http.ParseTime(cleaned); err == nil {
+		d = time.Until(t)
+	}
+	if d <= 0 {
+		return 0
+	}
+	if d < 5*time.Second {
+		return 5 * time.Second
+	}
+	if d > 30*time.Minute {
+		return 30 * time.Minute
+	}
+	return d
+}
 
 var (
 	httpClient    = &http.Client{Timeout: 30 * time.Second}
@@ -516,7 +569,12 @@ func RefreshAccessToken(refreshToken string) (*TokenResponse, error) {
 		return nil, fmt.Errorf("read token refresh response: %w", err)
 	}
 	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("token refresh failed (%d): %s", resp.StatusCode, truncate(string(body), 200))
+		return nil, &APIError{
+			Op:         "token refresh failed",
+			StatusCode: resp.StatusCode,
+			Message:    truncate(string(body), 200),
+			RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After")),
+		}
 	}
 	var tr TokenResponse
 	if err := json.Unmarshal(body, &tr); err != nil {
@@ -559,7 +617,12 @@ func FetchLiveQuota(accessToken string) (*db.Quota, error) {
 		return nil, fmt.Errorf("read quota response: %w", err)
 	}
 	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("quota fetch failed (%d): %s", resp.StatusCode, truncate(string(body), 200))
+		return nil, &APIError{
+			Op:         "quota fetch failed",
+			StatusCode: resp.StatusCode,
+			Message:    truncate(string(body), 200),
+			RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After")),
+		}
 	}
 
 	var parsed struct {
@@ -692,27 +755,80 @@ func applyTokenRefresh(token *db.Token, tr *TokenResponse) {
 	}
 }
 
-// RefreshAccountQuota refreshes token + quota and persists both.
+// RefreshAccountQuota refreshes quota (reusing still-valid access tokens) and persists state/circuit breakers.
 func RefreshAccountQuota(account *db.Account) error {
 	if account == nil || account.Token == nil || account.Token.RefreshToken == "" {
 		return fmt.Errorf("no refresh token (decrypt failed?)")
 	}
+	if account.IsInCooldown() {
+		waitUntil := time.Unix(account.CooldownUntil, 0).Local().Format(time.RFC3339)
+		return fmt.Errorf("account %s is in rate-limit cooldown until %s", account.Email, waitUntil)
+	}
 
-	tr, err := RefreshAccessToken(account.Token.RefreshToken)
+	didRefresh := false
+	refreshAndPersist := func() error {
+		tr, err := RefreshAccessToken(account.Token.RefreshToken)
+		if err != nil {
+			var apiErr *APIError
+			if errors.As(err, &apiErr) {
+				if apiErr.IsRateLimited() {
+					wait := apiErr.RetryAfter
+					if wait <= 0 {
+						wait = 60 * time.Second
+					}
+					_ = db.SetAccountCooldown(account.Email, time.Now().Add(wait).Unix())
+				} else if apiErr.IsAuthRevoked() {
+					_ = db.UpdateAccountStatus(account.Email, "reauth_required", apiErr.Error())
+				}
+			}
+			return err
+		}
+		applyTokenRefresh(account.Token, tr)
+		didRefresh = true
+		return db.UpdateTokenJSON(account.Email, account.Token)
+	}
+
+	if db.IsTokenExpired(account.Token) || strings.TrimSpace(account.Token.AccessToken) == "" {
+		if err := refreshAndPersist(); err != nil {
+			return err
+		}
+	}
+
+	quota, err := FetchLiveQuota(account.Token.AccessToken)
 	if err != nil {
-		return err
+		var apiErr *APIError
+		if errors.As(err, &apiErr) {
+			if apiErr.StatusCode == http.StatusUnauthorized && !didRefresh {
+				if rErr := refreshAndPersist(); rErr != nil {
+					return rErr
+				}
+				quota, err = FetchLiveQuota(account.Token.AccessToken)
+			}
+		}
 	}
-	applyTokenRefresh(account.Token, tr)
-
-	// Persist refreshed token immediately so rotated refresh tokens are never lost if quota fails.
-	if err := db.UpdateTokenJSON(account.Email, account.Token); err != nil {
-		return err
-	}
-
-	quota, err := FetchLiveQuota(tr.AccessToken)
 	if err != nil {
+		var apiErr *APIError
+		if errors.As(err, &apiErr) {
+			if apiErr.IsRateLimited() {
+				wait := apiErr.RetryAfter
+				if wait <= 0 {
+					wait = 60 * time.Second
+				}
+				_ = db.SetAccountCooldown(account.Email, time.Now().Add(wait).Unix())
+			} else if apiErr.IsAuthRevoked() {
+				_ = db.UpdateAccountStatus(account.Email, "reauth_required", apiErr.Error())
+			}
+		}
 		return err
 	}
+
+	if account.CooldownUntil > 0 {
+		_ = db.SetAccountCooldown(account.Email, 0)
+	}
+	if account.Status == "reauth_required" {
+		_ = db.UpdateAccountStatus(account.Email, "active", "")
+	}
+
 	if account.Quota != nil && len(account.Quota.UsageGroups) > 0 {
 		quota.UsageGroups = account.Quota.UsageGroups
 	}

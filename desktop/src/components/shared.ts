@@ -62,6 +62,142 @@ export function accountTierRank(tier?: string): number {
   return getTierMeta(tier)?.rank ?? 99;
 }
 
+export type OperationRiskLevel = "low" | "medium" | "high";
+
+export interface OperationRiskMeta {
+  level: OperationRiskLevel;
+  shortLabel: string;
+  label: string;
+  summary: string;
+  detail: string;
+  pillClass: string;
+}
+
+export function getCommandRiskMeta(
+  cmdName: string,
+  extraTarget?: string,
+): OperationRiskMeta {
+  const key = cmdName.trim().toLowerCase();
+  const targetKey = (extraTarget ?? "").trim().toLowerCase();
+
+  if (key === "switch") {
+    if (targetKey === "ide" || targetKey === "all") {
+      return {
+        level: "medium",
+        shortLabel: "Orta Risk (IDE DB)",
+        label: "Orta Risk — IDE Veritabanı Yazımı",
+        summary: "Antigravity IDE'yi kapatıp dahili state.vscdb'ye yazar.",
+        detail:
+          "Açık Antigravity IDE penceresini güvenli şekilde kapatır, yedeğini alır, yeni OAuth tokenını state.vscdb içine yazar ve PRAGMA quick_check bütünlük doğrulaması yapar.",
+        pillClass: "border-warning/40 bg-warning/10 text-warning",
+      };
+    }
+    return {
+      level: "low",
+      shortLabel: "Düşük Risk (CLI)",
+      label: "Düşük Risk — Hızlı CLI Geçişi",
+      summary: "Windows Credential Manager'a yazar; IDE'yi kapatmaz.",
+      detail:
+        "Yalnızca resmi agy CLI kimlik deposunu (gemini:antigravity) günceller. Açık IDE oturumuna veya dahili state.vscdb'ye dokunmaz; hızlı ve geri alınabilir.",
+      pillClass: "border-success/40 bg-success/10 text-success",
+    };
+  }
+
+  if (key === "import-cli" || key === "import-ide") {
+    return {
+      level: "low",
+      shortLabel: "En Güvenli (İçe Aktar)",
+      label: "En Güvenli — Salt-Okunur İçe Aktarım",
+      summary: "Resmi Antigravity oturumunuzu dışarıdan istek atmadan kaydeder.",
+      detail:
+        "Resmi IDE veya agy CLI üzerinde zaten açtığınız oturumu okur ve yerel kasaya kopyalar. Ban riski en düşük hesap ekleme yöntemidir.",
+      pillClass: "border-success/40 bg-success/10 text-success",
+    };
+  }
+
+  if (key === "login" || key === "add") {
+    return {
+      level: "medium",
+      shortLabel: "Orta Risk (OAuth)",
+      label: "Orta Risk — Dahili Google OAuth Girişi",
+      summary: "Tarayıcı üzerinden resmi Google OAuth onayı ile token alır.",
+      detail:
+        "Antigravity istemcisiyle uyumlu OAuth akışıyla yalnızca bir kez token alır. Alternatif olarak resmi IDE/CLI'dan giriş yapıp 'IDE'den Al / CLI'dan Al' kullanabilirsiniz.",
+      pillClass: "border-warning/40 bg-warning/10 text-warning",
+    };
+  }
+
+  if (key === "refresh" || key === "refresh-all" || key === "validate" || key === "watch") {
+    return {
+      level: "medium",
+      shortLabel: "Orta Risk (API)",
+      label: "Orta Risk — Google API Kota / Token İsteği",
+      summary: "Geçerli token'ı korur; 429 soğuma & devre kesici aktif.",
+      detail:
+        "Süresi dolmamış erişim tokenlarını yeniden kullanır (gereksiz OAuth yenilemez). HTTP 429 gelirse hesabı otomatik soğumaya (cooldown) alır; geçersiz token'da isteği durdurur.",
+      pillClass: "border-warning/40 bg-warning/10 text-warning",
+    };
+  }
+
+  if (key === "auto-switch") {
+    return {
+      level: "medium",
+      shortLabel: "Orta Risk (Oto Geçiş)",
+      label: "Orta Risk — Otomatik Hesap Geçişi",
+      summary: "5s/Haftalık gerçek kota + plan sırasına göre en uygun hesaba geçer.",
+      detail:
+        "Bekleyen, soğumadaki (cooldown) ve tekrar giriş isteyen hesapları otomatik atlar; gerçek 5 saatlik ve haftalık limitlere göre geçiş yapar.",
+      pillClass: "border-warning/40 bg-warning/10 text-warning",
+    };
+  }
+
+  if (key === "remove" || key === "rm") {
+    return {
+      level: "high",
+      shortLabel: "Yüksek Etki (Silme)",
+      label: "Yüksek Etki — Kalıcı Yerel Silme",
+      summary: "Hesabı yerel veritabanından kalıcı olarak kaldırır.",
+      detail:
+        "Google hesabınızı veya IDE'deki mevcut oturumu silmez; ancak anti içindeki kayıtlı şifreli OAuth tokenını kalıcı olarak kaldırır.",
+      pillClass: "border-destructive/40 bg-destructive/10 text-destructive",
+    };
+  }
+
+  if (key === "app-control") {
+    return {
+      level: "high",
+      shortLabel: "Yüksek Etki (Süreç)",
+      label: "Yüksek Etki — Antigravity IDE Kapat/Yeniden Başlat",
+      summary: "Açık Antigravity IDE pencerelerini sonlandırır.",
+      detail:
+        "Açık IDE pencerelerinde kaydedilmemiş değişiklikleriniz varsa önce kaydetmeniz önerilir.",
+      pillClass: "border-destructive/40 bg-destructive/10 text-destructive",
+    };
+  }
+
+  if (key === "backup-zip") {
+    return {
+      level: "high",
+      shortLabel: "Hassas Yedek",
+      label: "Hassas Veri — Şifreli DB + .mk Anahtarı",
+      summary: "Hem veritabanını hem .mk şifreleme anahtarını içerir.",
+      detail:
+        "Taşınabilir arşiv tüm oturumların çözülebilmesini sağlayan .mk anahtarını içerir; güvenli yerde saklayın ve kimseyle paylaşmayın.",
+      pillClass: "border-destructive/40 bg-destructive/10 text-destructive",
+    };
+  }
+
+  return {
+    level: "low",
+    shortLabel: "Düşük Risk (Yerel)",
+    label: "Düşük Risk — Yerel / Salt-Okunur İşlem",
+    summary: "Harici Google sunucusuna yoğun yazma veya riskli değişiklik yapmaz.",
+    detail:
+      "Yalnızca yerel SQLite/yapılandırma üzerinde güvenli okuma, listeleme, plan etiketleme veya tanılama uygular.",
+    pillClass: "border-success/40 bg-success/10 text-success",
+  };
+}
+
 export type NavTabId = "setup" | "accounts" | "commands" | "aliases";
 
 export interface NavItemMeta {

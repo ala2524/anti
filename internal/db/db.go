@@ -71,16 +71,17 @@ type Account struct {
 	Email        string
 	Name         string
 	AvatarURL    string
-	Tier         string
-	Status       string
-	StatusReason string
-	LastUsed     int64
-	CreatedAt    int64
-	IsActive     bool
-	TokenJSON    string
-	QuotaJSON    string
-	Token        *Token
-	Quota        *Quota
+	Tier          string
+	Status        string
+	StatusReason  string
+	CooldownUntil int64
+	LastUsed      int64
+	CreatedAt     int64
+	IsActive      bool
+	TokenJSON     string
+	QuotaJSON     string
+	Token         *Token
+	Quota         *Quota
 }
 
 // HasAuthToken reports whether the account has a stored OAuth refresh token.
@@ -91,6 +92,11 @@ func (a *Account) HasAuthToken() bool {
 // IsPending reports whether the account was pre-registered without any OAuth token payload yet.
 func (a *Account) IsPending() bool {
 	return a != nil && strings.TrimSpace(a.TokenJSON) == ""
+}
+
+// IsInCooldown reports whether this account is temporarily paused due to API rate limiting.
+func (a *Account) IsInCooldown() bool {
+	return a != nil && a.CooldownUntil > time.Now().Unix()
 }
 
 // NormalizeTier validates and normalizes an account tier tag.
@@ -183,7 +189,8 @@ func ensureSchema(dbPath string) error {
 			status_reason TEXT,
 			is_active INTEGER DEFAULT 0,
 			proxy_url TEXT,
-			tier TEXT DEFAULT ''
+			tier TEXT DEFAULT '',
+			cooldown_until INTEGER DEFAULT 0
 		);
 		CREATE INDEX IF NOT EXISTS idx_accounts_email ON accounts(email);
 		CREATE TABLE IF NOT EXISTS settings (
@@ -238,6 +245,7 @@ func migrateAccountsSchema(conn *sql.DB) error {
 		{"is_active", "INTEGER DEFAULT 0"},
 		{"proxy_url", "TEXT"},
 		{"tier", "TEXT DEFAULT ''"},
+		{"cooldown_until", "INTEGER DEFAULT 0"},
 	}
 	for _, m := range migrations {
 		if existing[m.col] {
@@ -271,7 +279,7 @@ func ListAccounts() ([]Account, error) {
 	defer conn.Close()
 
 	rows, err := conn.Query(`SELECT id, provider, email, COALESCE(name,''), COALESCE(avatar_url,''), COALESCE(tier,''),
-		COALESCE(status,'active'), COALESCE(status_reason,''),
+		COALESCE(status,'active'), COALESCE(status_reason,''), COALESCE(cooldown_until,0),
 		COALESCE(last_used,0), COALESCE(created_at,0), COALESCE(is_active,0),
 		COALESCE(token_json,''), COALESCE(quota_json,'')
 		FROM accounts ORDER BY last_used DESC`)
@@ -287,7 +295,7 @@ func ListAccounts() ([]Account, error) {
 		var a Account
 		var active int
 		if err := rows.Scan(&a.ID, &a.Provider, &a.Email, &a.Name, &a.AvatarURL, &a.Tier,
-			&a.Status, &a.StatusReason,
+			&a.Status, &a.StatusReason, &a.CooldownUntil,
 			&a.LastUsed, &a.CreatedAt, &active, &a.TokenJSON, &a.QuotaJSON); err != nil {
 			return nil, err
 		}
@@ -403,7 +411,7 @@ func UpsertAccount(email, name, avatar string, token *Token, quota *Quota) error
 	}
 	_, err = tx.Exec(`
 		UPDATE accounts SET email = ?, name = ?, avatar_url = ?, token_json = ?,
-			quota_json = COALESCE(NULLIF(?, ''), quota_json), last_used = ?, status = 'active', status_reason = ''
+			quota_json = COALESCE(NULLIF(?, ''), quota_json), last_used = ?, status = 'active', status_reason = '', cooldown_until = 0
 		WHERE id = ?`,
 		email, name, avatar, encToken, encQuota, now, existingID,
 	)
@@ -496,6 +504,33 @@ func UpdateAccountStatus(email, status, reason string) error {
 	res, err := conn.Exec(
 		`UPDATE accounts SET status = ?, status_reason = ? WHERE LOWER(email) = LOWER(?)`,
 		strings.TrimSpace(status), strings.TrimSpace(reason), strings.TrimSpace(email),
+	)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("account %s not found", email)
+	}
+	return nil
+}
+
+// SetAccountCooldown persists a rate-limit cooldown timestamp (Unix seconds; 0 clears).
+func SetAccountCooldown(email string, untilUnix int64) error {
+	conn, _, err := openDB()
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if untilUnix < 0 {
+		untilUnix = 0
+	}
+	res, err := conn.Exec(
+		`UPDATE accounts SET cooldown_until = ? WHERE LOWER(email) = LOWER(?)`,
+		untilUnix, strings.TrimSpace(email),
 	)
 	if err != nil {
 		return err
@@ -894,6 +929,16 @@ func injectTokenAtPath(account *Account, dbPath string) error {
 			}
 		}
 		return err
+	}
+	var quickCheck string
+	if chkErr := conn.QueryRow(`PRAGMA quick_check`).Scan(&quickCheck); chkErr != nil || strings.ToLower(strings.TrimSpace(quickCheck)) != "ok" {
+		closeConn()
+		if hasExisting {
+			if restoreErr := copyFile(backupPath, dbPath); restoreErr != nil {
+				return fmt.Errorf("state db integrity check failed (%v / %q) and restore failed: %v", chkErr, quickCheck, restoreErr)
+			}
+		}
+		return fmt.Errorf("state db integrity check failed (%v / %q); restored from backup", chkErr, quickCheck)
 	}
 	return nil
 }

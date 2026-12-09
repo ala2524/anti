@@ -99,11 +99,12 @@ export const bridge = {
     );
   },
 
-  getAccounts(): Promise<AccountsResponse> {
+  getAccounts(live = false): Promise<AccountsResponse> {
     if (isTauri()) {
       return invoke<AccountsResponse>("get_accounts");
     }
-    return fetchJSON<AccountsResponse>("/api/accounts");
+    const qs = live ? "?live=1" : "";
+    return fetchJSON<AccountsResponse>(`/api/accounts${qs}`);
   },
 
   setAccountTier(
@@ -218,6 +219,10 @@ export const bridge = {
       method: "POST",
       body: JSON.stringify(req),
     });
+  },
+
+  getPortableBackupZipUrl(): string {
+    return "/api/backup/portable-zip";
   },
 
   installPath(): Promise<PathActionResponse> {

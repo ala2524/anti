@@ -442,4 +442,21 @@ func TestAddPendingAccountAndAuthState(t *testing.T) {
 	if acc.Status != "reauth_required" || acc.StatusReason != "invalid_grant" {
 		t.Fatalf("unexpected status after UpdateAccountStatus: %q / %q", acc.Status, acc.StatusReason)
 	}
+
+	// SetAccountCooldown persists future cooldown and clears on UpsertAccount.
+	future := time.Now().Add(5 * time.Minute).Unix()
+	if err := SetAccountCooldown("pooluser@example.com", future); err != nil {
+		t.Fatalf("SetAccountCooldown: %v", err)
+	}
+	acc, _ = FindAccount("pooluser@example.com")
+	if !acc.IsInCooldown() || acc.CooldownUntil != future {
+		t.Fatalf("expected active cooldown=%d, got %d (IsInCooldown=%v)", future, acc.CooldownUntil, acc.IsInCooldown())
+	}
+	if err := UpsertAccount("pooluser@example.com", "Pool User", "", tok, nil); err != nil {
+		t.Fatalf("UpsertAccount clears cooldown: %v", err)
+	}
+	acc, _ = FindAccount("pooluser@example.com")
+	if acc.IsInCooldown() || acc.CooldownUntil != 0 {
+		t.Fatalf("expected cooldown cleared after UpsertAccount, got %d", acc.CooldownUntil)
+	}
 }

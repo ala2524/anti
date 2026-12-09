@@ -24,6 +24,7 @@ import {
 } from "@/components/ui/tooltip";
 import { useToast } from "@/components/ui/toast";
 import { LiveTerminal } from "@/components/LiveTerminal";
+import { RiskBadge } from "@/components/RiskBadge";
 import type {
   ConfirmOptions,
   RunCommandOptions,
@@ -499,6 +500,7 @@ export function CommandsPage({
                     <span className="font-mono text-xs font-semibold text-foreground">
                       {cmd.name}
                     </span>
+                    <RiskBadge command={cmd.name} compact />
                     {cmd.dangerous ? (
                       <Badge variant="destructive" className="h-4 px-1 text-[9px]">
                         Onaylı
@@ -578,6 +580,7 @@ export function CommandsPage({
                 <CardTitle className="font-mono text-sm">
                   anti {detail.name}
                 </CardTitle>
+                <RiskBadge command={detail.name} />
                 {detail.aliases?.map((al) => (
                   <Badge key={al} variant="outline" className="h-5 px-1.5 text-[10px] font-mono">
                     {al}

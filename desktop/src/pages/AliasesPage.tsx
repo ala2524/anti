@@ -3,13 +3,16 @@ import {
   ArchiveRestore,
   Bookmark,
   Download,
+  FileArchive,
   Keyboard,
   Loader2,
   Plus,
   RefreshCw,
+  ShieldAlert,
   Trash2,
   Upload,
 } from "lucide-react";
+import { RiskBadge } from "@/components/RiskBadge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -380,25 +383,66 @@ export function AliasesPage({
       {/* Encrypted Backup Card */}
       <Card className="border-border bg-surface">
         <CardHeader className="pb-3">
-          <div className="flex items-center gap-2">
-            <ArchiveRestore className="h-4 w-4 text-primary" />
-            <CardTitle>
-              Şifreli Yedekleme (
-              <code className="rounded bg-surface-sunken px-1 py-0.5 text-xs font-medium text-foreground">
-                export
-              </code>{" "}
-              /{" "}
-              <code className="rounded bg-surface-sunken px-1 py-0.5 text-xs font-medium text-foreground">
-                import-backup
-              </code>
-              )
-            </CardTitle>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <ArchiveRestore className="h-4 w-4 text-primary" />
+              <CardTitle>
+                Şifreli Yedekleme (
+                <code className="rounded bg-surface-sunken px-1 py-0.5 text-xs font-medium text-foreground">
+                  export
+                </code>{" "}
+                /{" "}
+                <code className="rounded bg-surface-sunken px-1 py-0.5 text-xs font-medium text-foreground">
+                  import-backup
+                </code>
+                )
+              </CardTitle>
+            </div>
+            <RiskBadge command="backup-zip" />
           </div>
           <CardDescription>
-            Hesap veritabanını JSON dosyasına dışa aktarın veya mevcut bir yedekten geri yükleyin.
+            Hesap veritabanını JSON dosyasına dışa aktarın, taşınabilir tam .zip paketi indirin veya mevcut bir yedekten geri yükleyin.
           </CardDescription>
         </CardHeader>
-        <CardContent className="grid grid-cols-1 gap-4 md:grid-cols-2">
+        <CardContent className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/35 bg-destructive/5 p-3">
+            <div className="flex min-w-0 flex-1 items-start gap-2.5">
+              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
+              <div className="space-y-0.5 text-xs">
+                <p className="font-semibold text-foreground">
+                  Taşınabilir Tam Yedek Paketi (.zip)
+                </p>
+                <p className="text-[11px] leading-snug text-muted-foreground">
+                  <code className="font-mono text-foreground">cloud_accounts.db</code>,{" "}
+                  <code className="font-mono text-foreground">.mk</code> şifreleme anahtarı ve{" "}
+                  <code className="font-mono text-foreground">aliases.json</code> dosyalarını tek arşivde indirir. Başka bilgisayara taşımak için idealdir; kimseyle paylaşmayın.
+                </p>
+              </div>
+            </div>
+            {!bridge.isTauri() ? (
+              <a
+                href={bridge.getPortableBackupZipUrl()}
+                download
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-destructive/40 bg-surface px-3 text-xs font-medium text-foreground transition-colors hover:bg-destructive/10"
+              >
+                <FileArchive className="h-3.5 w-3.5 text-destructive" />
+                <span>Tam Yedeği (.zip) İndir</span>
+              </a>
+            ) : (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void bridge.openFolder("data")}
+                className="gap-1.5"
+              >
+                <FileArchive className="h-3.5 w-3.5" />
+                <span>Veri Klasörünü Aç</span>
+              </Button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <form
             onSubmit={handleExport}
             className="space-y-2 rounded-md border border-border/80 bg-surface-sunken/50 p-3"
@@ -456,6 +500,7 @@ export function AliasesPage({
               <span>Yedekten İçe Aktar</span>
             </Button>
           </form>
+          </div>
         </CardContent>
       </Card>
 

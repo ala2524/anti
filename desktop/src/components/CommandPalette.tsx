@@ -1,7 +1,9 @@
 import * as React from "react";
 import {
   ArrowRight,
+  ArrowRightLeft,
   FolderOpen,
+  LogIn,
   Moon,
   RefreshCw,
   Search,
@@ -16,18 +18,26 @@ import {
   DialogDescription,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { NAV_ITEMS, type NavTabId } from "@/components/shared";
+import {
+  NAV_ITEMS,
+  getAccountAuthState,
+  getTierMeta,
+  type NavTabId,
+} from "@/components/shared";
 import { useTheme } from "@/lib/theme";
-import type { CommandSpec, InfoResponse } from "@/lib/types";
+import type { AccountSummary, CommandSpec, InfoResponse } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 interface CommandPaletteProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   commands: CommandSpec[];
+  accounts: AccountSummary[];
   info: InfoResponse | null;
   onNavigate: (tab: NavTabId) => void;
   onSelectCliCommand: (cmd: CommandSpec) => void;
+  onQuickSwitchCLI: (email: string) => void;
+  onQuickLoginEmail: (email: string) => void;
   onRefreshAccounts: () => void;
   onInstallPath: () => void;
   onOpenFolder: () => void;
@@ -36,13 +46,14 @@ interface CommandPaletteProps {
 
 interface PaletteItem {
   id: string;
-  group: "Ekranlar" | "Hızlı İşlemler" | "CLI Komutları";
+  group: "Hesaplar (Hızlı Geçiş)" | "Ekranlar" | "Hızlı İşlemler" | "CLI Komutları";
   title: string;
   subtitle: string;
   shortcut?: string;
   badge?: string;
   badgeVariant?: "default" | "secondary" | "destructive" | "warning";
-  icon: "nav" | "theme" | "refresh" | "path" | "folder" | "cli";
+  tierPill?: { label: string; className: string };
+  icon: "account" | "login" | "nav" | "theme" | "refresh" | "path" | "folder" | "cli";
   keywords: string;
   onSelect: () => void;
 }
@@ -51,9 +62,12 @@ export function CommandPalette({
   open,
   onOpenChange,
   commands,
+  accounts,
   info,
   onNavigate,
   onSelectCliCommand,
+  onQuickSwitchCLI,
+  onQuickLoginEmail,
   onRefreshAccounts,
   onInstallPath,
   onOpenFolder,
@@ -75,6 +89,55 @@ export function CommandPalette({
 
   const allItems = React.useMemo<PaletteItem[]>(() => {
     const items: PaletteItem[] = [];
+
+    for (const acc of accounts) {
+      const authState = getAccountAuthState(acc);
+      const tierMeta = getTierMeta(acc.tier);
+      const h5 = typeof acc.five_hour_remaining_pct === "number" ? `5s %${acc.five_hour_remaining_pct}` : null;
+      const wk = typeof acc.weekly_remaining_pct === "number" ? `Hf %${acc.weekly_remaining_pct}` : null;
+      const quotaText = [h5, wk].filter(Boolean).join(" · ") || "Önbellek";
+
+      items.push({
+        id: `acc-${acc.email}`,
+        group: "Hesaplar (Hızlı Geçiş)",
+        title: acc.email,
+        subtitle:
+          authState === "pending_login"
+            ? "Giriş bekliyor — Enter ile Google OAuth ekranını aç"
+            : authState === "reauth_required"
+              ? "Tekrar giriş gerekiyor — Enter ile OAuth yenile"
+              : `${quotaText} · Hızlı CLI Geçişi (Düşük Risk, IDE kapatılmaz)`,
+        badge:
+          authState === "pending_login"
+            ? "Giriş Bekliyor"
+            : authState === "reauth_required"
+              ? "Tekrar Giriş"
+              : acc.active_cli
+                ? "CLI Aktif"
+                : "Düşük Risk",
+        badgeVariant:
+          authState === "pending_login"
+            ? "warning"
+            : authState === "reauth_required"
+              ? "destructive"
+              : acc.active_cli
+                ? "default"
+                : "secondary",
+        tierPill: tierMeta
+          ? { label: tierMeta.shortLabel, className: tierMeta.pillClass }
+          : undefined,
+        icon: authState === "pending_login" || authState === "reauth_required" ? "login" : "account",
+        keywords: `${acc.email} ${acc.name ?? ""} ${tierMeta?.label ?? ""} ${quotaText} switch geç hesap`,
+        onSelect: () => {
+          onOpenChange(false);
+          if (authState === "pending_login" || authState === "reauth_required") {
+            onQuickLoginEmail(acc.email);
+          } else {
+            onQuickSwitchCLI(acc.email);
+          }
+        },
+      });
+    }
 
     for (const nav of NAV_ITEMS) {
       items.push({
@@ -189,6 +252,7 @@ export function CommandPalette({
 
     return items;
   }, [
+    accounts,
     commands,
     info?.data_dir,
     info?.path_installed,
@@ -197,6 +261,9 @@ export function CommandPalette({
     onNavigate,
     onOpenChange,
     onOpenFolder,
+    onQuickLogin,
+    onQuickLoginEmail,
+    onQuickSwitchCLI,
     onRefreshAccounts,
     onSelectCliCommand,
     theme,
@@ -251,6 +318,10 @@ export function CommandPalette({
 
   const renderIcon = (icon: PaletteItem["icon"]) => {
     switch (icon) {
+      case "account":
+        return <ArrowRightLeft className="h-3.5 w-3.5 text-success" />;
+      case "login":
+        return <LogIn className="h-3.5 w-3.5 text-warning" />;
       case "theme":
         return theme === "dark" ? (
           <Sun className="h-3.5 w-3.5 text-warning" />
@@ -271,6 +342,7 @@ export function CommandPalette({
   };
 
   const groups: PaletteItem["group"][] = [
+    "Hesaplar (Hızlı Geçiş)",
     "Ekranlar",
     "Hızlı İşlemler",
     "CLI Komutları",
@@ -357,6 +429,16 @@ export function CommandPalette({
                           </div>
 
                           <div className="flex shrink-0 items-center gap-1.5">
+                            {item.tierPill ? (
+                              <span
+                                className={cn(
+                                  "rounded border px-1 py-0.5 text-[9px] font-semibold uppercase",
+                                  item.tierPill.className,
+                                )}
+                              >
+                                {item.tierPill.label}
+                              </span>
+                            ) : null}
                             {item.badge ? (
                               <Badge
                                 variant={item.badgeVariant ?? "secondary"}

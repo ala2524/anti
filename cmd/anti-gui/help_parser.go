@@ -86,6 +86,7 @@ type AccountSummary struct {
 	LoggedIn             bool               `json:"logged_in"`
 	AuthState            string             `json:"auth_state,omitempty"`
 	StatusReason         string             `json:"status_reason,omitempty"`
+	CooldownUntil        string             `json:"cooldown_until,omitempty"`
 	Status               string             `json:"status,omitempty"`
 	ActiveCLI            bool               `json:"active_cli"`
 	ActiveIDE            bool               `json:"active_ide"`

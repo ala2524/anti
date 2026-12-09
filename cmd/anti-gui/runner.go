@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -77,9 +78,11 @@ type CommandsResponse struct {
 
 // AccountsResponse is returned by GET /api/accounts.
 type AccountsResponse struct {
-	Accounts []AccountSummary `json:"accounts"`
-	Raw      string           `json:"raw,omitempty"`
-	Error    string           `json:"error,omitempty"`
+	Accounts     []AccountSummary `json:"accounts"`
+	Raw          string           `json:"raw,omitempty"`
+	Error        string           `json:"error,omitempty"`
+	Cached       bool             `json:"cached,omitempty"`
+	LiveSyncedAt string           `json:"live_synced_at,omitempty"`
 }
 
 // RunRequest is the JSON payload for POST /api/run.
@@ -186,6 +189,11 @@ type App struct {
 	jobs     map[string]*Job
 	jobOrder []string
 	jobSeq   atomic.Uint64
+
+	accountsSyncMu  sync.Mutex
+	lastLiveSync    time.Time
+	liveSyncRunning bool
+	liveSyncTTL     time.Duration
 
 	runSimpleAntiFn func(ctx context.Context, args ...string) (string, error)
 }
@@ -653,6 +661,7 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/accounts", a.handleAccounts)
 	mux.HandleFunc("POST /api/accounts/register", a.handleRegisterAccounts)
 	mux.HandleFunc("POST /api/account-tier", a.handleSetAccountTier)
+	mux.HandleFunc("GET /api/backup/portable-zip", a.handlePortableZipBackup)
 	mux.HandleFunc("GET /api/doctor", a.handleDoctor)
 	mux.HandleFunc("GET /api/app-status", a.handleAppStatus)
 	mux.HandleFunc("POST /api/app-control", a.handleAppControl)
@@ -731,35 +740,105 @@ func (a *App) handleCommandDetail(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, det)
 }
 
+func (a *App) effectiveLiveSyncTTL() time.Duration {
+	if a.liveSyncTTL > 0 {
+		return a.liveSyncTTL
+	}
+	return 60 * time.Second
+}
+
+func (a *App) invalidateLiveSyncCache() {
+	a.accountsSyncMu.Lock()
+	a.lastLiveSync = time.Time{}
+	a.accountsSyncMu.Unlock()
+}
+
+func (a *App) triggerBackgroundLiveSync() {
+	a.accountsSyncMu.Lock()
+	if a.liveSyncRunning {
+		a.accountsSyncMu.Unlock()
+		return
+	}
+	a.liveSyncRunning = true
+	a.accountsSyncMu.Unlock()
+
+	go func() {
+		defer func() {
+			a.accountsSyncMu.Lock()
+			a.liveSyncRunning = false
+			a.accountsSyncMu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		runFn := a.runSimpleAntiFn
+		if runFn == nil {
+			runFn = a.runSimpleAnti
+		}
+		if _, err := runFn(ctx, "list", "--json", "--live"); err == nil {
+			a.accountsSyncMu.Lock()
+			a.lastLiveSync = time.Now()
+			a.accountsSyncMu.Unlock()
+		}
+	}()
+}
+
 func (a *App) handleAccounts(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 
-	jsonOut, jsonErr := a.runSimpleAnti(ctx, "list", "--json", "--live")
-	cleanJSON := StripANSI(jsonOut)
-	if jsonErr == nil {
-		if parsed, ok := ParseAccountsJSON(cleanJSON); ok {
-			writeJSON(w, http.StatusOK, AccountsResponse{
-				Accounts: parsed,
-				Raw:      cleanJSON,
-			})
-			return
+	runFn := a.runSimpleAntiFn
+	if runFn == nil {
+		runFn = a.runSimpleAnti
+	}
+
+	forceLive := r.URL.Query().Get("live") == "1" || r.URL.Query().Get("force") == "1"
+	if forceLive {
+		jsonOut, jsonErr := runFn(ctx, "list", "--json", "--live")
+		cleanJSON := StripANSI(jsonOut)
+		if jsonErr == nil {
+			if parsed, ok := ParseAccountsJSON(cleanJSON); ok {
+				now := time.Now()
+				a.accountsSyncMu.Lock()
+				a.lastLiveSync = now
+				a.accountsSyncMu.Unlock()
+				writeJSON(w, http.StatusOK, AccountsResponse{
+					Accounts:     parsed,
+					Raw:          cleanJSON,
+					Cached:       false,
+					LiveSyncedAt: now.UTC().Format(time.RFC3339),
+				})
+				return
+			}
 		}
 	}
 
-	jsonFallback, fbErr := a.runSimpleAnti(ctx, "list", "--json")
+	jsonFallback, fbErr := runFn(ctx, "list", "--json")
 	cleanFB := StripANSI(jsonFallback)
 	if fbErr == nil {
 		if parsed, ok := ParseAccountsJSON(cleanFB); ok {
+			ttl := a.effectiveLiveSyncTTL()
+			a.accountsSyncMu.Lock()
+			last := a.lastLiveSync
+			needsBgSync := last.IsZero() || time.Since(last) >= ttl
+			a.accountsSyncMu.Unlock()
+			if needsBgSync {
+				a.triggerBackgroundLiveSync()
+			}
+			syncedAt := ""
+			if !last.IsZero() {
+				syncedAt = last.UTC().Format(time.RFC3339)
+			}
 			writeJSON(w, http.StatusOK, AccountsResponse{
-				Accounts: parsed,
-				Raw:      cleanFB,
+				Accounts:     parsed,
+				Raw:          cleanFB,
+				Cached:       true,
+				LiveSyncedAt: syncedAt,
 			})
 			return
 		}
 	}
 
-	out, err := a.runSimpleAnti(ctx, "list")
+	out, err := runFn(ctx, "list")
 	clean := StripANSI(out)
 	if err != nil {
 		writeJSON(w, http.StatusOK, AccountsResponse{
@@ -1009,6 +1088,7 @@ func (a *App) executeJob(ctx context.Context, job *Job, antiPath string, fullArg
 		}
 	}
 	job.finish(exitCode, errMsg)
+	a.invalidateLiveSyncCache()
 }
 
 func emitCleanedOutput(job *Job, chunk string) {
@@ -1552,6 +1632,91 @@ func (a *App) handleRegisterAccounts(w http.ResponseWriter, r *http.Request) {
 		"total":  len(req.Entries),
 		"errors": errs,
 	})
+}
+
+func (a *App) handlePortableZipBackup(w http.ResponseWriter, r *http.Request) {
+	a.refreshPortableState()
+
+	a.mu.RLock()
+	root := a.portableRoot
+	dataDir := a.dataDir
+	a.mu.RUnlock()
+
+	if strings.TrimSpace(dataDir) == "" {
+		writeError(w, http.StatusBadRequest, "aktif veri klasörü bulunamadı")
+		return
+	}
+
+	type zipEntrySpec struct {
+		archivePath string
+		diskPath    string
+	}
+	candidates := []zipEntrySpec{
+		{"data/cloud_accounts.db", filepath.Join(dataDir, "cloud_accounts.db")},
+		{"data/.mk", filepath.Join(dataDir, ".mk")},
+		{"data/aliases.json", filepath.Join(dataDir, "aliases.json")},
+	}
+	if root != "" {
+		candidates = append(candidates,
+			zipEntrySpec{"anti-config.json", filepath.Join(root, "anti-config.json")},
+			zipEntrySpec{"anti.portable", filepath.Join(root, "anti.portable")},
+		)
+	}
+
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	addedFiles := 0
+
+	for _, c := range candidates {
+		info, err := os.Stat(c.diskPath)
+		if err != nil || info.IsDir() {
+			continue
+		}
+		raw, err := os.ReadFile(c.diskPath)
+		if err != nil {
+			continue
+		}
+		f, err := zw.Create(c.archivePath)
+		if err != nil {
+			_ = zw.Close()
+			writeError(w, http.StatusInternalServerError, "zip entry oluşturulamadı: "+err.Error())
+			return
+		}
+		if _, err := f.Write(raw); err != nil {
+			_ = zw.Close()
+			writeError(w, http.StatusInternalServerError, "zip yazma hatası: "+err.Error())
+			return
+		}
+		addedFiles++
+	}
+
+	if addedFiles == 0 {
+		_ = zw.Close()
+		writeError(w, http.StatusNotFound, "yedeklenecek veri dosyası bulunamadı (önce anti init veya giriş yapın)")
+		return
+	}
+
+	readmeWriter, err := zw.Create("BACKUP_README.txt")
+	if err == nil {
+		_, _ = readmeWriter.Write([]byte(
+			"anti Portable Full Backup\r\n" +
+				"Created: " + time.Now().UTC().Format(time.RFC3339) + "\r\n\r\n" +
+				"WARNING: data/.mk is the AES-GCM master key used to encrypt OAuth tokens in data/cloud_accounts.db.\r\n" +
+				"Keep this archive private and do not share or upload it publicly.\r\n",
+		))
+	}
+
+	if err := zw.Close(); err != nil {
+		writeError(w, http.StatusInternalServerError, "zip kapatma hatası: "+err.Error())
+		return
+	}
+
+	filename := fmt.Sprintf("anti-portable-backup-%s.zip", time.Now().Format("20060102-150405"))
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
+	w.Header().Set("Content-Length", strconv.Itoa(buf.Len()))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(buf.Bytes())
 }
 
 func (a *App) handleShutdown(w http.ResponseWriter, r *http.Request) {

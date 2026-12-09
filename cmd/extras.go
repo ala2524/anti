@@ -21,10 +21,12 @@ import (
 )
 
 var (
-	autoSwitchMin   int
-	autoSwitchModel string
-	autoSwitchYes   bool
-	watchInterval   int
+	autoSwitchMin        int
+	autoSwitchModel      string
+	autoSwitchGroup      string
+	autoSwitchPreferTier bool
+	autoSwitchYes        bool
+	watchInterval        int
 )
 
 func init() {
@@ -36,15 +38,20 @@ func init() {
 	autoSwitchCmd.Flags().IntVar(&autoSwitchMin, "min", 50, "Minimum quota score percentage")
 	autoSwitchCmd.Flags().IntVar(&autoSwitchMin, "min-quota", 50, "Minimum quota score percentage")
 	autoSwitchCmd.Flags().StringVar(&autoSwitchModel, "model", "", "Filter by model name (gemini|claude)")
+	autoSwitchCmd.Flags().StringVar(&autoSwitchGroup, "group", "all", "Model group for 5h/weekly usage limits (all|gemini|claude)")
+	autoSwitchCmd.Flags().BoolVar(&autoSwitchPreferTier, "prefer-tier", true, "Prefer higher plan tier (ultra > pro > student > plus > free) among eligible accounts")
 	autoSwitchCmd.Flags().BoolVarP(&autoSwitchYes, "yes", "y", false, "Skip confirmation prompt")
 	_ = autoSwitchCmd.RegisterFlagCompletionFunc("model", func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 		return []string{"gemini", "claude"}, cobra.ShellCompDirectiveNoFileComp
+	})
+	_ = autoSwitchCmd.RegisterFlagCompletionFunc("group", func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+		return []string{"all", "gemini", "claude"}, cobra.ShellCompDirectiveNoFileComp
 	})
 	RootCmd.AddCommand(autoSwitchCmd)
 
 	RootCmd.AddCommand(doctorCmd)
 
-	watchCmd.Flags().IntVarP(&watchInterval, "interval", "n", 10, "Refresh interval in seconds")
+	watchCmd.Flags().IntVarP(&watchInterval, "interval", "n", 60, "Refresh interval in seconds (min 60)")
 	RootCmd.AddCommand(watchCmd)
 }
 
@@ -197,41 +204,60 @@ var autoSwitchCmd = &cobra.Command{
 		}
 		modelFilter = strings.ToLower(strings.TrimSpace(modelFilter))
 
+		groupFilter := autoSwitchGroup
+		if v, err := cmd.Flags().GetString("group"); err == nil {
+			groupFilter = v
+		}
+		groupFilter = strings.ToLower(strings.TrimSpace(groupFilter))
+		if groupFilter == "" {
+			groupFilter = "all"
+		}
+		if groupFilter != "all" && groupFilter != "gemini" && groupFilter != "claude" {
+			return fmt.Errorf("--group must be all, gemini, or claude (got %q)", groupFilter)
+		}
+
+		preferTier := autoSwitchPreferTier
+		if v, err := cmd.Flags().GetBool("prefer-tier"); err == nil {
+			preferTier = v
+		}
+
 		accounts, err := db.ListAccounts()
 		if err != nil {
 			return err
 		}
 		var best *db.Account
+		bestTierRank := 999
 		bestScore := -1
 		for i := range accounts {
 			a := &accounts[i]
-			if a.IsPending() || a.Quota == nil || len(a.Quota.Models) == 0 {
+			if a.IsPending() || a.IsInCooldown() || a.Status == "reauth_required" || a.Quota == nil {
 				continue
 			}
-			var vals []int
-			for name, m := range a.Quota.Models {
-				if modelFilter != "" && !strings.Contains(strings.ToLower(name), modelFilter) {
-					continue
-				}
-				vals = append(vals, m.Percentage)
-			}
-			if len(vals) == 0 {
+			score, ok := computeAutoSwitchScore(a.Quota, modelFilter, groupFilter)
+			if !ok || score < minScore {
 				continue
 			}
-			score := vals[0]
-			for _, v := range vals[1:] {
-				if v < score {
-					score = v
+			rank := accountTierRank(a.Tier)
+			better := best == nil
+			if !better {
+				if preferTier && rank != bestTierRank {
+					better = rank < bestTierRank
+				} else {
+					better = score > bestScore
 				}
 			}
-			if score >= minScore && score > bestScore {
+			if better {
 				best = a
+				bestTierRank = rank
 				bestScore = score
 			}
 		}
 		if best == nil {
 			if modelFilter != "" {
 				return fmt.Errorf("no account found with %q quota >= %d%%", modelFilter, minScore)
+			}
+			if groupFilter != "all" {
+				return fmt.Errorf("no account found with %q group quota >= %d%%", groupFilter, minScore)
 			}
 			return fmt.Errorf("no account found with quota >= %d%%", minScore)
 		}
@@ -246,6 +272,68 @@ var autoSwitchCmd = &cobra.Command{
 		}
 		return switchAccountToTarget(best, target.All)
 	},
+}
+
+func accountTierRank(tier string) int {
+	switch strings.ToLower(strings.TrimSpace(tier)) {
+	case "ultra":
+		return 1
+	case "pro":
+		return 2
+	case "student":
+		return 3
+	case "plus":
+		return 4
+	case "free":
+		return 5
+	default:
+		return 99
+	}
+}
+
+func computeAutoSwitchScore(q *db.Quota, modelFilter, groupFilter string) (int, bool) {
+	if q == nil {
+		return 0, false
+	}
+	// Prefer real 5h/weekly UsageGroups when no specific model substring is requested.
+	if modelFilter == "" && len(q.UsageGroups) > 0 {
+		var vals []int
+		for _, g := range q.UsageGroups {
+			gLow := strings.ToLower(g.Name)
+			switch groupFilter {
+			case "gemini":
+				if !strings.Contains(gLow, "gemini") {
+					continue
+				}
+			case "claude":
+				if !strings.Contains(gLow, "claude") && !strings.Contains(gLow, "gpt") {
+					continue
+				}
+			}
+			for _, b := range g.Buckets {
+				vals = append(vals, clampPct(b.RemainingPct))
+			}
+		}
+		if len(vals) > 0 {
+			return slices.Min(vals), true
+		}
+	}
+
+	effectiveFilter := modelFilter
+	if effectiveFilter == "" && groupFilter != "all" {
+		effectiveFilter = groupFilter
+	}
+	var vals []int
+	for name, m := range q.Models {
+		if effectiveFilter != "" && !strings.Contains(strings.ToLower(name), effectiveFilter) {
+			continue
+		}
+		vals = append(vals, clampPct(m.Percentage))
+	}
+	if len(vals) == 0 {
+		return 0, false
+	}
+	return slices.Min(vals), true
 }
 
 var doctorCmd = &cobra.Command{
@@ -361,8 +449,8 @@ var watchCmd = &cobra.Command{
 		if v, err := cmd.Flags().GetInt("interval"); err == nil {
 			interval = v
 		}
-		if interval <= 0 {
-			return fmt.Errorf("interval must be at least 1 second (got %d)", interval)
+		if interval < 60 {
+			return fmt.Errorf("interval must be at least 60 seconds to avoid excessive polling (got %d)", interval)
 		}
 		baseCtx := cmd.Context()
 		if baseCtx == nil {

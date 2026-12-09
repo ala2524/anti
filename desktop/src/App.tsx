@@ -105,10 +105,10 @@ export default function App() {
     }
   }, [toast]);
 
-  const loadAccounts = React.useCallback(async () => {
+  const loadAccounts = React.useCallback(async (live = false) => {
     setLoadingAccounts(true);
     try {
-      const res = await bridge.getAccounts();
+      const res = await bridge.getAccounts(live);
       const list = res.accounts ?? [];
       setAccounts(list);
       setAccountsError(res.error ? res.error : null);
@@ -119,8 +119,10 @@ export default function App() {
         const { cli } = findActiveTargetAccounts(list);
         return cli?.email ?? list[0]?.email ?? null;
       });
+      return res;
     } catch (err) {
       setAccountsError(err instanceof Error ? err.message : String(err));
+      return null;
     } finally {
       setLoadingAccounts(false);
     }
@@ -159,10 +161,69 @@ export default function App() {
 
   React.useEffect(() => {
     void loadInfo();
-    void loadAccounts();
+    void loadAccounts(false).then((res) => {
+      if (res?.cached) {
+        window.setTimeout(() => {
+          void loadAccounts(false);
+        }, 2500);
+      }
+    });
     void loadCommands(false);
     void loadAppStatus();
   }, [loadAccounts, loadAppStatus, loadCommands, loadInfo]);
+
+  const seenResetKeysRef = React.useRef<Set<string>>(new Set());
+  React.useEffect(() => {
+    if (accounts.length === 0) {
+      return;
+    }
+    const now = Date.now();
+    // Seed any already-expired reset times on first sight so startup isn't noisy.
+    for (const acc of accounts) {
+      for (const g of acc.usage_groups ?? []) {
+        for (const b of g.buckets) {
+          if (!b.reset_time) continue;
+          const ms = Date.parse(b.reset_time);
+          const key = `${acc.email}|${b.id || b.name}|${b.reset_time}`;
+          if (!Number.isNaN(ms) && ms <= now) {
+            seenResetKeysRef.current.add(key);
+          }
+        }
+      }
+    }
+
+    const timer = window.setInterval(() => {
+      const checkNow = Date.now();
+      for (const acc of accounts) {
+        for (const g of acc.usage_groups ?? []) {
+          for (const b of g.buckets) {
+            if (!b.reset_time) continue;
+            const ms = Date.parse(b.reset_time);
+            const key = `${acc.email}|${b.id || b.name}|${b.reset_time}`;
+            if (
+              !Number.isNaN(ms) &&
+              ms <= checkNow &&
+              checkNow - ms < 10 * 60 * 1000 &&
+              !seenResetKeysRef.current.has(key)
+            ) {
+              seenResetKeysRef.current.add(key);
+              const winLabel =
+                b.window === "weekly" ? "Haftalık limit" : "5 saatlik limit";
+              toast({
+                title: `${acc.email} — ${winLabel} yenilenmiş olabilir`,
+                description:
+                  "Sıfırlama saati doldu. Canlı kotayı görmek için 'Tüm Kotaları Yenile' veya listeyi yenileyebilirsiniz.",
+                variant: "success",
+                durationMs: 6000,
+              });
+            }
+          }
+        }
+      }
+    }, 30000);
+
+    return () => window.clearInterval(timer);
+  }, [accounts, toast]);
 
   const sortedAccounts = React.useMemo(
     () => sortAccounts(accounts, sortMode),
@@ -372,6 +433,28 @@ export default function App() {
       });
     });
   }, [terminal.jobId, toast]);
+
+  const handleFastSwitchCLI = React.useCallback(
+    (email: string) => {
+      setSelectedEmail(email);
+      setActiveTab("accounts");
+      void runCliCommand({
+        command: "switch",
+        args: [email],
+        flags: { target: "agy", "no-sync": true },
+        showOutputDrawer: false,
+        onDone: (code) => {
+          if (code === 0) {
+            void loadAccounts(false);
+            window.setTimeout(() => {
+              void loadAccounts(true);
+            }, 900);
+          }
+        },
+      });
+    },
+    [loadAccounts, runCliCommand],
+  );
 
   const handleQuickLoginEmail = React.useCallback(
     (email: string) => {
@@ -655,21 +738,7 @@ export default function App() {
             setSelectedEmail(email);
             setActiveTab("accounts");
           }}
-          onQuickSwitchCLI={(email) => {
-            setSelectedEmail(email);
-            setActiveTab("accounts");
-            void runCliCommand({
-              command: "switch",
-              args: [email],
-              flags: { target: "agy" },
-              showOutputDrawer: false,
-              onDone: (code) => {
-                if (code === 0) {
-                  void loadAccounts();
-                }
-              },
-            });
-          }}
+          onQuickSwitchCLI={handleFastSwitchCLI}
           onQuickLoginEmail={handleQuickLoginEmail}
           sortMode={sortMode}
           onSortModeChange={setSortMode}
@@ -709,8 +778,8 @@ export default function App() {
                 loading={loadingAccounts}
                 error={accountsError}
                 terminal={terminal}
-                onReloadAccounts={() => {
-                  void loadAccounts();
+                onReloadAccounts={(live = false) => {
+                  void loadAccounts(live);
                   void loadAppStatus();
                 }}
                 onSetTier={handleSetAccountTier}
@@ -783,10 +852,13 @@ export default function App() {
         open={paletteOpen}
         onOpenChange={setPaletteOpen}
         commands={commands}
+        accounts={sortedAccounts}
         info={info}
         onNavigate={setActiveTab}
         onSelectCliCommand={handleSelectCliCommandFromPalette}
-        onRefreshAccounts={() => void loadAccounts()}
+        onQuickSwitchCLI={handleFastSwitchCLI}
+        onQuickLoginEmail={handleQuickLoginEmail}
+        onRefreshAccounts={() => void loadAccounts(true)}
         onInstallPath={() => void handleInstallPath()}
         onQuickLogin={() => {
           setActiveTab("accounts");

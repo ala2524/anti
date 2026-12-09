@@ -459,3 +459,106 @@ func TestDetectTierAndFetchProjectAndTier(t *testing.T) {
 		t.Fatalf("got proj=%q tier=%q, want proj-ultra / ultra", proj, tier)
 	}
 }
+
+func TestRefreshAccountQuotaTokenReuseCooldownAndCircuitBreaker(t *testing.T) {
+	setupAPITestDB(t)
+	saveAPIHooks(t)
+
+	var tokenCalls int
+	var quotaMode string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token":
+			tokenCalls++
+			if quotaMode == "revoked" {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"Token has been expired or revoked."}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"access_token":"refreshed-acc","expires_in":3600}`))
+		case "/quota":
+			switch quotaMode {
+			case "401_once":
+				if r.Header.Get("Authorization") == "Bearer valid-acc" {
+					w.WriteHeader(http.StatusUnauthorized)
+					_, _ = w.Write([]byte(`unauthorized`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"models":{"gemini-pro":{"quotaInfo":{"remainingFraction":0.8}}}}`))
+			case "429":
+				w.Header().Set("Retry-After", "45")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`rate limit exceeded`))
+			default:
+				_, _ = w.Write([]byte(`{"models":{"gemini-pro":{"quotaInfo":{"remainingFraction":0.9}}}}`))
+			}
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer srv.Close()
+	urlTokenFn = func() string { return srv.URL + "/token" }
+	urlProjectFn = func() string { return srv.URL + "/project" }
+	urlQuotaFn = func() string { return srv.URL + "/quota" }
+
+	// 1. Valid non-expired access token MUST NOT hit /token endpoint.
+	tok := &db.Token{
+		AccessToken:     "valid-acc",
+		RefreshToken:    "ref-1",
+		ExpiryTimestamp: time.Now().Add(30 * time.Minute).Unix(),
+	}
+	if err := db.UpsertAccount("reuse@example.com", "Reuse", "", tok, nil); err != nil {
+		t.Fatal(err)
+	}
+	acc, err := db.FindAccount("reuse@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RefreshAccountQuota(acc); err != nil {
+		t.Fatalf("RefreshAccountQuota (token reuse): %v", err)
+	}
+	if tokenCalls != 0 {
+		t.Fatalf("expected 0 /token calls when access token is still valid, got %d", tokenCalls)
+	}
+
+	// 2. HTTP 401 on cached token triggers exactly 1 refresh + succeeds on retry.
+	quotaMode = "401_once"
+	if err := RefreshAccountQuota(acc); err != nil {
+		t.Fatalf("RefreshAccountQuota (401 retry): %v", err)
+	}
+	if tokenCalls != 1 {
+		t.Fatalf("expected 1 /token retry on 401, got %d", tokenCalls)
+	}
+
+	// 3. HTTP 429 sets CooldownUntil and short-circuits next call without hitting server.
+	quotaMode = "429"
+	if err := RefreshAccountQuota(acc); err == nil {
+		t.Fatal("expected error on 429")
+	}
+	accAfter429, _ := db.FindAccount("reuse@example.com")
+	if !accAfter429.IsInCooldown() {
+		t.Fatalf("expected account in cooldown after 429, got CooldownUntil=%d", accAfter429.CooldownUntil)
+	}
+	prevCalls := tokenCalls
+	if err := RefreshAccountQuota(accAfter429); err == nil || !strings.Contains(err.Error(), "cooldown") {
+		t.Fatalf("expected immediate cooldown short-circuit error, got: %v", err)
+	}
+	if tokenCalls != prevCalls {
+		t.Fatalf("expected no network calls during cooldown")
+	}
+
+	// 4. invalid_grant marks account status = reauth_required.
+	quotaMode = "revoked"
+	expiredTok := &db.Token{AccessToken: "old", RefreshToken: "bad-ref", ExpiryTimestamp: 1}
+	if err := db.UpsertAccount("revoked@example.com", "Revoked", "", expiredTok, nil); err != nil {
+		t.Fatal(err)
+	}
+	revAcc, _ := db.FindAccount("revoked@example.com")
+	if err := RefreshAccountQuota(revAcc); err == nil {
+		t.Fatal("expected error for invalid_grant")
+	}
+	revReloaded, _ := db.FindAccount("revoked@example.com")
+	if revReloaded.Status != "reauth_required" {
+		t.Fatalf("expected status=reauth_required after invalid_grant, got %q", revReloaded.Status)
+	}
+}

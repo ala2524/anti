@@ -112,6 +112,7 @@ export interface AccountSummary {
   logged_in?: boolean;
   auth_state?: AccountAuthState;
   status_reason?: string;
+  cooldown_until?: string;
   status?: string;
   active_cli?: boolean;
   active_ide?: boolean;
@@ -151,6 +152,8 @@ export interface AccountsResponse {
   accounts: AccountSummary[];
   raw?: string;
   error?: string;
+  cached?: boolean;
+  live_synced_at?: string;
 }
 
 export interface RunRequest {
