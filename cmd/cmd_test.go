@@ -72,6 +72,10 @@ func resetRootCmdState() {
 	_ = loginCmd.Flags().Set("tier", "")
 	loginEmailHint = ""
 	loginTierTag = ""
+	_ = registerCmd.Flags().Set("tier", "")
+	_ = registerCmd.Flags().Set("name", "")
+	registerTier = ""
+	registerName = ""
 	paths.SetPortableOverride(false)
 	paths.SetDataDirOverride("")
 }
@@ -701,5 +705,52 @@ func TestTierCommandAndListJSON(t *testing.T) {
 	// Invalid tier fails
 	if _, _, err := executeRootWithOutput(t, "", "tier", "ultra@example.com", "platinum"); err == nil {
 		t.Fatal("expected error for invalid tier")
+	}
+}
+
+func TestRegisterCommandPendingValidationAndSwitchGuard(t *testing.T) {
+	isolateStoreEnv(t)
+	if err := db.EnsureStore(); err != nil {
+		t.Fatal(err)
+	}
+
+	out, _, err := executeRootWithOutput(t, "", "register", "--tier", "plus", "--name", "Havuz Hesap", "pool1@example.com", "pool2@example.com")
+	if err != nil {
+		t.Fatalf("anti register failed: %v", err)
+	}
+	if !strings.Contains(out, "Added pool1@example.com") || !strings.Contains(out, "Added pool2@example.com") {
+		t.Fatalf("unexpected register output: %q", out)
+	}
+
+	// list --json reports logged_in=false, auth_state="pending_login", tier="plus"
+	listOut, _, err := executeRootWithOutput(t, "", "list", "--json")
+	if err != nil {
+		t.Fatalf("list --json failed: %v", err)
+	}
+	var parsed []listAccountJSON
+	if err := json.Unmarshal([]byte(listOut), &parsed); err != nil {
+		t.Fatalf("unmarshal list --json: %v", err)
+	}
+	if len(parsed) != 2 {
+		t.Fatalf("expected 2 registered accounts, got %d", len(parsed))
+	}
+	for _, a := range parsed {
+		if a.LoggedIn || a.AuthState != "pending_login" || a.Tier != "plus" {
+			t.Fatalf("unexpected pending json entry: %+v", a)
+		}
+	}
+
+	// switch rejects pending account cleanly with login guidance
+	if _, _, err := executeRootWithOutput(t, "", "switch", "pool1@example.com"); err == nil || !strings.Contains(err.Error(), "not logged in") {
+		t.Fatalf("expected switch error for pending account, got %v", err)
+	}
+
+	// validate reports pending accounts without failing
+	valOut, _, err := executeRootWithOutput(t, "", "validate")
+	if err != nil {
+		t.Fatalf("validate with pending accounts failed: %v\n%s", err, valOut)
+	}
+	if !strings.Contains(valOut, "pending login") || !strings.Contains(valOut, "Pending login: 2") {
+		t.Fatalf("expected pending login summary in validate output, got %q", valOut)
 	}
 }

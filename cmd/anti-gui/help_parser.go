@@ -83,6 +83,9 @@ type AccountSummary struct {
 	Email                string             `json:"email"`
 	Name                 string             `json:"name,omitempty"`
 	Tier                 string             `json:"tier,omitempty"`
+	LoggedIn             bool               `json:"logged_in"`
+	AuthState            string             `json:"auth_state,omitempty"`
+	StatusReason         string             `json:"status_reason,omitempty"`
 	Status               string             `json:"status,omitempty"`
 	ActiveCLI            bool               `json:"active_cli"`
 	ActiveIDE            bool               `json:"active_ide"`
@@ -534,7 +537,7 @@ func categorizeCommand(name string) string {
 	switch name {
 	case "help", "completion":
 		return "Yardım / Araçlar"
-	case "list", "status", "info", "login", "import-ide", "import-cli", "remove", "tier":
+	case "list", "status", "info", "login", "register", "import-ide", "import-cli", "remove", "tier":
 		return "Hesaplar"
 	case "switch", "auto-switch", "refresh", "refresh-all", "validate", "watch", "sync":
 		return "Geçiş & Kota"
@@ -549,7 +552,7 @@ func categorizeCommand(name string) string {
 
 func defaultNeedsArgsHint(name string) bool {
 	switch name {
-	case "info", "switch", "refresh", "remove", "tier", "unalias", "import-backup", "alias", "export", "help", "completion":
+	case "info", "switch", "refresh", "remove", "tier", "register", "unalias", "import-backup", "alias", "export", "help", "completion":
 		return true
 	default:
 		return false

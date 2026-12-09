@@ -345,3 +345,59 @@ func TestSetAccountTierHandler(t *testing.T) {
 		t.Fatalf("expected 400 for invalid tier, got %d", recBadTier.Code)
 	}
 }
+
+func TestRegisterAccountsHandler(t *testing.T) {
+	var calledArgs [][]string
+	app := &App{
+		jobs: make(map[string]*Job),
+		runSimpleAntiFn: func(ctx context.Context, args ...string) (string, error) {
+			calledArgs = append(calledArgs, append([]string{}, args...))
+			return "Added", nil
+		},
+	}
+	mux := http.NewServeMux()
+	app.registerRoutes(mux)
+
+	// Empty entries rejected
+	reqEmpty := httptest.NewRequest(http.MethodPost, "/api/accounts/register", strings.NewReader(`{"entries":[]}`))
+	recEmpty := httptest.NewRecorder()
+	mux.ServeHTTP(recEmpty, reqEmpty)
+	if recEmpty.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty entries, got %d", recEmpty.Code)
+	}
+
+	// Valid bulk registration
+	body := `{"entries":[{"email":"u1@example.com","tier":"AI Ultra","name":"Ana"},{"email":"u2@example.com","tier":"plus"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/api/accounts/register", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Added  int      `json:"added"`
+		Total  int      `json:"total"`
+		Errors []string `json:"errors"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Added != 2 || resp.Total != 2 || len(resp.Errors) != 0 {
+		t.Fatalf("unexpected response: %+v", resp)
+	}
+	want := [][]string{
+		{"register", "--tier", "ultra", "--name", "Ana", "u1@example.com"},
+		{"register", "--tier", "plus", "u2@example.com"},
+	}
+	if !reflect.DeepEqual(calledArgs, want) {
+		t.Fatalf("calledArgs = %v, want %v", calledArgs, want)
+	}
+
+	// All invalid entries returns 400
+	reqBad := httptest.NewRequest(http.MethodPost, "/api/accounts/register", strings.NewReader(`{"entries":[{"email":"invalid"}]}`))
+	recBad := httptest.NewRecorder()
+	mux.ServeHTTP(recBad, reqBad)
+	if recBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when all entries fail validation, got %d", recBad.Code)
+	}
+}

@@ -16,6 +16,8 @@ import type {
   OpenFolderResponse,
   OpenFolderTarget,
   PathActionResponse,
+  RegisterAccountEntry,
+  RegisterAccountsResponse,
   RunRequest,
   RunResponse,
   SetAccountTierResponse,
@@ -117,6 +119,20 @@ export const bridge = {
     return fetchJSON<SetAccountTierResponse>("/api/account-tier", {
       method: "POST",
       body: JSON.stringify({ email, tier }),
+    });
+  },
+
+  registerAccounts(
+    entries: RegisterAccountEntry[],
+  ): Promise<RegisterAccountsResponse> {
+    if (isTauri()) {
+      return Promise.reject(
+        new Error("Toplu hesap tanımlama anti-gui arka ucu gerektirir."),
+      );
+    }
+    return fetchJSON<RegisterAccountsResponse>("/api/accounts/register", {
+      method: "POST",
+      body: JSON.stringify({ entries }),
     });
   },
 

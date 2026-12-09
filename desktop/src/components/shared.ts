@@ -1,4 +1,5 @@
 import type {
+  AccountAuthState,
   AccountSortMode,
   AccountSummary,
   AccountTier,
@@ -221,6 +222,34 @@ export function parseAccountStatusTags(status?: string): string[] {
     .filter(Boolean);
 }
 
+export function getAccountAuthState(acc: AccountSummary): AccountAuthState {
+  if (acc.auth_state) {
+    return acc.auth_state;
+  }
+  const tags = parseAccountStatusTags(acc.status);
+  if (acc.logged_in === false || tags.includes("pending")) {
+    return "pending_login";
+  }
+  if (tags.includes("reauth")) {
+    return "reauth_required";
+  }
+  return "logged_in";
+}
+
+function accountAuthRank(acc: AccountSummary): number {
+  const st = getAccountAuthState(acc);
+  if (st === "logged_in") {
+    const expired =
+      Boolean(acc.token_expired) ||
+      parseAccountStatusTags(acc.status).includes("token-exp");
+    return expired ? 1 : 0;
+  }
+  if (st === "reauth_required") {
+    return 2;
+  }
+  return 3;
+}
+
 export function findActiveTargetAccounts(accounts: AccountSummary[]): {
   cli: AccountSummary | null;
   ide: AccountSummary | null;
@@ -427,7 +456,8 @@ export function sortAccounts(
       case "tier": {
         const rankDiff = accountTierRank(a.tier) - accountTierRank(b.tier);
         if (rankDiff !== 0) return rankDiff;
-        if (aExp !== bExp) return aExp ? 1 : -1;
+        const authDiff = accountAuthRank(a) - accountAuthRank(b);
+        if (authDiff !== 0) return authDiff;
         const aHasLive = (a.usage_groups?.length ?? 0) > 0 ? 1 : 0;
         const bHasLive = (b.usage_groups?.length ?? 0) > 0 ? 1 : 0;
         if (aHasLive !== bHasLive) return bHasLive - aHasLive;

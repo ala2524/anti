@@ -102,12 +102,16 @@ export interface QuotaGroup {
 }
 
 export type AccountTier = "ultra" | "pro" | "student" | "plus" | "free" | "";
+export type AccountAuthState = "logged_in" | "pending_login" | "reauth_required";
 
 export interface AccountSummary {
   id?: string;
   email: string;
   name?: string;
   tier?: AccountTier;
+  logged_in?: boolean;
+  auth_state?: AccountAuthState;
+  status_reason?: string;
   status?: string;
   active_cli?: boolean;
   active_ide?: boolean;
@@ -220,6 +224,18 @@ export interface SetAccountTierResponse {
   ok: boolean;
   email: string;
   tier: AccountTier;
+}
+
+export interface RegisterAccountEntry {
+  email: string;
+  tier?: AccountTier;
+  name?: string;
+}
+
+export interface RegisterAccountsResponse {
+  added: number;
+  total: number;
+  errors?: string[];
 }
 
 export type AccountSortMode =

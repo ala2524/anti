@@ -366,3 +366,80 @@ func TestNormalizeTierAndPersistence(t *testing.T) {
 		t.Fatal("expected error for missing account")
 	}
 }
+
+func TestAddPendingAccountAndAuthState(t *testing.T) {
+	_, _ = setupTestEnv(t)
+
+	// Invalid email rejected.
+	if _, err := AddPendingAccount("not-an-email", "pro", ""); err == nil {
+		t.Fatal("expected error for invalid email")
+	}
+	if _, err := AddPendingAccount("bad mail@example.com", "pro", ""); err == nil {
+		t.Fatal("expected error for email with spaces")
+	}
+
+	// Register pending account with tier & name.
+	created, err := AddPendingAccount("PoolUser@Example.com", "AI Plus", "Havuz 1")
+	if err != nil {
+		t.Fatalf("AddPendingAccount create: %v", err)
+	}
+	if !created {
+		t.Fatal("expected created=true for first insert")
+	}
+
+	acc, err := FindAccount("pooluser@example.com")
+	if err != nil {
+		t.Fatalf("FindAccount pending: %v", err)
+	}
+	if acc.HasAuthToken() {
+		t.Fatal("pending account must have HasAuthToken() == false")
+	}
+	if acc.Tier != "plus" || acc.Status != "pending" || acc.Name != "Havuz 1" {
+		t.Fatalf("unexpected pending account: %+v", acc)
+	}
+
+	// Re-registering existing account returns created=false and updates tier if provided.
+	created2, err := AddPendingAccount("pooluser@example.com", "pro", "Ignored New Name")
+	if err != nil {
+		t.Fatalf("AddPendingAccount existing: %v", err)
+	}
+	if created2 {
+		t.Fatal("expected created=false for duplicate email")
+	}
+	acc, _ = FindAccount("pooluser@example.com")
+	if acc.Tier != "pro" || acc.Name != "Havuz 1" {
+		t.Fatalf("expected tier=pro and preserved name, got tier=%q name=%q", acc.Tier, acc.Name)
+	}
+
+	// Completing OAuth login via UpsertAccount upgrades status to active and preserves tier.
+	tok := &Token{AccessToken: "acc-live", RefreshToken: "ref-live", ExpiryTimestamp: time.Now().Unix() + 3600}
+	if err := UpsertAccount("pooluser@example.com", "Pool User", "", tok, nil); err != nil {
+		t.Fatalf("UpsertAccount upgrade: %v", err)
+	}
+	acc, _ = FindAccount("pooluser@example.com")
+	if !acc.HasAuthToken() {
+		t.Fatal("expected HasAuthToken() == true after UpsertAccount")
+	}
+	if acc.Tier != "pro" || acc.Status != "active" || acc.StatusReason != "" {
+		t.Fatalf("expected tier=pro status=active reason='', got tier=%q status=%q reason=%q", acc.Tier, acc.Status, acc.StatusReason)
+	}
+
+	// Calling AddPendingAccount on an active logged-in account must NOT wipe its token or downgrade status.
+	created3, err := AddPendingAccount("pooluser@example.com", "ultra", "")
+	if err != nil || created3 {
+		t.Fatalf("AddPendingAccount on active: created=%v err=%v", created3, err)
+	}
+	acc, _ = FindAccount("pooluser@example.com")
+	if !acc.HasAuthToken() || acc.Status != "active" || acc.Tier != "ultra" {
+		t.Fatalf("active token/status corrupted after re-register: hasTok=%v status=%q tier=%q", acc.HasAuthToken(), acc.Status, acc.Tier)
+	}
+
+	// UpdateAccountStatus persists reauth_required + reason.
+	if err := UpdateAccountStatus("PoolUser@Example.com", "reauth_required", "invalid_grant"); err != nil {
+		t.Fatalf("UpdateAccountStatus: %v", err)
+	}
+	acc, _ = FindAccount("pooluser@example.com")
+	if acc.Status != "reauth_required" || acc.StatusReason != "invalid_grant" {
+		t.Fatalf("unexpected status after UpdateAccountStatus: %q / %q", acc.Status, acc.StatusReason)
+	}
+}

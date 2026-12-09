@@ -28,6 +28,7 @@ import type {
   AppStatusResponse,
   CommandSpec,
   InfoResponse,
+  RegisterAccountEntry,
 } from "@/lib/types";
 import { AccountsPage } from "@/pages/AccountsPage";
 import { AliasesPage } from "@/pages/AliasesPage";
@@ -69,6 +70,18 @@ export default function App() {
   );
   const [drawerOpen, setDrawerOpen] = React.useState(false);
   const activeJobUnsubRef = React.useRef<(() => void) | null>(null);
+  const [sequentialLogin, setSequentialLogin] = React.useState<{
+    active: boolean;
+    currentEmail: string | null;
+    doneCount: number;
+    totalCount: number;
+  }>({
+    active: false,
+    currentEmail: null,
+    doneCount: 0,
+    totalCount: 0,
+  });
+  const sequentialCancelledRef = React.useRef(false);
 
   const loadInfo = React.useCallback(async () => {
     setLoadingInfo(true);
@@ -360,6 +373,114 @@ export default function App() {
     });
   }, [terminal.jobId, toast]);
 
+  const handleQuickLoginEmail = React.useCallback(
+    (email: string) => {
+      setSelectedEmail(email);
+      setActiveTab("accounts");
+      void runCliCommand({
+        command: "login",
+        flags: { email },
+        showOutputDrawer: false,
+        onDone: (code) => {
+          if (code === 0) {
+            void loadAccounts();
+          }
+        },
+      });
+    },
+    [loadAccounts, runCliCommand],
+  );
+
+  const handleRegisterAccounts = React.useCallback(
+    async (entries: RegisterAccountEntry[]) => {
+      const res = await bridge.registerAccounts(entries);
+      await loadAccounts();
+      if (res.errors && res.errors.length > 0) {
+        toast({
+          title: `${res.added}/${res.total} hesap havuza eklendi`,
+          description: res.errors.slice(0, 2).join("; "),
+          variant: "warning",
+        });
+      } else {
+        toast({
+          title: `${res.added} hesap havuza eklendi`,
+          description: "Giriş yapılmayanlar 'Giriş Bekliyor' olarak işaretlendi.",
+          variant: "success",
+        });
+      }
+    },
+    [loadAccounts, toast],
+  );
+
+  const handleCancelSequentialLogin = React.useCallback(() => {
+    sequentialCancelledRef.current = true;
+    setSequentialLogin({
+      active: false,
+      currentEmail: null,
+      doneCount: 0,
+      totalCount: 0,
+    });
+    if (terminal.jobId) {
+      void bridge.stopJob(terminal.jobId).catch(() => {});
+    }
+  }, [terminal.jobId]);
+
+  const handleStartSequentialLogin = React.useCallback(
+    (emails: string[]) => {
+      const queue = emails.filter((e) => e.trim() !== "");
+      if (queue.length === 0) {
+        return;
+      }
+      sequentialCancelledRef.current = false;
+      setActiveTab("accounts");
+
+      const runNext = (idx: number) => {
+        if (sequentialCancelledRef.current || idx >= queue.length) {
+          setSequentialLogin({
+            active: false,
+            currentEmail: null,
+            doneCount: idx,
+            totalCount: queue.length,
+          });
+          void loadAccounts();
+          if (!sequentialCancelledRef.current && idx >= queue.length) {
+            toast({
+              title: "Sıralı OAuth girişi tamamlandı",
+              description: `${queue.length} hesap işlendi.`,
+              variant: "success",
+            });
+          }
+          return;
+        }
+        const email = queue[idx];
+        setSelectedEmail(email);
+        setSequentialLogin({
+          active: true,
+          currentEmail: email,
+          doneCount: idx,
+          totalCount: queue.length,
+        });
+        void runCliCommand({
+          command: "login",
+          flags: { email },
+          showOutputDrawer: false,
+          onDone: (code) => {
+            if (code === 0) {
+              void loadAccounts();
+            }
+            if (sequentialCancelledRef.current) {
+              return;
+            }
+            setTimeout(() => runNext(idx + 1), 300);
+          },
+        });
+      };
+
+      runNext(0);
+    },
+    [loadAccounts, runCliCommand, toast],
+  );
+
   const handleClearTerminal = React.useCallback(() => {
     setTerminal((prev) => ({
       ...prev,
@@ -549,6 +670,7 @@ export default function App() {
               },
             });
           }}
+          onQuickLoginEmail={handleQuickLoginEmail}
           sortMode={sortMode}
           onSortModeChange={setSortMode}
           info={info}
@@ -592,6 +714,11 @@ export default function App() {
                   void loadAppStatus();
                 }}
                 onSetTier={handleSetAccountTier}
+                onRegisterAccounts={handleRegisterAccounts}
+                onQuickLoginEmail={handleQuickLoginEmail}
+                sequentialLogin={sequentialLogin}
+                onStartSequentialLogin={handleStartSequentialLogin}
+                onCancelSequentialLogin={handleCancelSequentialLogin}
                 onRunCommand={runCliCommand}
                 onStopJob={handleStopJob}
                 onConfirm={setConfirmState}

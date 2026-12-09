@@ -27,6 +27,8 @@ var (
 	removeYes    bool
 	listJSON     bool
 	listLive     bool
+	registerTier string
+	registerName string
 )
 
 func init() {
@@ -49,6 +51,10 @@ func init() {
 	removeCmd.Flags().BoolVarP(&removeYes, "yes", "y", false, "Skip confirmation prompt")
 	RootCmd.AddCommand(removeCmd)
 	RootCmd.AddCommand(tierCmd)
+
+	registerCmd.Flags().StringVar(&registerTier, "tier", "", "Assign plan tier (ultra|pro|student|plus|free)")
+	registerCmd.Flags().StringVar(&registerName, "name", "", "Optional account label")
+	RootCmd.AddCommand(registerCmd)
 }
 
 type listModelJSON struct {
@@ -64,6 +70,9 @@ type listAccountJSON struct {
 	Email                string          `json:"email"`
 	Name                 string          `json:"name,omitempty"`
 	Tier                 string          `json:"tier,omitempty"`
+	LoggedIn             bool            `json:"logged_in"`
+	AuthState            string          `json:"auth_state"`
+	StatusReason         string          `json:"status_reason,omitempty"`
 	Status               string          `json:"status,omitempty"`
 	ActiveCLI            bool            `json:"active_cli"`
 	ActiveIDE            bool            `json:"active_ide"`
@@ -171,9 +180,21 @@ func runListWithWriter(w io.Writer, asJSON bool, live bool) error {
 			if a.IsActive && len(tags) == 0 {
 				tags = append(tags, "active")
 			}
-			tokExpired := db.IsTokenExpired(a.Token)
-			if tokExpired {
-				tags = append(tags, "token-exp")
+			loggedIn := !a.IsPending()
+			authState := "logged_in"
+			var tokExpired bool
+			if !loggedIn {
+				authState = "pending_login"
+				tags = append(tags, "pending")
+			} else {
+				if a.Status == "reauth_required" {
+					authState = "reauth_required"
+					tags = append(tags, "reauth")
+				}
+				tokExpired = db.IsTokenExpired(a.Token)
+				if tokExpired {
+					tags = append(tags, "token-exp")
+				}
 			}
 			tokExpiry := ""
 			if a.Token != nil && a.Token.ExpiryTimestamp > 0 {
@@ -262,6 +283,9 @@ func runListWithWriter(w io.Writer, asJSON bool, live bool) error {
 				Email:                a.Email,
 				Name:                 a.Name,
 				Tier:                 a.Tier,
+				LoggedIn:             loggedIn,
+				AuthState:            authState,
+				StatusReason:         a.StatusReason,
 				Status:               strings.Join(tags, ","),
 				ActiveCLI:            activeCLI,
 				ActiveIDE:            activeIDEFlag,
@@ -312,8 +336,15 @@ func runListWithWriter(w io.Writer, asJSON bool, live bool) error {
 		if a.IsActive && len(tags) == 0 {
 			tags = append(tags, "active")
 		}
-		if db.IsTokenExpired(a.Token) {
-			tags = append(tags, "token-exp")
+		if a.IsPending() {
+			tags = append(tags, "pending")
+		} else {
+			if a.Status == "reauth_required" {
+				tags = append(tags, "reauth")
+			}
+			if db.IsTokenExpired(a.Token) {
+				tags = append(tags, "token-exp")
+			}
 		}
 		status := strings.Join(tags, ",")
 		gp, gf, cl := quotaGroups(a.Quota)
@@ -493,6 +524,9 @@ func switchAccountToTarget(acc *db.Account, tgt target.Target) error {
 	if acc == nil {
 		return fmt.Errorf("account is nil")
 	}
+	if acc.IsPending() {
+		return fmt.Errorf("account %s is not logged in yet — run: anti login --email %s", acc.Email, acc.Email)
+	}
 	if acc.Token == nil {
 		return fmt.Errorf("could not decrypt token for %s (run anti doctor)", acc.Email)
 	}
@@ -624,9 +658,14 @@ var refreshAllCmd = &cobra.Command{
 			return nil
 		}
 		fmt.Printf("Starting bulk refresh for %d accounts...\n\n", len(accounts))
-		ok, fail := 0, 0
+		ok, fail, skipped := 0, 0, 0
 		for i := range accounts {
 			fmt.Printf("→ %s\n", accounts[i].Email)
+			if accounts[i].IsPending() {
+				fmt.Println("  ○ skipped (not logged in yet)")
+				skipped++
+				continue
+			}
 			if err := api.RefreshAccountQuota(&accounts[i]); err != nil {
 				fmt.Printf("  ✗ %v\n", err)
 				fail++
@@ -636,6 +675,9 @@ var refreshAllCmd = &cobra.Command{
 			ok++
 		}
 		fmt.Printf("\nCompleted: %d successful", ok)
+		if skipped > 0 {
+			fmt.Printf(", %d pending", skipped)
+		}
 		if fail > 0 {
 			fmt.Printf(", %d failed", fail)
 		}
@@ -649,7 +691,7 @@ var refreshAllCmd = &cobra.Command{
 
 var validateCmd = &cobra.Command{
 	Use:   "validate",
-	Short: "Refresh expired tokens",
+	Short: "Refresh expired tokens and check missing/reauth accounts",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		accounts, err := db.ListAccounts()
@@ -657,29 +699,41 @@ var validateCmd = &cobra.Command{
 			return err
 		}
 		if len(accounts) == 0 {
-			fmt.Println("No accounts. Run: anti login")
+			cmd.Println("No accounts. Run: anti login")
 			return nil
 		}
-		fmt.Println("Validating all account tokens...")
-		valid, refreshed, errCount := 0, 0, 0
+		cmd.Println("Validating all account tokens...")
+		valid, refreshed, pending, errCount := 0, 0, 0, 0
 		for i := range accounts {
+			if accounts[i].IsPending() {
+				cmd.Printf("○ %s: pending login (run: anti login --email %s)\n", accounts[i].Email, accounts[i].Email)
+				pending++
+				continue
+			}
 			v, r, err := api.ValidateAccount(&accounts[i])
 			if err != nil {
-				fmt.Printf("✗ %s: %v\n", accounts[i].Email, err)
+				cmd.Printf("✗ %s: %v\n", accounts[i].Email, err)
+				_ = db.UpdateAccountStatus(accounts[i].Email, "reauth_required", err.Error())
 				errCount++
 				continue
 			}
+			if accounts[i].Status != "" && accounts[i].Status != "active" {
+				_ = db.UpdateAccountStatus(accounts[i].Email, "active", "")
+			}
 			if r {
-				fmt.Printf("✓ %s: Token refreshed\n", accounts[i].Email)
+				cmd.Printf("✓ %s: Token refreshed\n", accounts[i].Email)
 				refreshed++
 			} else if v {
-				fmt.Printf("✓ %s: Token valid\n", accounts[i].Email)
+				cmd.Printf("✓ %s: Token valid\n", accounts[i].Email)
 				valid++
 			}
 		}
-		fmt.Printf("\nSummary:\n  Valid: %d\n  Refreshed: %d\n", valid, refreshed)
+		cmd.Printf("\nSummary:\n  Valid: %d\n  Refreshed: %d\n", valid, refreshed)
+		if pending > 0 {
+			cmd.Printf("  Pending login: %d\n", pending)
+		}
 		if errCount > 0 {
-			fmt.Printf("  Errors: %d\n", errCount)
+			cmd.Printf("  Errors: %d\n", errCount)
 			return fmt.Errorf("%d account(s) failed validation", errCount)
 		}
 		return nil
@@ -841,6 +895,42 @@ var tierCmd = &cobra.Command{
 			cmd.Printf("Cleared tier for %s\n", acc.Email)
 		} else {
 			cmd.Printf("Set tier for %s -> %s\n", acc.Email, norm)
+		}
+		return nil
+	},
+}
+
+var registerCmd = &cobra.Command{
+	Use:     "register <email> [email...]",
+	Aliases: []string{"roster"},
+	Short:   "Pre-register account email(s) without password for OAuth tracking",
+	Args:    cobra.MinimumNArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		tierVal := registerTier
+		if v, err := cmd.Flags().GetString("tier"); err == nil {
+			tierVal = v
+		}
+		nameVal := registerName
+		if v, err := cmd.Flags().GetString("name"); err == nil {
+			nameVal = v
+		}
+		if _, err := db.NormalizeTier(tierVal); err != nil {
+			return err
+		}
+		for _, raw := range args {
+			email := strings.TrimSpace(raw)
+			if email == "" {
+				continue
+			}
+			created, err := db.AddPendingAccount(email, tierVal, nameVal)
+			if err != nil {
+				return err
+			}
+			if created {
+				cmd.Printf("Added %s (pending login)\n", email)
+			} else {
+				cmd.Printf("Updated %s\n", email)
+			}
 		}
 		return nil
 	},

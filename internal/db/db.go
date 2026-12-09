@@ -66,19 +66,31 @@ type Quota struct {
 
 // Account is a cloud account row with optional decrypted fields.
 type Account struct {
-	ID        string
-	Provider  string
-	Email     string
-	Name      string
-	AvatarURL string
-	Tier      string
-	LastUsed  int64
-	CreatedAt int64
-	IsActive  bool
-	TokenJSON string
-	QuotaJSON string
-	Token     *Token
-	Quota     *Quota
+	ID           string
+	Provider     string
+	Email        string
+	Name         string
+	AvatarURL    string
+	Tier         string
+	Status       string
+	StatusReason string
+	LastUsed     int64
+	CreatedAt    int64
+	IsActive     bool
+	TokenJSON    string
+	QuotaJSON    string
+	Token        *Token
+	Quota        *Quota
+}
+
+// HasAuthToken reports whether the account has a stored OAuth refresh token.
+func (a *Account) HasAuthToken() bool {
+	return a != nil && a.Token != nil && strings.TrimSpace(a.Token.RefreshToken) != ""
+}
+
+// IsPending reports whether the account was pre-registered without any OAuth token payload yet.
+func (a *Account) IsPending() bool {
+	return a != nil && strings.TrimSpace(a.TokenJSON) == ""
 }
 
 // NormalizeTier validates and normalizes an account tier tag.
@@ -259,6 +271,7 @@ func ListAccounts() ([]Account, error) {
 	defer conn.Close()
 
 	rows, err := conn.Query(`SELECT id, provider, email, COALESCE(name,''), COALESCE(avatar_url,''), COALESCE(tier,''),
+		COALESCE(status,'active'), COALESCE(status_reason,''),
 		COALESCE(last_used,0), COALESCE(created_at,0), COALESCE(is_active,0),
 		COALESCE(token_json,''), COALESCE(quota_json,'')
 		FROM accounts ORDER BY last_used DESC`)
@@ -274,6 +287,7 @@ func ListAccounts() ([]Account, error) {
 		var a Account
 		var active int
 		if err := rows.Scan(&a.ID, &a.Provider, &a.Email, &a.Name, &a.AvatarURL, &a.Tier,
+			&a.Status, &a.StatusReason,
 			&a.LastUsed, &a.CreatedAt, &active, &a.TokenJSON, &a.QuotaJSON); err != nil {
 			return nil, err
 		}
@@ -368,13 +382,13 @@ func UpsertAccount(email, name, avatar string, token *Token, quota *Quota) error
 	}
 	now := time.Now().Unix()
 	var existingID string
-	err = tx.QueryRow(`SELECT id FROM accounts WHERE email = ?`, email).Scan(&existingID)
+	err = tx.QueryRow(`SELECT id FROM accounts WHERE LOWER(email) = LOWER(?)`, email).Scan(&existingID)
 	if err == sql.ErrNoRows {
 		id := newID()
 		_, err = tx.Exec(`
 			INSERT INTO accounts (id, provider, email, name, avatar_url, token_json, quota_json,
-				created_at, last_used, status, is_active)
-			VALUES (?, 'google', ?, ?, ?, ?, ?, ?, ?, 'active', 0)`,
+				created_at, last_used, status, status_reason, is_active)
+			VALUES (?, 'google', ?, ?, ?, ?, ?, ?, ?, 'active', '', 0)`,
 			id, email, name, avatar, encToken, nullIfEmpty(encQuota), now, now,
 		)
 		if err != nil {
@@ -388,16 +402,112 @@ func UpsertAccount(email, name, avatar string, token *Token, quota *Quota) error
 		return err
 	}
 	_, err = tx.Exec(`
-		UPDATE accounts SET name = ?, avatar_url = ?, token_json = ?,
-			quota_json = COALESCE(NULLIF(?, ''), quota_json), last_used = ?, status = 'active'
-		WHERE email = ?`,
-		name, avatar, encToken, encQuota, now, email,
+		UPDATE accounts SET email = ?, name = ?, avatar_url = ?, token_json = ?,
+			quota_json = COALESCE(NULLIF(?, ''), quota_json), last_used = ?, status = 'active', status_reason = ''
+		WHERE id = ?`,
+		email, name, avatar, encToken, encQuota, now, existingID,
 	)
 	if err != nil {
 		_ = tx.Rollback()
 		return err
 	}
 	return tx.Commit()
+}
+
+// AddPendingAccount pre-registers an email without a password or OAuth token.
+// Returns created=true if a new row was inserted, or created=false if it already existed.
+func AddPendingAccount(email, tier, name string) (bool, error) {
+	cleaned := strings.TrimSpace(email)
+	if cleaned == "" || !strings.Contains(cleaned, "@") || strings.ContainsAny(cleaned, " \t\r\n") {
+		return false, fmt.Errorf("invalid email address %q", email)
+	}
+	normTier, err := NormalizeTier(tier)
+	if err != nil {
+		return false, err
+	}
+	cleanName := strings.TrimSpace(name)
+
+	if err := EnsureStore(); err != nil {
+		return false, err
+	}
+	conn, _, err := openDB()
+	if err != nil {
+		return false, err
+	}
+	defer conn.Close()
+
+	tx, err := conn.Begin()
+	if err != nil {
+		return false, err
+	}
+	var existingID, existingTok, existingName string
+	err = tx.QueryRow(
+		`SELECT id, COALESCE(token_json,''), COALESCE(name,'') FROM accounts WHERE LOWER(email) = LOWER(?)`,
+		cleaned,
+	).Scan(&existingID, &existingTok, &existingName)
+	if err == sql.ErrNoRows {
+		now := time.Now().Unix()
+		id := newID()
+		_, err = tx.Exec(`
+			INSERT INTO accounts (id, provider, email, name, avatar_url, token_json, quota_json,
+				created_at, last_used, status, status_reason, is_active, tier)
+			VALUES (?, 'google', ?, ?, '', '', NULL, ?, 0, 'pending', '', 0, ?)`,
+			id, cleaned, cleanName, now, normTier,
+		)
+		if err != nil {
+			_ = tx.Rollback()
+			return false, err
+		}
+		if err := tx.Commit(); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	if err != nil {
+		_ = tx.Rollback()
+		return false, err
+	}
+
+	if normTier != "" {
+		if _, err := tx.Exec(`UPDATE accounts SET tier = ? WHERE id = ?`, normTier, existingID); err != nil {
+			_ = tx.Rollback()
+			return false, err
+		}
+	}
+	if cleanName != "" && strings.TrimSpace(existingName) == "" {
+		if _, err := tx.Exec(`UPDATE accounts SET name = ? WHERE id = ?`, cleanName, existingID); err != nil {
+			_ = tx.Rollback()
+			return false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return false, nil
+}
+
+// UpdateAccountStatus updates account status and status_reason (case-insensitive email match).
+func UpdateAccountStatus(email, status, reason string) error {
+	conn, _, err := openDB()
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	res, err := conn.Exec(
+		`UPDATE accounts SET status = ?, status_reason = ? WHERE LOWER(email) = LOWER(?)`,
+		strings.TrimSpace(status), strings.TrimSpace(reason), strings.TrimSpace(email),
+	)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("account %s not found", email)
+	}
+	return nil
 }
 
 // SetActive marks one account active and clears others.

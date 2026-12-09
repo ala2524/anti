@@ -651,6 +651,7 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/commands", a.handleCommands)
 	mux.HandleFunc("GET /api/commands/{name}", a.handleCommandDetail)
 	mux.HandleFunc("GET /api/accounts", a.handleAccounts)
+	mux.HandleFunc("POST /api/accounts/register", a.handleRegisterAccounts)
 	mux.HandleFunc("POST /api/account-tier", a.handleSetAccountTier)
 	mux.HandleFunc("GET /api/doctor", a.handleDoctor)
 	mux.HandleFunc("GET /api/app-status", a.handleAppStatus)
@@ -1478,6 +1479,78 @@ func (a *App) handleSetAccountTier(w http.ResponseWriter, r *http.Request) {
 		"ok":    true,
 		"email": email,
 		"tier":  norm,
+	})
+}
+
+func (a *App) handleRegisterAccounts(w http.ResponseWriter, r *http.Request) {
+	type registerEntry struct {
+		Email string `json:"email"`
+		Tier  string `json:"tier,omitempty"`
+		Name  string `json:"name,omitempty"`
+	}
+	var req struct {
+		Entries []registerEntry `json:"entries"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 256*1024)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
+		return
+	}
+	if len(req.Entries) == 0 {
+		writeError(w, http.StatusBadRequest, "en az bir e-posta adresi gerekli")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+
+	runFn := a.runSimpleAntiFn
+	if runFn == nil {
+		runFn = a.runSimpleAnti
+	}
+
+	added := 0
+	var errs []string
+	for _, entry := range req.Entries {
+		email := strings.TrimSpace(entry.Email)
+		if email == "" || !strings.Contains(email, "@") || strings.ContainsAny(email, " \t\r\n") {
+			errs = append(errs, fmt.Sprintf("geçersiz e-posta: %q", entry.Email))
+			continue
+		}
+		normTier, err := normalizeGuiTier(entry.Tier)
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", email, err))
+			continue
+		}
+		args := []string{"register"}
+		if normTier != "" {
+			args = append(args, "--tier", normTier)
+		}
+		if name := strings.TrimSpace(entry.Name); name != "" {
+			args = append(args, "--name", name)
+		}
+		args = append(args, email)
+
+		out, err := runFn(ctx, args...)
+		if err != nil {
+			msg := strings.TrimSpace(StripANSI(out))
+			if msg == "" {
+				msg = err.Error()
+			}
+			errs = append(errs, fmt.Sprintf("%s: %s", email, msg))
+			continue
+		}
+		added++
+	}
+
+	if added == 0 && len(errs) > 0 {
+		writeError(w, http.StatusBadRequest, strings.Join(errs, "; "))
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"added":  added,
+		"total":  len(req.Entries),
+		"errors": errs,
 	})
 }
 

@@ -20,9 +20,11 @@ import {
   Square,
   Terminal,
   Trash2,
+  UserPlus,
   Users,
   Zap,
 } from "lucide-react";
+import { RegisterAccountsDialog } from "@/components/RegisterAccountsDialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
@@ -37,6 +39,7 @@ import {
   findActiveTargetAccounts,
   formatRelativeReset,
   formatShortDate,
+  getAccountAuthState,
   getEarliestResetTime,
   getTierMeta,
   parseAccountStatusTags,
@@ -52,6 +55,7 @@ import type {
   AppControlAction,
   AppStatusResponse,
   QuotaBucket,
+  RegisterAccountEntry,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -69,6 +73,16 @@ interface AccountsPageProps {
   terminal: TerminalJobState;
   onReloadAccounts: () => void;
   onSetTier: (email: string, tier: AccountTier) => Promise<void>;
+  onRegisterAccounts: (entries: RegisterAccountEntry[]) => Promise<void>;
+  onQuickLoginEmail: (email: string) => void;
+  sequentialLogin: {
+    active: boolean;
+    currentEmail: string | null;
+    doneCount: number;
+    totalCount: number;
+  };
+  onStartSequentialLogin: (emails: string[]) => void;
+  onCancelSequentialLogin: () => void;
   onRunCommand: (opts: RunCommandOptions) => Promise<void>;
   onStopJob: () => void;
   onConfirm: (opts: ConfirmOptions) => void;
@@ -92,6 +106,18 @@ function StatusBadge({ tag }: { tag: string }) {
       return (
         <Badge variant="success" className="h-5 px-1.5 text-[10px]">
           aktif
+        </Badge>
+      );
+    case "pending":
+      return (
+        <Badge variant="warning" className="h-5 px-1.5 text-[10px]">
+          giriş bekliyor
+        </Badge>
+      );
+    case "reauth":
+      return (
+        <Badge variant="destructive" className="h-5 px-1.5 text-[10px]">
+          tekrar giriş
         </Badge>
       );
     case "token-exp":
@@ -226,12 +252,27 @@ export function AccountsPage({
   terminal,
   onReloadAccounts,
   onSetTier,
+  onRegisterAccounts,
+  onQuickLoginEmail,
+  sequentialLogin,
+  onStartSequentialLogin,
+  onCancelSequentialLogin,
   onRunCommand,
   onStopJob,
   onConfirm,
 }: AccountsPageProps) {
   const [modelsExpanded, setModelsExpanded] = React.useState(false);
+  const [registerOpen, setRegisterOpen] = React.useState(false);
   const runningCommand = terminal.status === "running";
+
+  const missingAuthAccounts = React.useMemo(
+    () =>
+      accounts.filter((acc) => {
+        const st = getAccountAuthState(acc);
+        return st === "pending_login" || st === "reauth_required";
+      }),
+    [accounts],
+  );
 
   const { cli, ide } = findActiveTargetAccounts(accounts);
 
@@ -380,6 +421,24 @@ export function AccountsPage({
             </TooltipTrigger>
             <TooltipContent>
               Tarayıcı üzerinden Google OAuth girişi başlatır (anti login)
+            </TooltipContent>
+          </Tooltip>
+
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={runningCommand}
+                onClick={() => setRegisterOpen(true)}
+                className="gap-1.5"
+              >
+                <UserPlus className="h-3.5 w-3.5 text-primary" />
+                <span>Hesap Tanımla (Havuz)</span>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>
+              Şifre almadan bir veya birden fazla e-posta ve plan tanımlayın; girilmemiş hesapları kontrol edin
             </TooltipContent>
           </Tooltip>
 
@@ -600,6 +659,110 @@ export function AccountsPage({
         </div>
       ) : null}
 
+      {/* Missing / Unauthenticated Accounts Checker Banner */}
+      {missingAuthAccounts.length > 0 ? (
+        <div className="rounded-lg border border-warning/40 bg-warning/10 px-3.5 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0 text-warning" />
+              <div className="space-y-0.5">
+                <p className="font-semibold text-foreground">
+                  {missingAuthAccounts.length} hesap henüz giriş yapılmamış veya yeniden oturum gerektiriyor
+                </p>
+                <p className="text-[11px] text-muted-foreground">
+                  Her hesap için bir kez resmi Google OAuth girişi tamamladığınızda şifreli refresh token otomatik yenilenir.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {sequentialLogin.active ? (
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  onClick={onCancelSequentialLogin}
+                  className="h-7 gap-1.5 px-2.5 text-[11px]"
+                >
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                  <span>
+                    Sırayı Durdur ({sequentialLogin.doneCount + 1}/
+                    {sequentialLogin.totalCount}
+                    {sequentialLogin.currentEmail
+                      ? ` · ${sequentialLogin.currentEmail}`
+                      : ""}
+                    )
+                  </span>
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  disabled={runningCommand}
+                  onClick={() =>
+                    onStartSequentialLogin(
+                      missingAuthAccounts.map((a) => a.email),
+                    )
+                  }
+                  className="h-7 gap-1.5 px-2.5 text-[11px]"
+                >
+                  <LogIn className="h-3 w-3" />
+                  <span>
+                    Eksik Hesaplara Sırayla Giriş Yap (
+                    {missingAuthAccounts.length})
+                  </span>
+                </Button>
+              )}
+
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={runningCommand}
+                onClick={() => runAndRefresh({ command: "validate" })}
+                className="h-7 gap-1.5 px-2.5 text-[11px]"
+              >
+                <ShieldCheck className="h-3 w-3 text-success" />
+                <span>Tümünü Kontrol Et</span>
+              </Button>
+            </div>
+          </div>
+
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {missingAuthAccounts.map((acc) => {
+              const tMeta = getTierMeta(acc.tier);
+              const isReauth = getAccountAuthState(acc) === "reauth_required";
+              return (
+                <button
+                  key={acc.email}
+                  type="button"
+                  disabled={runningCommand}
+                  onClick={() => onQuickLoginEmail(acc.email)}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-border/80 bg-surface px-2 py-1 text-[11px] transition-colors hover:border-primary/60 hover:bg-surface-elevated"
+                >
+                  {tMeta ? (
+                    <span
+                      className={cn(
+                        "rounded border px-1 py-0 text-[9px] font-semibold uppercase",
+                        tMeta.pillClass,
+                      )}
+                    >
+                      {tMeta.shortLabel}
+                    </span>
+                  ) : null}
+                  <span className="font-mono text-foreground">{acc.email}</span>
+                  <span
+                    className={cn(
+                      "text-[10px] font-medium",
+                      isReauth ? "text-destructive" : "text-warning",
+                    )}
+                  >
+                    · {isReauth ? "Tekrar Giriş" : "Giriş Yap"}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+
       {/* 4 Summary KPI Cards */}
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
         <div className="rounded-lg border border-border bg-surface p-3">
@@ -607,12 +770,24 @@ export function AccountsPage({
             <span className="text-[11px] font-medium text-muted-foreground">
               Aktif CLI (agy)
             </span>
-            <Badge
-              variant={cli ? "default" : "outline"}
-              className="h-5 px-1.5 text-[10px]"
-            >
-              {cli ? "AKTİF" : "YOK"}
-            </Badge>
+            <div className="flex items-center gap-1">
+              {cli && getTierMeta(cli.tier) ? (
+                <span
+                  className={cn(
+                    "inline-flex h-5 items-center rounded border px-1.5 text-[9.5px] font-semibold uppercase",
+                    getTierMeta(cli.tier)!.pillClass,
+                  )}
+                >
+                  {getTierMeta(cli.tier)!.shortLabel}
+                </span>
+              ) : null}
+              <Badge
+                variant={cli ? "default" : "outline"}
+                className="h-5 px-1.5 text-[10px]"
+              >
+                {cli ? "AKTİF" : "YOK"}
+              </Badge>
+            </div>
           </div>
           <p
             title={cli?.email || "Seçili CLI hesabı yok"}
@@ -627,12 +802,24 @@ export function AccountsPage({
             <span className="text-[11px] font-medium text-muted-foreground">
               Aktif IDE
             </span>
-            <Badge
-              variant={ide ? "secondary" : "outline"}
-              className="h-5 px-1.5 text-[10px]"
-            >
-              {ide ? "AKTİF" : "YOK"}
-            </Badge>
+            <div className="flex items-center gap-1">
+              {ide && getTierMeta(ide.tier) ? (
+                <span
+                  className={cn(
+                    "inline-flex h-5 items-center rounded border px-1.5 text-[9.5px] font-semibold uppercase",
+                    getTierMeta(ide.tier)!.pillClass,
+                  )}
+                >
+                  {getTierMeta(ide.tier)!.shortLabel}
+                </span>
+              ) : null}
+              <Badge
+                variant={ide ? "secondary" : "outline"}
+                className="h-5 px-1.5 text-[10px]"
+              >
+                {ide ? "AKTİF" : "YOK"}
+              </Badge>
+            </div>
           </div>
           <p
             title={ide?.email || "Seçili IDE hesabı yok"}
@@ -791,10 +978,14 @@ export function AccountsPage({
       {/* Selected Account `View Usage` Hero Card */}
       {selectedAcc ? (() => {
         const tags = parseAccountStatusTags(selectedAcc.status);
+        const selectedAuthState = getAccountAuthState(selectedAcc);
+        const isSelectedPending = selectedAuthState === "pending_login";
+        const isSelectedReauth = selectedAuthState === "reauth_required";
         const isCliActive = Boolean(selectedAcc.active_cli || tags.includes("cli"));
         const isIdeActive = Boolean(selectedAcc.active_ide || tags.includes("ide"));
         const isExpired = Boolean(
-          selectedAcc.token_expired || tags.includes("token-exp"),
+          !isSelectedPending &&
+            (selectedAcc.token_expired || tags.includes("token-exp")),
         );
         const usageGroups = selectedAcc.usage_groups ?? [];
         const models = selectedAcc.models ?? [];
@@ -858,21 +1049,18 @@ export function AccountsPage({
                         Token: {formatShortDate(selectedAcc.token_expiry)}
                       </Badge>
                     ) : null}
-                    {isExpired ? (
+                    {(isExpired || isSelectedPending || isSelectedReauth) ? (
                       <Button
-                        variant="outline"
+                        variant={isSelectedPending || isSelectedReauth ? "default" : "outline"}
                         size="sm"
                         disabled={runningCommand}
-                        onClick={() =>
-                          runAndRefresh({
-                            command: "login",
-                            flags: { email: selectedAcc.email },
-                          })
-                        }
+                        onClick={() => onQuickLoginEmail(selectedAcc.email)}
                         className="h-5 gap-1 px-1.5 text-[10px]"
                       >
                         <LogIn className="h-2.5 w-2.5" />
-                        <span>Tekrar Giriş</span>
+                        <span>
+                          {isSelectedPending ? "Google ile Giriş Yap" : "Tekrar Giriş"}
+                        </span>
                       </Button>
                     ) : null}
                     {selectedAcc.quota_updated_at ? (
@@ -889,7 +1077,7 @@ export function AccountsPage({
                   <Button
                     variant={isCliActive ? "secondary" : "default"}
                     size="sm"
-                    disabled={runningCommand}
+                    disabled={runningCommand || isSelectedPending}
                     onClick={() => handleSwitch(selectedAcc.email, "agy")}
                     className="h-8 gap-1.5 px-3 text-xs"
                   >
@@ -900,7 +1088,7 @@ export function AccountsPage({
                   <Button
                     variant={isIdeActive ? "secondary" : "outline"}
                     size="sm"
-                    disabled={runningCommand}
+                    disabled={runningCommand || isSelectedPending}
                     onClick={() => handleSwitch(selectedAcc.email, "ide")}
                     className="h-8 gap-1.5 px-3 text-xs"
                   >
@@ -911,7 +1099,7 @@ export function AccountsPage({
                   <Button
                     variant="outline"
                     size="sm"
-                    disabled={runningCommand}
+                    disabled={runningCommand || isSelectedPending}
                     onClick={() => handleSwitch(selectedAcc.email, "all")}
                     className="h-8 gap-1.5 px-2.5 text-xs"
                   >
@@ -924,7 +1112,7 @@ export function AccountsPage({
                       <Button
                         variant="outline"
                         size="icon"
-                        disabled={runningCommand}
+                        disabled={runningCommand || isSelectedPending}
                         onClick={() =>
                           runAndRefresh({
                             command: "refresh",
@@ -982,7 +1170,53 @@ export function AccountsPage({
             </CardHeader>
 
             <CardContent className="space-y-4 pt-4">
-              {usageGroups.length > 0 ? (
+              {isSelectedReauth ? (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs">
+                  <div className="space-y-0.5">
+                    <p className="font-semibold text-destructive">
+                      Bu hesabın yenileme tokenı geçersiz veya iptal edilmiş
+                    </p>
+                    {selectedAcc.status_reason ? (
+                      <p className="font-mono text-[11px] text-destructive/90">
+                        {selectedAcc.status_reason}
+                      </p>
+                    ) : null}
+                  </div>
+                  <Button
+                    size="sm"
+                    disabled={runningCommand}
+                    onClick={() => onQuickLoginEmail(selectedAcc.email)}
+                    className="gap-1.5"
+                  >
+                    <LogIn className="h-3.5 w-3.5" />
+                    <span>Tekrar Giriş Yap (login_hint)</span>
+                  </Button>
+                </div>
+              ) : null}
+
+              {isSelectedPending ? (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-dashed border-warning/50 bg-warning/10 px-4 py-4">
+                  <div className="max-w-xl space-y-1 text-xs">
+                    <p className="font-semibold text-foreground">
+                      Bu hesap havuzda tanımlı — henüz resmi Google OAuth girişi yapılmadı
+                    </p>
+                    <p className="text-[11px] leading-relaxed text-muted-foreground">
+                      Aşağıdaki butona bastığınızda Google giriş ekranı{" "}
+                      <code className="font-mono text-foreground">{selectedAcc.email}</code>{" "}
+                      önceden seçili olarak açılır. Bir kez onayladığınızda şifreli refresh token kaydedilir ve kota bilgileri görünür.
+                    </p>
+                  </div>
+                  <Button
+                    size="sm"
+                    disabled={runningCommand}
+                    onClick={() => onQuickLoginEmail(selectedAcc.email)}
+                    className="gap-1.5"
+                  >
+                    <LogIn className="h-3.5 w-3.5" />
+                    <span>Google ile Giriş Yap (login_hint)</span>
+                  </Button>
+                </div>
+              ) : usageGroups.length > 0 ? (
                 <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
                   {usageGroups.map((group) => (
                     <div
@@ -1160,14 +1394,14 @@ export function AccountsPage({
             <div className="overflow-x-auto rounded-md border border-border">
               <table className="w-full border-collapse text-left text-xs">
                 <thead>
-                  <tr className="border-b border-border bg-surface-sunken/80 text-[11px] font-medium text-muted-foreground">
-                    <th className="px-2 py-2">Hesap</th>
-                    <th className="px-2 py-2">Plan</th>
-                    <th className="px-2 py-2">Durum</th>
-                    <th className="whitespace-nowrap px-2 py-2">5 Saatlik</th>
-                    <th className="whitespace-nowrap px-2 py-2">Haftalık</th>
-                    <th className="whitespace-nowrap px-2 py-2">Sıfırlama</th>
-                    <th className="whitespace-nowrap px-2 py-2 text-right">İşlemler</th>
+                  <tr className="border-b border-border bg-surface-sunken/80 text-[10.5px] font-medium text-muted-foreground">
+                    <th className="px-1.5 py-2">Hesap</th>
+                    <th className="px-1.5 py-2">Plan</th>
+                    <th className="px-1.5 py-2">Durum</th>
+                    <th className="whitespace-nowrap px-1.5 py-2">5 Saat</th>
+                    <th className="whitespace-nowrap px-1.5 py-2">Hafta</th>
+                    <th className="whitespace-nowrap px-1.5 py-2">Sıfırlama</th>
+                    <th className="whitespace-nowrap px-1.5 py-2 text-right">İşlemler</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/70">
@@ -1192,12 +1426,12 @@ export function AccountsPage({
                       >
                         <td
                           title={acc.email}
-                          className="max-w-[185px] truncate px-2 py-2 font-mono text-[11px] font-medium text-foreground"
+                          className="max-w-[140px] truncate px-1.5 py-2 font-mono text-[10.5px] font-medium text-foreground"
                         >
                           {acc.email}
                         </td>
                         <td
-                          className="px-2 py-2"
+                          className="px-1.5 py-2"
                           onClick={(e) => e.stopPropagation()}
                         >
                           <select
@@ -1210,7 +1444,7 @@ export function AccountsPage({
                               )
                             }
                             className={cn(
-                              "h-6 rounded border px-1 text-[10.5px] font-semibold focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                              "h-6 rounded border px-1 text-[10px] font-semibold focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
                               rowTierMeta
                                 ? rowTierMeta.pillClass
                                 : "border-border bg-surface-sunken text-muted-foreground",
@@ -1224,7 +1458,7 @@ export function AccountsPage({
                             ))}
                           </select>
                         </td>
-                        <td className="px-2 py-2">
+                        <td className="px-1.5 py-2">
                           <div className="flex flex-wrap gap-1">
                             {tags.length > 0 ? (
                               tags.map((t) => <StatusBadge key={t} tag={t} />)
@@ -1238,47 +1472,64 @@ export function AccountsPage({
                             )}
                           </div>
                         </td>
-                        <td className="whitespace-nowrap px-2 py-2 font-mono text-[11px]">
+                        <td
+                          title={
+                            typeof h5 === "number"
+                              ? `5 saatlik kalan %${h5} / kullanım %${100 - h5}`
+                              : undefined
+                          }
+                          className="whitespace-nowrap px-1.5 py-2 font-mono text-[10.5px]"
+                        >
                           {typeof h5 === "number" ? (
-                            <span className={barColors(h5).text}>
-                              %{h5}{" "}
-                              <span className="text-muted-foreground">
-                                / %{100 - h5}
-                              </span>
-                            </span>
+                            <span className={barColors(h5).text}>%{h5}</span>
                           ) : (
                             <span className="text-muted-foreground">—</span>
                           )}
                         </td>
-                        <td className="whitespace-nowrap px-2 py-2 font-mono text-[11px]">
+                        <td
+                          title={
+                            typeof wk === "number"
+                              ? `Haftalık kalan %${wk} / kullanım %${100 - wk}`
+                              : undefined
+                          }
+                          className="whitespace-nowrap px-1.5 py-2 font-mono text-[10.5px]"
+                        >
                           {typeof wk === "number" ? (
-                            <span className={barColors(wk).text}>
-                              %{wk}{" "}
-                              <span className="text-muted-foreground">
-                                / %{100 - wk}
-                              </span>
-                            </span>
+                            <span className={barColors(wk).text}>%{wk}</span>
                           ) : (
                             <span className="text-muted-foreground">—</span>
                           )}
                         </td>
-                        <td className="whitespace-nowrap px-2 py-2 text-[11px] text-muted-foreground">
+                        <td className="whitespace-nowrap px-1.5 py-2 text-[10.5px] text-muted-foreground">
                           {resetLabel || "—"}
                         </td>
                         <td
-                          className="whitespace-nowrap px-2 py-2 text-right"
+                          className="whitespace-nowrap px-1.5 py-2 text-right"
                           onClick={(e) => e.stopPropagation()}
                         >
                           <div className="inline-flex items-center gap-1">
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              disabled={runningCommand}
-                              onClick={() => handleSwitch(acc.email, "agy")}
-                              className="h-6 px-2 text-[10.5px]"
-                            >
-                              CLI Geç
-                            </Button>
+                            {getAccountAuthState(acc) === "pending_login" ||
+                            getAccountAuthState(acc) === "reauth_required" ? (
+                              <Button
+                                variant="default"
+                                size="sm"
+                                disabled={runningCommand}
+                                onClick={() => onQuickLoginEmail(acc.email)}
+                                className="h-6 px-2 text-[10.5px]"
+                              >
+                                Giriş Yap
+                              </Button>
+                            ) : (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                disabled={runningCommand}
+                                onClick={() => handleSwitch(acc.email, "agy")}
+                                className="h-6 px-2 text-[10.5px]"
+                              >
+                                CLI Geç
+                              </Button>
+                            )}
                             <Button
                               variant="ghost"
                               size="icon"
@@ -1300,6 +1551,12 @@ export function AccountsPage({
           </CardContent>
         </Card>
       ) : null}
+
+      <RegisterAccountsDialog
+        open={registerOpen}
+        onClose={() => setRegisterOpen(false)}
+        onSubmit={onRegisterAccounts}
+      />
     </div>
   );
 }

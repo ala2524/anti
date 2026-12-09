@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   FolderCog,
   Loader2,
+  LogIn,
   Power,
   RotateCw,
   Terminal,
@@ -22,6 +23,7 @@ import {
 import {
   NAV_ITEMS,
   formatRelativeReset,
+  getAccountAuthState,
   getEarliestResetTime,
   getTierMeta,
   parseAccountStatusTags,
@@ -43,6 +45,7 @@ interface SidebarProps {
   selectedEmail: string | null;
   onSelectAccount: (email: string) => void;
   onQuickSwitchCLI: (email: string) => void;
+  onQuickLoginEmail: (email: string) => void;
   sortMode: AccountSortMode;
   onSortModeChange: (mode: AccountSortMode) => void;
   info: InfoResponse | null;
@@ -79,6 +82,7 @@ export function Sidebar({
   selectedEmail,
   onSelectAccount,
   onQuickSwitchCLI,
+  onQuickLoginEmail,
   sortMode,
   onSortModeChange,
   info,
@@ -206,8 +210,11 @@ export function Sidebar({
               const tags = parseAccountStatusTags(acc.status);
               const isCli = Boolean(acc.active_cli || tags.includes("cli"));
               const isIde = Boolean(acc.active_ide || tags.includes("ide"));
+              const authState = getAccountAuthState(acc);
+              const isPending = authState === "pending_login";
+              const isReauth = authState === "reauth_required";
               const isExpired = Boolean(
-                acc.token_expired || tags.includes("token-exp"),
+                !isPending && (acc.token_expired || tags.includes("token-exp")),
               );
               const isSelected = selectedEmail === acc.email;
               const h5 = acc.five_hour_remaining_pct;
@@ -269,7 +276,23 @@ export function Sidebar({
                             IDE
                           </Badge>
                         ) : null}
-                        {isExpired ? (
+                        {isPending ? (
+                          <Badge
+                            variant="warning"
+                            className="h-4 px-1 text-[9px]"
+                          >
+                            Giriş Bekliyor
+                          </Badge>
+                        ) : null}
+                        {isReauth ? (
+                          <Badge
+                            variant="destructive"
+                            className="h-4 px-1 text-[9px]"
+                          >
+                            Tekrar Giriş
+                          </Badge>
+                        ) : null}
+                        {!isPending && !isReauth && isExpired ? (
                           <Badge
                             variant="destructive"
                             className="h-4 px-1 text-[9px]"
@@ -277,7 +300,7 @@ export function Sidebar({
                             Süre Doldu
                           </Badge>
                         ) : null}
-                        {typeof h5 === "number" ? (
+                        {!isPending && typeof h5 === "number" ? (
                           <span
                             className={cn(
                               "rounded border px-1 py-0 font-mono text-[9.5px] font-medium",
@@ -287,7 +310,7 @@ export function Sidebar({
                             5s %{h5}
                           </span>
                         ) : null}
-                        {typeof wk === "number" ? (
+                        {!isPending && typeof wk === "number" ? (
                           <span
                             className={cn(
                               "rounded border px-1 py-0 font-mono text-[9.5px] font-medium",
@@ -297,7 +320,9 @@ export function Sidebar({
                             Hf %{wk}
                           </span>
                         ) : null}
-                        {typeof h5 !== "number" && typeof wk !== "number" ? (
+                        {!isPending &&
+                        typeof h5 !== "number" &&
+                        typeof wk !== "number" ? (
                           <span className="text-[9.5px] text-muted-foreground">
                             Önbellek
                           </span>
@@ -313,23 +338,43 @@ export function Sidebar({
                     <Tooltip>
                       <TooltipTrigger asChild>
                         <Button
-                          variant={isCli ? "default" : "ghost"}
+                          variant={
+                            isPending || isReauth
+                              ? "default"
+                              : isCli
+                                ? "default"
+                                : "ghost"
+                          }
                           size="icon"
                           disabled={runningCommand}
                           onClick={(e) => {
                             e.stopPropagation();
-                            onQuickSwitchCLI(acc.email);
+                            if (isPending || isReauth) {
+                              onQuickLoginEmail(acc.email);
+                            } else {
+                              onQuickSwitchCLI(acc.email);
+                            }
                           }}
-                          aria-label={`${acc.email} CLI geçişi yap`}
+                          aria-label={
+                            isPending || isReauth
+                              ? `${acc.email} Google OAuth girişi yap`
+                              : `${acc.email} CLI geçişi yap`
+                          }
                           className="h-6 w-6 shrink-0"
                         >
-                          <ArrowRightLeft className="h-3 w-3" />
+                          {isPending || isReauth ? (
+                            <LogIn className="h-3 w-3" />
+                          ) : (
+                            <ArrowRightLeft className="h-3 w-3" />
+                          )}
                         </Button>
                       </TooltipTrigger>
                       <TooltipContent side="right">
-                        {isCli
-                          ? "Aktif CLI hesabı (yeniden uygula)"
-                          : `Tek tıkla CLI geç (${acc.email})`}
+                        {isPending || isReauth
+                          ? `Google ile giriş yap (${acc.email})`
+                          : isCli
+                            ? "Aktif CLI hesabı (yeniden uygula)"
+                            : `Tek tıkla CLI geç (${acc.email})`}
                       </TooltipContent>
                     </Tooltip>
                   </div>

@@ -205,7 +205,7 @@ var autoSwitchCmd = &cobra.Command{
 		bestScore := -1
 		for i := range accounts {
 			a := &accounts[i]
-			if a.Quota == nil || len(a.Quota.Models) == 0 {
+			if a.IsPending() || a.Quota == nil || len(a.Quota.Models) == 0 {
 				continue
 			}
 			var vals []int
