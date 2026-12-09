@@ -2,10 +2,16 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"html"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -13,6 +19,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ala2524/agyred/internal/db"
@@ -73,7 +80,19 @@ func getClientSecret() string {
 }
 // END POLYMORPHIC ENCRYPTED CONSTANTS
 
-var httpClient = &http.Client{Timeout: 30 * time.Second}
+const maxResponseBodyBytes = 4 << 20
+
+var (
+	httpClient    = &http.Client{Timeout: 30 * time.Second}
+	urlTokenFn    = getUrlToken
+	urlAuthFn     = getUrlAuth
+	urlUserInfoFn = getUrlUserInfo
+	urlQuotaFn    = getUrlQuota
+	urlProjectFn  = getUrlProject
+	oauthPorts    = []int{8888, 8889, 8890, 8891, 8892}
+	oauthTimeout  = 5 * time.Minute
+	browserOpenFn = openBrowser
+)
 
 // TokenResponse is a Google OAuth token response.
 type TokenResponse struct {
@@ -95,6 +114,11 @@ type UserInfo struct {
 
 // AuthURL builds the Google OAuth authorization URL for the given redirect.
 func AuthURL(redirectURI string) string {
+	return AuthURLWithState(redirectURI, "")
+}
+
+// AuthURLWithState builds the Google OAuth authorization URL with an optional CSRF state parameter.
+func AuthURLWithState(redirectURI, state string) string {
 	params := url.Values{}
 	params.Set("access_type", "offline")
 	params.Set("scope", getOAuthScopes())
@@ -103,11 +127,21 @@ func AuthURL(redirectURI string) string {
 	params.Set("client_id", getClientID())
 	params.Set("redirect_uri", redirectURI)
 	params.Set("include_granted_scopes", "true")
-	return getUrlAuth() + "?" + params.Encode()
+	if state != "" {
+		params.Set("state", state)
+	}
+	return urlAuthFn() + "?" + params.Encode()
+}
+
+func readResponseBody(r io.Reader) ([]byte, error) {
+	return io.ReadAll(io.LimitReader(r, maxResponseBodyBytes))
 }
 
 // ExchangeCode swaps an auth code for tokens.
 func ExchangeCode(code, redirectURI string) (*TokenResponse, error) {
+	if strings.TrimSpace(code) == "" {
+		return nil, fmt.Errorf("missing authorization code")
+	}
 	form := url.Values{}
 	form.Set("client_id", getClientID())
 	form.Set("client_secret", getClientSecret())
@@ -115,7 +149,7 @@ func ExchangeCode(code, redirectURI string) (*TokenResponse, error) {
 	form.Set("redirect_uri", redirectURI)
 	form.Set("grant_type", "authorization_code")
 
-	req, err := http.NewRequest(http.MethodPost, getUrlToken(), strings.NewReader(form.Encode()))
+	req, err := http.NewRequest(http.MethodPost, urlTokenFn(), strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +160,10 @@ func ExchangeCode(code, redirectURI string) (*TokenResponse, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
+	body, err := readResponseBody(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read token exchange response: %w", err)
+	}
 	if resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("token exchange failed (%d): %s", resp.StatusCode, truncate(string(body), 300))
 	}
@@ -142,7 +179,10 @@ func ExchangeCode(code, redirectURI string) (*TokenResponse, error) {
 
 // FetchUserInfo loads the Google profile for an access token.
 func FetchUserInfo(accessToken string) (*UserInfo, error) {
-	req, err := http.NewRequest(http.MethodGet, getUrlUserInfo(), nil)
+	if strings.TrimSpace(accessToken) == "" {
+		return nil, fmt.Errorf("missing access token")
+	}
+	req, err := http.NewRequest(http.MethodGet, urlUserInfoFn(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -152,7 +192,10 @@ func FetchUserInfo(accessToken string) (*UserInfo, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
+	body, err := readResponseBody(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read userinfo response: %w", err)
+	}
 	if resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("userinfo failed (%d): %s", resp.StatusCode, truncate(string(body), 200))
 	}
@@ -163,13 +206,20 @@ func FetchUserInfo(accessToken string) (*UserInfo, error) {
 	return &u, nil
 }
 
+func generateOAuthState() (string, error) {
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf), nil
+}
+
 // LoginInteractive runs a local OAuth callback server, opens the browser, and returns tokens + profile.
 func LoginInteractive(onURL func(authURL string)) (*TokenResponse, *UserInfo, error) {
-	ports := []int{8888, 8889, 8890, 8891, 8892}
 	var ln net.Listener
 	var port int
 	var listenErr error
-	for _, p := range ports {
+	for _, p := range oauthPorts {
 		ln, listenErr = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p))
 		if listenErr == nil {
 			port = p
@@ -180,23 +230,53 @@ func LoginInteractive(onURL func(authURL string)) (*TokenResponse, *UserInfo, er
 		return nil, nil, fmt.Errorf("no free OAuth callback port (tried 8888-8892): %v", listenErr)
 	}
 
+	state, err := generateOAuthState()
+	if err != nil {
+		_ = ln.Close()
+		return nil, nil, fmt.Errorf("generate oauth state: %w", err)
+	}
+
 	redirectURI := fmt.Sprintf("http://localhost:%d/oauth-callback", port)
 	codeCh := make(chan string, 1)
 	errCh := make(chan error, 1)
+	var once sync.Once
+	deliverCode := func(code string) {
+		once.Do(func() {
+			codeCh <- code
+		})
+	}
+	deliverErr := func(err error) {
+		once.Do(func() {
+			errCh <- err
+		})
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/oauth-callback", func(w http.ResponseWriter, r *http.Request) {
-		if errParam := r.URL.Query().Get("error"); errParam != "" {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		gotState := r.URL.Query().Get("state")
+		if gotState == "" || subtle.ConstantTimeCompare([]byte(gotState), []byte(state)) != 1 {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte("<html><body><h1>Login failed</h1><p>" + errParam + "</p></body></html>"))
-			errCh <- fmt.Errorf("oauth error: %s", errParam)
+			_, _ = w.Write([]byte("invalid OAuth state"))
+			return
+		}
+		if errParam := r.URL.Query().Get("error"); errParam != "" {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte("<html><body><h1>Login failed</h1><p>" + html.EscapeString(errParam) + "</p></body></html>"))
+			deliverErr(fmt.Errorf("oauth error: %s", errParam))
 			return
 		}
 		code := r.URL.Query().Get("code")
 		if code == "" {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write([]byte("missing code"))
-			errCh <- fmt.Errorf("missing code")
+			deliverErr(fmt.Errorf("missing code"))
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -205,22 +285,37 @@ func LoginInteractive(onURL func(authURL string)) (*TokenResponse, *UserInfo, er
 			<p>You can close this window and return to the terminal.</p>
 			<script>setTimeout(()=>window.close(),2000)</script>
 			</body></html>`))
-		codeCh <- code
+		deliverCode(code)
 	})
 
-	srv := &http.Server{Handler: mux}
-	go func() { _ = srv.Serve(ln) }()
+	srv := &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       30 * time.Second,
+	}
+	go func() {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			deliverErr(fmt.Errorf("oauth callback server error: %w", err))
+		}
+	}()
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		_ = srv.Shutdown(ctx)
+		if err := srv.Shutdown(ctx); err != nil {
+			_ = srv.Close()
+		}
 	}()
 
-	authURL := AuthURL(redirectURI)
+	authURL := AuthURLWithState(redirectURI, state)
 	if onURL != nil {
 		onURL(authURL)
 	}
-	_ = openBrowser(authURL)
+	_ = browserOpenFn(authURL)
+
+	timer := time.NewTimer(oauthTimeout)
+	defer timer.Stop()
 
 	select {
 	case code := <-codeCh:
@@ -235,7 +330,7 @@ func LoginInteractive(onURL func(authURL string)) (*TokenResponse, *UserInfo, er
 		return tr, ui, nil
 	case err := <-errCh:
 		return nil, nil, err
-	case <-time.After(5 * time.Minute):
+	case <-timer.C:
 		return nil, nil, fmt.Errorf("timed out waiting for OAuth callback")
 	}
 }
@@ -290,14 +385,9 @@ func ImportToken(token *db.Token, preferredEmail, preferredName string) (*db.Acc
 		return nil, fmt.Errorf("missing refresh token")
 	}
 	if tr, err := RefreshAccessToken(token.RefreshToken); err == nil {
-		token.AccessToken = tr.AccessToken
-		if tr.ExpiresIn > 0 {
-			token.ExpiryTimestamp = time.Now().Unix() + tr.ExpiresIn
-			token.ExpiresIn = tr.ExpiresIn
-		}
-		if tr.IDToken != "" {
-			token.IDToken = tr.IDToken
-		}
+		applyTokenRefresh(token, tr)
+	} else if token.AccessToken == "" {
+		return nil, err
 	}
 
 	email := preferredEmail
@@ -366,13 +456,16 @@ func ImportFromIDE() (*db.Account, error) {
 
 // RefreshAccessToken refreshes an OAuth access token.
 func RefreshAccessToken(refreshToken string) (*TokenResponse, error) {
+	if strings.TrimSpace(refreshToken) == "" {
+		return nil, fmt.Errorf("missing refresh token")
+	}
 	form := url.Values{}
 	form.Set("client_id", getClientID())
 	form.Set("client_secret", getClientSecret())
 	form.Set("refresh_token", refreshToken)
 	form.Set("grant_type", "refresh_token")
 
-	req, err := http.NewRequest(http.MethodPost, getUrlToken(), strings.NewReader(form.Encode()))
+	req, err := http.NewRequest(http.MethodPost, urlTokenFn(), strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, err
 	}
@@ -383,7 +476,10 @@ func RefreshAccessToken(refreshToken string) (*TokenResponse, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
+	body, err := readResponseBody(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read token refresh response: %w", err)
+	}
 	if resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("token refresh failed (%d): %s", resp.StatusCode, truncate(string(body), 200))
 	}
@@ -391,11 +487,17 @@ func RefreshAccessToken(refreshToken string) (*TokenResponse, error) {
 	if err := json.Unmarshal(body, &tr); err != nil {
 		return nil, err
 	}
+	if tr.AccessToken == "" {
+		return nil, fmt.Errorf("token refresh returned empty access_token")
+	}
 	return &tr, nil
 }
 
 // FetchLiveQuota loads model quotas for an access token.
 func FetchLiveQuota(accessToken string) (*db.Quota, error) {
+	if strings.TrimSpace(accessToken) == "" {
+		return nil, fmt.Errorf("missing access token")
+	}
 	projectID, _ := fetchProjectID(accessToken)
 
 	payload := map[string]any{}
@@ -404,7 +506,7 @@ func FetchLiveQuota(accessToken string) (*db.Quota, error) {
 	}
 	raw, _ := json.Marshal(payload)
 
-	req, err := http.NewRequest(http.MethodPost, getUrlQuota(), strings.NewReader(string(raw)))
+	req, err := http.NewRequest(http.MethodPost, urlQuotaFn(), strings.NewReader(string(raw)))
 	if err != nil {
 		return nil, err
 	}
@@ -417,7 +519,10 @@ func FetchLiveQuota(accessToken string) (*db.Quota, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
+	body, err := readResponseBody(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read quota response: %w", err)
+	}
 	if resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("quota fetch failed (%d): %s", resp.StatusCode, truncate(string(body), 200))
 	}
@@ -440,16 +545,33 @@ func FetchLiveQuota(accessToken string) (*db.Quota, error) {
 			continue
 		}
 		q.Models[name] = db.ModelQuota{
-			Percentage: int(info.QuotaInfo.RemainingFraction * 100),
+			Percentage: fractionToPercentage(info.QuotaInfo.RemainingFraction),
 			ResetTime:  info.QuotaInfo.ResetTime,
 		}
 	}
 	return q, nil
 }
 
+func fractionToPercentage(frac float64) int {
+	if math.IsNaN(frac) || math.IsInf(frac, 0) || frac <= 0 {
+		return 0
+	}
+	if frac >= 1 {
+		return 100
+	}
+	pct := int(math.Round(frac * 100))
+	if pct < 0 {
+		return 0
+	}
+	if pct > 100 {
+		return 100
+	}
+	return pct
+}
+
 func fetchProjectID(accessToken string) (string, error) {
 	payload := []byte(`{"metadata":{"ideType":"ANTIGRAVITY"}}`)
-	req, err := http.NewRequest(http.MethodPost, getUrlProject(), strings.NewReader(string(payload)))
+	req, err := http.NewRequest(http.MethodPost, urlProjectFn(), strings.NewReader(string(payload)))
 	if err != nil {
 		return "", err
 	}
@@ -462,21 +584,39 @@ func fetchProjectID(accessToken string) (string, error) {
 		return "", err
 	}
 	defer resp.Body.Close()
+	body, err := readResponseBody(resp.Body)
+	if err != nil {
+		return "", fmt.Errorf("read project response: %w", err)
+	}
 	if resp.StatusCode >= 300 {
-		return "", fmt.Errorf("status %d", resp.StatusCode)
+		return "", fmt.Errorf("status %d: %s", resp.StatusCode, truncate(string(body), 200))
 	}
 	var out struct {
 		Project string `json:"cloudaicompanionProject"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if err := json.Unmarshal(body, &out); err != nil {
 		return "", err
 	}
 	return out.Project, nil
 }
 
+func applyTokenRefresh(token *db.Token, tr *TokenResponse) {
+	token.AccessToken = tr.AccessToken
+	if tr.ExpiresIn > 0 {
+		token.ExpiryTimestamp = time.Now().Unix() + tr.ExpiresIn
+		token.ExpiresIn = tr.ExpiresIn
+	}
+	if tr.RefreshToken != "" {
+		token.RefreshToken = tr.RefreshToken
+	}
+	if tr.IDToken != "" {
+		token.IDToken = tr.IDToken
+	}
+}
+
 // RefreshAccountQuota refreshes token + quota and persists both.
 func RefreshAccountQuota(account *db.Account) error {
-	if account.Token == nil || account.Token.RefreshToken == "" {
+	if account == nil || account.Token == nil || account.Token.RefreshToken == "" {
 		return fmt.Errorf("no refresh token (decrypt failed?)")
 	}
 
@@ -484,20 +624,15 @@ func RefreshAccountQuota(account *db.Account) error {
 	if err != nil {
 		return err
 	}
-	account.Token.AccessToken = tr.AccessToken
-	if tr.ExpiresIn > 0 {
-		account.Token.ExpiryTimestamp = time.Now().Unix() + tr.ExpiresIn
-		account.Token.ExpiresIn = tr.ExpiresIn
-	}
-	if tr.IDToken != "" {
-		account.Token.IDToken = tr.IDToken
+	applyTokenRefresh(account.Token, tr)
+
+	// Persist refreshed token immediately so rotated refresh tokens are never lost if quota fails.
+	if err := db.UpdateTokenJSON(account.Email, account.Token); err != nil {
+		return err
 	}
 
 	quota, err := FetchLiveQuota(tr.AccessToken)
 	if err != nil {
-		return err
-	}
-	if err := db.UpdateTokenJSON(account.Email, account.Token); err != nil {
 		return err
 	}
 	return db.UpdateQuotaJSON(account.Email, quota)
@@ -505,7 +640,7 @@ func RefreshAccountQuota(account *db.Account) error {
 
 // ValidateAccount refreshes token if expired and persists.
 func ValidateAccount(account *db.Account) (valid bool, refreshed bool, err error) {
-	if account.Token == nil {
+	if account == nil || account.Token == nil {
 		return false, false, fmt.Errorf("no token data")
 	}
 	if !db.IsTokenExpired(account.Token) {
@@ -518,11 +653,7 @@ func ValidateAccount(account *db.Account) (valid bool, refreshed bool, err error
 	if err != nil {
 		return false, false, err
 	}
-	account.Token.AccessToken = tr.AccessToken
-	if tr.ExpiresIn > 0 {
-		account.Token.ExpiryTimestamp = time.Now().Unix() + tr.ExpiresIn
-		account.Token.ExpiresIn = tr.ExpiresIn
-	}
+	applyTokenRefresh(account.Token, tr)
 	if err := db.UpdateTokenJSON(account.Email, account.Token); err != nil {
 		return false, false, err
 	}
@@ -530,6 +661,9 @@ func ValidateAccount(account *db.Account) (valid bool, refreshed bool, err error
 }
 
 func openBrowser(u string) error {
+	if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+		return fmt.Errorf("refusing non-http URL")
+	}
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "darwin":
@@ -539,7 +673,11 @@ func openBrowser(u string) error {
 	default:
 		cmd = exec.Command("xdg-open", u)
 	}
-	return cmd.Start()
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
 }
 
 func firstNonEmpty(a, b string) string {

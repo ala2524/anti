@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/ala2524/agyred/internal/paths"
 )
@@ -24,11 +25,21 @@ const (
 // MasterKey is a 32-byte AES-256 key.
 type MasterKey []byte
 
+var mkMu sync.Mutex
+
 // EnsureMasterKey loads an existing key or creates a new standalone key in the agent dir.
 // Standalone keys are plain 64-char hex files at ~/.antigravity-agent/.mk (mode 0600).
 func EnsureMasterKey() (MasterKey, error) {
+	mkMu.Lock()
+	defer mkMu.Unlock()
+
 	if key, err := LoadMasterKey(); err == nil {
 		return key, nil
+	}
+
+	path := paths.MasterKeyPath()
+	if st, err := os.Stat(path); err == nil && !st.IsDir() && st.Size() > 0 {
+		return nil, fmt.Errorf("master key exists at %s but could not be loaded", path)
 	}
 
 	if _, err := paths.EnsureAgentDir(); err != nil {
@@ -40,11 +51,46 @@ func EnsureMasterKey() (MasterKey, error) {
 		return nil, err
 	}
 	hexKey := hex.EncodeToString(buf)
-	path := paths.MasterKeyPath()
-	if err := os.WriteFile(path, []byte(hexKey+"\n"), 0o600); err != nil {
+	if err := writeFileAtomic(path, []byte(hexKey+"\n"), 0o600); err != nil {
 		return nil, fmt.Errorf("write master key: %w", err)
 	}
 	return MasterKey(buf), nil
+}
+
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 // LoadMasterKey resolves the master key (local .mk, keychain, or OSCrypt-encrypted .mk).
@@ -72,7 +118,7 @@ func LoadMasterKey() (MasterKey, error) {
 }
 
 func parseHexKey(s string) (MasterKey, error) {
-	s = strings.TrimSpace(s)
+	s = strings.TrimPrefix(strings.TrimSpace(s), "\ufeff")
 	if len(s) != 64 || !isHex(s) {
 		return nil, errors.New("invalid hex key")
 	}
@@ -104,21 +150,34 @@ func DecryptValue(key MasterKey, value string) (string, error) {
 		return value, nil
 	}
 
+	hasPrefix := false
 	payload := value
 	if strings.HasPrefix(value, versionPrefix) {
 		payload = value[len(versionPrefix):]
+		hasPrefix = true
 	} else if strings.HasPrefix(value, legacyPrefix) {
 		payload = value[len(legacyPrefix):]
+		hasPrefix = true
 	}
 
 	parts := strings.Split(payload, ":")
 	if len(parts) != 3 {
+		if hasPrefix {
+			return "", errors.New("invalid encrypted value format")
+		}
 		return value, nil
+	}
+
+	if len(key) != 32 {
+		return "", errors.New("master key must be 32 bytes")
 	}
 
 	iv, err := hex.DecodeString(parts[0])
 	if err != nil {
 		return "", fmt.Errorf("iv: %w", err)
+	}
+	if len(iv) == 0 {
+		return "", errors.New("iv: empty nonce")
 	}
 	tag, err := hex.DecodeString(parts[1])
 	if err != nil {
@@ -137,8 +196,14 @@ func DecryptValue(key MasterKey, value string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if len(tag) != gcm.Overhead() {
+		return "", fmt.Errorf("tag: invalid length %d (want %d)", len(tag), gcm.Overhead())
+	}
 
-	plain, err := gcm.Open(nil, iv, append(ct, tag...), nil)
+	combined := make([]byte, 0, len(ct)+len(tag))
+	combined = append(combined, ct...)
+	combined = append(combined, tag...)
+	plain, err := gcm.Open(nil, iv, combined, nil)
 	if err != nil {
 		return "", fmt.Errorf("decrypt: %w", err)
 	}
@@ -147,6 +212,9 @@ func DecryptValue(key MasterKey, value string) (string, error) {
 
 // EncryptValue encrypts plaintext to the versioned AES-GCM format.
 func EncryptValue(key MasterKey, text string) (string, error) {
+	if len(key) != 32 {
+		return "", errors.New("master key must be 32 bytes")
+	}
 	iv := make([]byte, 16)
 	if _, err := rand.Read(iv); err != nil {
 		return "", err

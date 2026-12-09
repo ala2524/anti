@@ -1,0 +1,351 @@
+package api
+
+import (
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ala2524/agyred/internal/db"
+)
+
+func setupAPITestDB(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("AGYRED_DATA_DIR", dir)
+	t.Setenv("AGYRED_DB_PATH", filepath.Join(dir, "cloud_accounts.db"))
+	t.Setenv("AGM_DATA_DIR", "")
+	t.Setenv("AGM_DB_PATH", "")
+	t.Setenv("ANTIGRAVITY_AGENT_DIR", "")
+}
+
+func saveAPIHooks(t *testing.T) {
+	t.Helper()
+	origToken := urlTokenFn
+	origAuth := urlAuthFn
+	origUserInfo := urlUserInfoFn
+	origQuota := urlQuotaFn
+	origProject := urlProjectFn
+	origPorts := oauthPorts
+	origTimeout := oauthTimeout
+	origBrowser := browserOpenFn
+	t.Cleanup(func() {
+		urlTokenFn = origToken
+		urlAuthFn = origAuth
+		urlUserInfoFn = origUserInfo
+		urlQuotaFn = origQuota
+		urlProjectFn = origProject
+		oauthPorts = origPorts
+		oauthTimeout = origTimeout
+		browserOpenFn = origBrowser
+	})
+}
+
+func TestAuthURLWithState(t *testing.T) {
+	u := AuthURLWithState("http://localhost:8888/oauth-callback", "state-123")
+	parsed, err := url.Parse(u)
+	if err != nil {
+		t.Fatalf("parse url: %v", err)
+	}
+	q := parsed.Query()
+	if q.Get("state") != "state-123" {
+		t.Fatalf("expected state-123, got %q", q.Get("state"))
+	}
+	if q.Get("redirect_uri") != "http://localhost:8888/oauth-callback" {
+		t.Fatalf("unexpected redirect_uri: %q", q.Get("redirect_uri"))
+	}
+}
+
+func TestExchangeCodeAndRefreshAccessToken(t *testing.T) {
+	saveAPIHooks(t)
+
+	var mode string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch mode {
+		case "empty_access":
+			_, _ = w.Write([]byte(`{"expires_in":3600}`))
+		case "error_status":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
+		default:
+			_, _ = w.Write([]byte(`{"access_token":"new-acc","refresh_token":"rotated-ref","expires_in":3600,"id_token":"id-tok"}`))
+		}
+	}))
+	defer srv.Close()
+	urlTokenFn = func() string { return srv.URL }
+
+	if _, err := ExchangeCode("", "http://localhost:8888/oauth-callback"); err == nil {
+		t.Fatal("expected error for empty code")
+	}
+	if _, err := RefreshAccessToken(""); err == nil {
+		t.Fatal("expected error for empty refresh token")
+	}
+
+	mode = "empty_access"
+	if _, err := ExchangeCode("c1", "http://localhost:8888/oauth-callback"); err == nil {
+		t.Fatal("expected error when ExchangeCode gets empty access_token")
+	}
+	if _, err := RefreshAccessToken("r1"); err == nil {
+		t.Fatal("expected error when RefreshAccessToken gets empty access_token")
+	}
+
+	mode = "error_status"
+	if _, err := RefreshAccessToken("r1"); err == nil || !strings.Contains(err.Error(), "400") {
+		t.Fatalf("expected 400 error, got: %v", err)
+	}
+
+	mode = "ok"
+	tr, err := RefreshAccessToken("r1")
+	if err != nil {
+		t.Fatalf("RefreshAccessToken: %v", err)
+	}
+	if tr.AccessToken != "new-acc" || tr.RefreshToken != "rotated-ref" {
+		t.Fatalf("unexpected token response: %+v", tr)
+	}
+}
+
+func TestFetchLiveQuotaEdgeCases(t *testing.T) {
+	saveAPIHooks(t)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/project" {
+			_, _ = w.Write([]byte(`{"cloudaicompanionProject":"proj-1"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{
+			"models": {
+				"exact-29": {"quotaInfo": {"remainingFraction": 0.29, "resetTime": "2026-01-01T00:00:00Z"}},
+				"exact-57": {"quotaInfo": {"remainingFraction": 0.57}},
+				"exhausted": {"quotaInfo": {"resetTime": "2026-01-01T00:00:00Z"}},
+				"negative": {"quotaInfo": {"remainingFraction": -0.25}},
+				"over-100": {"quotaInfo": {"remainingFraction": 1.5}},
+				"null-info": {"quotaInfo": null}
+			}
+		}`))
+	}))
+	defer srv.Close()
+
+	urlProjectFn = func() string { return srv.URL + "/project" }
+	urlQuotaFn = func() string { return srv.URL + "/quota" }
+
+	q, err := FetchLiveQuota("acc-token")
+	if err != nil {
+		t.Fatalf("FetchLiveQuota: %v", err)
+	}
+	if got := q.Models["exact-29"].Percentage; got != 29 {
+		t.Fatalf("expected 29 for 0.29, got %d", got)
+	}
+	if got := q.Models["exact-57"].Percentage; got != 57 {
+		t.Fatalf("expected 57 for 0.57, got %d", got)
+	}
+	if got := q.Models["exhausted"].Percentage; got != 0 {
+		t.Fatalf("expected 0 for exhausted, got %d", got)
+	}
+	if got := q.Models["negative"].Percentage; got != 0 {
+		t.Fatalf("expected 0 for clamped negative, got %d", got)
+	}
+	if got := q.Models["over-100"].Percentage; got != 100 {
+		t.Fatalf("expected 100 for clamped >1, got %d", got)
+	}
+	if _, ok := q.Models["null-info"]; ok {
+		t.Fatal("expected null-info model to be skipped")
+	}
+}
+
+func TestLoginInteractivePortFallbackCSRFAndShutdown(t *testing.T) {
+	saveAPIHooks(t)
+	browserOpenFn = func(string) error { return nil }
+
+	// Mock Google token + userinfo endpoints
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token":
+			_, _ = w.Write([]byte(`{"access_token":"tok-abc","refresh_token":"ref-abc","expires_in":3600}`))
+		case "/userinfo":
+			_, _ = w.Write([]byte(`{"id":"1","email":"tester@example.com","name":"Tester"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer apiSrv.Close()
+	urlTokenFn = func() string { return apiSrv.URL + "/token" }
+	urlUserInfoFn = func() string { return apiSrv.URL + "/userinfo" }
+
+	// Grab two ephemeral free ports, keep the first occupied to force port fallback!
+	ln1, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln1.Close()
+	p1 := ln1.Addr().(*net.TCPAddr).Port
+
+	ln2, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2 := ln2.Addr().(*net.TCPAddr).Port
+	_ = ln2.Close()
+
+	oauthPorts = []int{p1, p2}
+	oauthTimeout = 5 * time.Second
+
+	var callbackAddr string
+	doneCh := make(chan struct{})
+	tr, ui, err := LoginInteractive(func(authURL string) {
+		parsed, err := url.Parse(authURL)
+		if err != nil {
+			t.Errorf("invalid authURL: %v", err)
+			return
+		}
+		q := parsed.Query()
+		redir := q.Get("redirect_uri")
+		state := q.Get("state")
+		if state == "" {
+			t.Errorf("expected non-empty OAuth state")
+			return
+		}
+		if !strings.Contains(redir, fmt.Sprintf(":%d/", p2)) {
+			t.Errorf("expected fallback to port %d, got redirect_uri=%s", p2, redir)
+			return
+		}
+		callbackAddr = fmt.Sprintf("127.0.0.1:%d", p2)
+
+		go func() {
+			defer close(doneCh)
+			// 1. CSRF attempt with wrong state must fail with 400 and NOT abort login.
+			resp1, err := http.Get(redir + "?code=evil&state=wrong-state")
+			if err != nil {
+				t.Errorf("csrf req failed: %v", err)
+				return
+			}
+			_ = resp1.Body.Close()
+			if resp1.StatusCode != http.StatusBadRequest {
+				t.Errorf("expected 400 for CSRF state mismatch, got %d", resp1.StatusCode)
+			}
+
+			// 2. Legitimate callback with matching state succeeds.
+			resp2, err := http.Get(redir + "?code=good-code&state=" + url.QueryEscape(state))
+			if err != nil {
+				t.Errorf("valid callback failed: %v", err)
+				return
+			}
+			_ = resp2.Body.Close()
+			if resp2.StatusCode != http.StatusOK {
+				t.Errorf("expected 200 for valid callback, got %d", resp2.StatusCode)
+			}
+		}()
+	})
+	<-doneCh
+	if err != nil {
+		t.Fatalf("LoginInteractive: %v", err)
+	}
+	if tr.AccessToken != "tok-abc" || ui.Email != "tester@example.com" {
+		t.Fatalf("unexpected login result: tr=%+v ui=%+v", tr, ui)
+	}
+
+	// Verify server shut down cleanly.
+	if conn, dialErr := net.DialTimeout("tcp", callbackAddr, 200*time.Millisecond); dialErr == nil {
+		_ = conn.Close()
+		t.Fatalf("expected callback server on %s to be shut down", callbackAddr)
+	}
+}
+
+func TestLoginInteractiveTimeoutAndErrorEscape(t *testing.T) {
+	saveAPIHooks(t)
+	browserOpenFn = func(string) error { return nil }
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	oauthPorts = []int{p}
+
+	// 1. Timeout path
+	oauthTimeout = 50 * time.Millisecond
+	if _, _, err := LoginInteractive(nil); err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("expected timeout error, got: %v", err)
+	}
+
+	// 2. Error response HTML escaping
+	oauthTimeout = 5 * time.Second
+	var bodyStr string
+	_, _, err = LoginInteractive(func(authURL string) {
+		parsed, _ := url.Parse(authURL)
+		q := parsed.Query()
+		redir := q.Get("redirect_uri")
+		state := q.Get("state")
+		go func() {
+			resp, reqErr := http.Get(redir + "?error=" + url.QueryEscape("<script>xss</script>") + "&state=" + url.QueryEscape(state))
+			if reqErr == nil {
+				b, _ := readResponseBody(resp.Body)
+				bodyStr = string(b)
+				_ = resp.Body.Close()
+			}
+		}()
+	})
+	if err == nil || !strings.Contains(err.Error(), "oauth error") {
+		t.Fatalf("expected oauth error, got: %v", err)
+	}
+	if strings.Contains(bodyStr, "<script>xss</script>") {
+		t.Fatalf("expected HTML-escaped error body, got: %s", bodyStr)
+	}
+}
+
+func TestRefreshAccountQuotaPersistsRotatedTokenOnQuotaFailure(t *testing.T) {
+	setupAPITestDB(t)
+	saveAPIHooks(t)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token":
+			_, _ = w.Write([]byte(`{"access_token":"fresh-acc","refresh_token":"rotated-ref","expires_in":3600}`))
+		case "/quota":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`quota down`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer srv.Close()
+	urlTokenFn = func() string { return srv.URL + "/token" }
+	urlProjectFn = func() string { return srv.URL + "/project" }
+	urlQuotaFn = func() string { return srv.URL + "/quota" }
+
+	initial := &db.Token{AccessToken: "old-acc", RefreshToken: "old-ref", ExpiryTimestamp: 1}
+	if err := db.UpsertAccount("rotate@example.com", "Rotate", "", initial, nil); err != nil {
+		t.Fatal(err)
+	}
+	acc, err := db.FindAccount("rotate@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := RefreshAccountQuota(acc); err == nil {
+		t.Fatal("expected quota fetch error")
+	}
+
+	// Rotated refresh token MUST be saved even though quota fetch failed.
+	reloaded, err := db.FindAccount("rotate@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Token.RefreshToken != "rotated-ref" || reloaded.Token.AccessToken != "fresh-acc" {
+		t.Fatalf("expected rotated token saved, got: %+v", reloaded.Token)
+	}
+
+	// ValidateAccount nil check and non-expired short-circuit
+	if _, _, err := ValidateAccount(nil); err == nil {
+		t.Fatal("expected error for nil account")
+	}
+	valid, refreshed, err := ValidateAccount(reloaded)
+	if err != nil || !valid || refreshed {
+		t.Fatalf("expected valid=true refreshed=false err=nil, got valid=%v refreshed=%v err=%v", valid, refreshed, err)
+	}
+}

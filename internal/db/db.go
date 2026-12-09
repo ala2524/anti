@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -67,14 +68,43 @@ func EnsureStore() error {
 	if _, err := crypto.EnsureMasterKey(); err != nil {
 		return err
 	}
-	return ensureSchema(paths.CloudAccountsDBPath())
+	return ensureSchema(resolveDBPath())
+}
+
+func resolveDBPath() string {
+	dbPath := paths.CloudAccountsDBPath()
+	// Prefer an already-existing foreign path if env not set and we found one elsewhere
+	if os.Getenv("AGYRED_DB_PATH") == "" && os.Getenv("AGM_DB_PATH") == "" {
+		if found := paths.FindDBPath(); found != "" {
+			dbPath = found
+		}
+	}
+	return dbPath
+}
+
+func openSQLite(dbPath string, wal bool) (*sql.DB, error) {
+	conn, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		return nil, err
+	}
+	// SQLite handles concurrent writers best with a single connection per pool in CLI tools
+	// and ensures connection-scoped PRAGMAs (like busy_timeout) apply consistently.
+	conn.SetMaxOpenConns(1)
+	if _, err := conn.Exec(`PRAGMA busy_timeout = 5000;`); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("set sqlite busy_timeout: %w", err)
+	}
+	if wal {
+		_, _ = conn.Exec(`PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;`)
+	}
+	return conn, nil
 }
 
 func ensureSchema(dbPath string) error {
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
 		return err
 	}
-	conn, err := sql.Open("sqlite", dbPath)
+	conn, err := openSQLite(dbPath, true)
 	if err != nil {
 		return err
 	}
@@ -104,21 +134,70 @@ func ensureSchema(dbPath string) error {
 			value TEXT NOT NULL
 		);
 	`)
-	return err
+	if err != nil {
+		return err
+	}
+	return migrateAccountsSchema(conn)
+}
+
+func migrateAccountsSchema(conn *sql.DB) error {
+	rows, err := conn.Query(`PRAGMA table_info(accounts)`)
+	if err != nil {
+		return err
+	}
+	existing := map[string]bool{}
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notnull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		existing[strings.ToLower(name)] = true
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+
+	migrations := []struct {
+		col string
+		def string
+	}{
+		{"provider", "TEXT DEFAULT 'google'"},
+		{"name", "TEXT"},
+		{"avatar_url", "TEXT"},
+		{"quota_json", "TEXT"},
+		{"device_profile_json", "TEXT"},
+		{"device_history_json", "TEXT"},
+		{"created_at", "INTEGER DEFAULT 0"},
+		{"last_used", "INTEGER DEFAULT 0"},
+		{"status", "TEXT DEFAULT 'active'"},
+		{"status_reason", "TEXT"},
+		{"is_active", "INTEGER DEFAULT 0"},
+		{"proxy_url", "TEXT"},
+	}
+	for _, m := range migrations {
+		if existing[m.col] {
+			continue
+		}
+		if _, err := conn.Exec(fmt.Sprintf("ALTER TABLE accounts ADD COLUMN %s %s", m.col, m.def)); err != nil {
+			return fmt.Errorf("migrate accounts.%s: %w", m.col, err)
+		}
+	}
+	return nil
 }
 
 func openDB() (*sql.DB, string, error) {
 	if err := EnsureStore(); err != nil {
 		return nil, "", err
 	}
-	dbPath := paths.CloudAccountsDBPath()
-	// Prefer an already-existing foreign path if env not set and we found one elsewhere
-	if os.Getenv("AGYRED_DB_PATH") == "" && os.Getenv("AGM_DB_PATH") == "" {
-		if found := paths.FindDBPath(); found != "" {
-			dbPath = found
-		}
-	}
-	conn, err := sql.Open("sqlite", dbPath)
+	dbPath := resolveDBPath()
+	conn, err := openSQLite(dbPath, true)
 	if err != nil {
 		return nil, "", err
 	}
@@ -173,11 +252,19 @@ func ListAccounts() ([]Account, error) {
 	return accounts, rows.Err()
 }
 
-// FindAccount matches by email substring (case-insensitive).
+// FindAccount matches by exact email (case-insensitive) first, then substring.
 func FindAccount(pattern string) (*Account, error) {
+	if strings.TrimSpace(pattern) == "" {
+		return nil, fmt.Errorf("empty account pattern")
+	}
 	accounts, err := ListAccounts()
 	if err != nil {
 		return nil, err
+	}
+	for i := range accounts {
+		if strings.EqualFold(accounts[i].Email, pattern) {
+			return &accounts[i], nil
+		}
 	}
 	for i := range accounts {
 		if paths.MatchEmail(accounts[i].Email, pattern) {
@@ -189,6 +276,12 @@ func FindAccount(pattern string) (*Account, error) {
 
 // UpsertAccount inserts or updates an account (encrypts token/quota).
 func UpsertAccount(email, name, avatar string, token *Token, quota *Quota) error {
+	if strings.TrimSpace(email) == "" {
+		return fmt.Errorf("email is required")
+	}
+	if token == nil {
+		return fmt.Errorf("token is required")
+	}
 	if err := EnsureStore(); err != nil {
 		return err
 	}
@@ -223,29 +316,42 @@ func UpsertAccount(email, name, avatar string, token *Token, quota *Quota) error
 	}
 	defer conn.Close()
 
+	tx, err := conn.Begin()
+	if err != nil {
+		return err
+	}
 	now := time.Now().Unix()
 	var existingID string
-	err = conn.QueryRow(`SELECT id FROM accounts WHERE email = ?`, email).Scan(&existingID)
+	err = tx.QueryRow(`SELECT id FROM accounts WHERE email = ?`, email).Scan(&existingID)
 	if err == sql.ErrNoRows {
 		id := newID()
-		_, err = conn.Exec(`
+		_, err = tx.Exec(`
 			INSERT INTO accounts (id, provider, email, name, avatar_url, token_json, quota_json,
 				created_at, last_used, status, is_active)
 			VALUES (?, 'google', ?, ?, ?, ?, ?, ?, ?, 'active', 0)`,
 			id, email, name, avatar, encToken, nullIfEmpty(encQuota), now, now,
 		)
-		return err
+		if err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		return tx.Commit()
 	}
 	if err != nil {
+		_ = tx.Rollback()
 		return err
 	}
-	_, err = conn.Exec(`
+	_, err = tx.Exec(`
 		UPDATE accounts SET name = ?, avatar_url = ?, token_json = ?,
 			quota_json = COALESCE(NULLIF(?, ''), quota_json), last_used = ?, status = 'active'
 		WHERE email = ?`,
 		name, avatar, encToken, encQuota, now, email,
 	)
-	return err
+	if err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	return tx.Commit()
 }
 
 // SetActive marks one account active and clears others.
@@ -268,7 +374,11 @@ func SetActive(email string) error {
 		_ = tx.Rollback()
 		return err
 	}
-	n, _ := res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		_ = tx.Rollback()
+		return err
+	}
 	if n == 0 {
 		_ = tx.Rollback()
 		return fmt.Errorf("account %s not found", email)
@@ -319,8 +429,18 @@ func updateColumn(email, column, value string) error {
 		return err
 	}
 	defer conn.Close()
-	_, err = conn.Exec(fmt.Sprintf("UPDATE accounts SET %s = ? WHERE email = ?", column), value, email)
-	return err
+	res, err := conn.Exec(fmt.Sprintf("UPDATE accounts SET %s = ? WHERE email = ?", column), value, email)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("account %s not found", email)
+	}
+	return nil
 }
 
 // RemoveAccount deletes a row by email.
@@ -367,22 +487,26 @@ func ExportRawAccounts(outputPath string) error {
 		CreatedAt int64  `json:"created_at"`
 		IsActive  int    `json:"is_active"`
 	}
-	var out []row
+	out := []row{}
 	for rows.Next() {
 		var r row
-		var name, avatar sql.NullString
-		if err := rows.Scan(&r.ID, &r.Provider, &r.Email, &r.TokenJSON, &r.QuotaJSON, &name, &avatar, &r.LastUsed, &r.CreatedAt, &r.IsActive); err != nil {
+		var quota, name, avatar sql.NullString
+		if err := rows.Scan(&r.ID, &r.Provider, &r.Email, &r.TokenJSON, &quota, &name, &avatar, &r.LastUsed, &r.CreatedAt, &r.IsActive); err != nil {
 			return err
 		}
+		r.QuotaJSON = quota.String
 		r.Name = name.String
 		r.AvatarURL = avatar.String
 		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return err
 	}
 	data, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(outputPath, data, 0o600)
+	return writeFileAtomic(outputPath, data, 0o600)
 }
 
 // ImportRawAccounts inserts missing accounts from a backup file.
@@ -451,7 +575,7 @@ func ImportRawAccounts(inputPath string) (int, error) {
 		_, err = tx.Exec(
 			`INSERT INTO accounts (id, provider, email, token_json, quota_json, name, avatar_url, last_used, created_at, is_active)
 			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
-			id, provider, email, tokenJSON, quotaJSON, name, avatar, lastUsed, createdAt,
+			id, provider, email, tokenJSON, nullIfEmpty(quotaJSON), name, avatar, lastUsed, createdAt,
 		)
 		if err != nil {
 			_ = tx.Rollback()
@@ -486,11 +610,13 @@ func InjectTokenIntoIDE(account *Account) error {
 }
 
 func injectTokenAtPath(account *Account, dbPath string) error {
-	if account.Token == nil {
-		return fmt.Errorf("no decrypted token for %s", account.Email)
+	if account == nil || account.Token == nil {
+		email := ""
+		if account != nil {
+			email = account.Email
+		}
+		return fmt.Errorf("no decrypted token for %s", email)
 	}
-
-	_ = copyFile(dbPath, dbPath+".backup")
 
 	access := account.Token.AccessToken
 	refresh := account.Token.RefreshToken
@@ -500,25 +626,47 @@ func injectTokenAtPath(account *Account, dbPath string) error {
 	}
 
 	valueB64 := proto.CreateUnifiedOAuthToken(access, refresh, expiry)
-	authStatus, _ := json.Marshal(map[string]string{
+	authStatus, err := json.Marshal(map[string]string{
 		"name":   firstNonEmpty(account.Name, account.Email),
 		"email":  account.Email,
 		"apiKey": access,
 	})
-
-	conn, err := sql.Open("sqlite", dbPath)
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
+
+	backupPath := dbPath + ".backup"
+	_, statErr := os.Stat(dbPath)
+	hasExisting := statErr == nil
+	if hasExisting {
+		if err := copyFile(dbPath, backupPath); err != nil {
+			return fmt.Errorf("backup state db: %w", err)
+		}
+	}
+
+	conn, err := openSQLite(dbPath, false)
+	if err != nil {
+		return err
+	}
+	closed := false
+	closeConn := func() {
+		if !closed {
+			_ = conn.Close()
+			closed = true
+		}
+	}
+	defer closeConn()
 
 	tx, err := conn.Begin()
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS ItemTable (key TEXT PRIMARY KEY, value TEXT)`); err != nil {
+	rollback := func(cause error) error {
 		_ = tx.Rollback()
-		return err
+		return cause
+	}
+	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS ItemTable (key TEXT PRIMARY KEY, value TEXT)`); err != nil {
+		return rollback(err)
 	}
 	upsert := func(k, v string) error {
 		_, err := tx.Exec(`INSERT INTO ItemTable (key, value) VALUES (?, ?)
@@ -526,22 +674,28 @@ func injectTokenAtPath(account *Account, dbPath string) error {
 		return err
 	}
 	if err := upsert("antigravityUnifiedStateSync.oauthToken", valueB64); err != nil {
-		_ = tx.Rollback()
-		return err
+		return rollback(err)
 	}
 	if err := upsert("antigravityAuthStatus", string(authStatus)); err != nil {
-		_ = tx.Rollback()
-		return err
+		return rollback(err)
 	}
 	if err := upsert("antigravityOnboarding", "true"); err != nil {
-		_ = tx.Rollback()
-		return err
+		return rollback(err)
 	}
 	if _, err := tx.Exec(`DELETE FROM ItemTable WHERE key = ?`, "google.antigravity"); err != nil {
+		return rollback(err)
+	}
+	if err := tx.Commit(); err != nil {
 		_ = tx.Rollback()
+		closeConn()
+		if hasExisting {
+			if restoreErr := copyFile(backupPath, dbPath); restoreErr != nil {
+				return fmt.Errorf("commit state db: %w (backup restore failed: %v)", err, restoreErr)
+			}
+		}
 		return err
 	}
-	return tx.Commit()
+	return nil
 }
 
 // GetSetting / SetSetting store JSON values in the settings table.
@@ -604,7 +758,7 @@ func GetIDEActiveEmail() (string, error) {
 	if dbPath == "" {
 		return "", fmt.Errorf("IDE database not found")
 	}
-	conn, err := sql.Open("sqlite", dbPath)
+	conn, err := openSQLite(dbPath, false)
 	if err != nil {
 		return "", err
 	}
@@ -620,6 +774,9 @@ func GetIDEActiveEmail() (string, error) {
 	if err := json.Unmarshal([]byte(value), &auth); err != nil {
 		return "", err
 	}
+	if strings.TrimSpace(auth.Email) == "" {
+		return "", fmt.Errorf("empty email in IDE auth status")
+	}
 	return auth.Email, nil
 }
 
@@ -629,7 +786,7 @@ func ReadIDEOAuthToken() (access, refresh string, expiry int64, err error) {
 	if dbPath == "" {
 		return "", "", 0, fmt.Errorf("IDE database not found")
 	}
-	conn, err := sql.Open("sqlite", dbPath)
+	conn, err := openSQLite(dbPath, false)
 	if err != nil {
 		return "", "", 0, err
 	}
@@ -658,11 +815,87 @@ func firstNonEmpty(a, b string) string {
 }
 
 func copyFile(src, dst string) error {
-	in, err := os.ReadFile(src)
+	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(dst, in, 0o600)
+	defer in.Close()
+
+	dir := filepath.Dir(dst)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, filepath.Base(dst)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := io.Copy(tmp, in); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, dst); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 func nullIfEmpty(s string) any {

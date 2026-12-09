@@ -1,0 +1,270 @@
+package db
+
+import (
+	"database/sql"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/ala2524/agyred/internal/proto"
+)
+
+func setupTestEnv(t *testing.T) (dir string, dbPath string) {
+	t.Helper()
+	dir = t.TempDir()
+	dbPath = filepath.Join(dir, "cloud_accounts.db")
+	t.Setenv("AGYRED_DATA_DIR", dir)
+	t.Setenv("AGYRED_DB_PATH", dbPath)
+	t.Setenv("AGM_DATA_DIR", "")
+	t.Setenv("AGM_DB_PATH", "")
+	t.Setenv("ANTIGRAVITY_AGENT_DIR", "")
+	return dir, dbPath
+}
+
+func TestStoreLifecycleFindAndSettings(t *testing.T) {
+	_, _ = setupTestEnv(t)
+
+	if err := EnsureStore(); err != nil {
+		t.Fatalf("EnsureStore: %v", err)
+	}
+
+	tok1 := &Token{AccessToken: "acc1", RefreshToken: "ref1", ExpiryTimestamp: time.Now().Unix() + 3600}
+	tok2 := &Token{AccessToken: "acc2", RefreshToken: "ref2", ExpiryTimestamp: time.Now().Unix() + 3600}
+	q1 := &Quota{Models: map[string]ModelQuota{"claude": {Percentage: 80, ResetTime: "2026-01-01T00:00:00Z"}}}
+
+	// Insert ba@example.com first, then a@example.com; exact match must still win for "a@example.com".
+	if err := UpsertAccount("ba@example.com", "BA", "", tok2, nil); err != nil {
+		t.Fatalf("UpsertAccount ba: %v", err)
+	}
+	if err := UpsertAccount("a@example.com", "A", "", tok1, q1); err != nil {
+		t.Fatalf("UpsertAccount a: %v", err)
+	}
+	// Make ba@example.com newer via SetActive so it sorts first in ListAccounts.
+	if err := SetActive("ba@example.com"); err != nil {
+		t.Fatalf("SetActive: %v", err)
+	}
+
+	accounts, err := ListAccounts()
+	if err != nil {
+		t.Fatalf("ListAccounts: %v", err)
+	}
+	if len(accounts) != 2 {
+		t.Fatalf("expected 2 accounts, got %d", len(accounts))
+	}
+
+	exact, err := FindAccount("A@EXAMPLE.COM")
+	if err != nil {
+		t.Fatalf("FindAccount exact: %v", err)
+	}
+	if exact.Email != "a@example.com" {
+		t.Fatalf("expected exact match a@example.com, got %s", exact.Email)
+	}
+
+	if _, err := FindAccount("   "); err == nil {
+		t.Fatal("expected error for empty pattern")
+	}
+
+	if err := SetActiveForTarget("ide", exact.ID); err != nil {
+		t.Fatalf("SetActiveForTarget: %v", err)
+	}
+	if got := GetActiveForTarget("ide"); got != exact.ID {
+		t.Fatalf("GetActiveForTarget got %q want %q", got, exact.ID)
+	}
+
+	if err := UpdateTokenJSON("missing@example.com", tok1); err == nil {
+		t.Fatal("expected error updating nonexistent account")
+	}
+
+	if err := RemoveAccount("ba@example.com"); err != nil {
+		t.Fatalf("RemoveAccount: %v", err)
+	}
+	if err := RemoveAccount("ba@example.com"); err == nil {
+		t.Fatal("expected error removing missing account")
+	}
+}
+
+func TestExportAndImportRawAccountsWithNullQuota(t *testing.T) {
+	dir, _ := setupTestEnv(t)
+
+	// Empty DB export should write valid [] JSON array.
+	emptyExport := filepath.Join(dir, "empty.json")
+	if err := ExportRawAccounts(emptyExport); err != nil {
+		t.Fatalf("ExportRawAccounts empty: %v", err)
+	}
+	rawEmpty, err := os.ReadFile(emptyExport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(rawEmpty) != "[]" {
+		t.Fatalf("expected [] for empty export, got %q", string(rawEmpty))
+	}
+
+	// Upsert account with nil quota (stores SQL NULL in quota_json).
+	tok := &Token{AccessToken: "acc", RefreshToken: "ref", ExpiryTimestamp: time.Now().Unix() + 3600}
+	if err := UpsertAccount("nilquota@example.com", "Nil Quota", "", tok, nil); err != nil {
+		t.Fatalf("UpsertAccount: %v", err)
+	}
+
+	exportPath := filepath.Join(dir, "export.json")
+	if err := ExportRawAccounts(exportPath); err != nil {
+		t.Fatalf("ExportRawAccounts with nil quota: %v", err)
+	}
+
+	// Import into a second fresh DB store.
+	dir2 := t.TempDir()
+	t.Setenv("AGYRED_DATA_DIR", dir2)
+	t.Setenv("AGYRED_DB_PATH", filepath.Join(dir2, "cloud_accounts.db"))
+	// Copy master key so imported row can be decrypted in the second store too.
+	mkBytes, err := os.ReadFile(filepath.Join(dir, ".mk"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir2, ".mk"), mkBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := ImportRawAccounts(exportPath)
+	if err != nil {
+		t.Fatalf("ImportRawAccounts: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("expected 1 imported account, got %d", n)
+	}
+	acc, err := FindAccount("nilquota@example.com")
+	if err != nil {
+		t.Fatalf("FindAccount after import: %v", err)
+	}
+	if acc.Token == nil || acc.Token.AccessToken != "acc" {
+		t.Fatalf("unexpected imported token: %+v", acc.Token)
+	}
+}
+
+func TestMigrateLegacyAccountsSchemaAndBusyTimeout(t *testing.T) {
+	_, dbPath := setupTestEnv(t)
+
+	// Create a minimal legacy table missing several columns.
+	conn, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = conn.Exec(`CREATE TABLE accounts (id TEXT PRIMARY KEY, email TEXT NOT NULL, token_json TEXT NOT NULL)`)
+	_ = conn.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := EnsureStore(); err != nil {
+		t.Fatalf("EnsureStore migration failed: %v", err)
+	}
+
+	checkConn, err := openSQLite(dbPath, true)
+	if err != nil {
+		t.Fatalf("openSQLite: %v", err)
+	}
+	defer checkConn.Close()
+
+	var timeout int
+	if err := checkConn.QueryRow(`PRAGMA busy_timeout;`).Scan(&timeout); err != nil {
+		t.Fatalf("query busy_timeout: %v", err)
+	}
+	if timeout != 5000 {
+		t.Fatalf("expected busy_timeout=5000, got %d", timeout)
+	}
+
+	tok := &Token{AccessToken: "a", RefreshToken: "r", ExpiryTimestamp: 1700000000}
+	if err := UpsertAccount("migrated@example.com", "Migrated", "", tok, nil); err != nil {
+		t.Fatalf("UpsertAccount on migrated schema: %v", err)
+	}
+}
+
+func TestInjectTokenAtPathBackupAndContents(t *testing.T) {
+	dir := t.TempDir()
+	stateDB := filepath.Join(dir, "state.vscdb")
+
+	conn, err := openSQLite(stateDB, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = conn.Exec(`
+		CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT);
+		INSERT INTO ItemTable (key, value) VALUES ('google.antigravity', 'legacy');
+		INSERT INTO ItemTable (key, value) VALUES ('keep.me', 'original');
+	`)
+	_ = conn.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Invalid token must fail BEFORE creating/overwriting backup or mutating DB.
+	badAcc := &Account{Email: "bad@example.com", Token: &Token{AccessToken: "", RefreshToken: "r"}}
+	if err := injectTokenAtPath(badAcc, stateDB); err == nil {
+		t.Fatal("expected error for missing access token")
+	}
+	if _, err := os.Stat(stateDB + ".backup"); !os.IsNotExist(err) {
+		t.Fatal("backup should not be created when token validation fails")
+	}
+
+	goodAcc := &Account{
+		Email: "user@example.com",
+		Name:  "User",
+		Token: &Token{AccessToken: "acc-xyz", RefreshToken: "ref-xyz", ExpiryTimestamp: 1700005555},
+	}
+	if err := injectTokenAtPath(goodAcc, stateDB); err != nil {
+		t.Fatalf("injectTokenAtPath: %v", err)
+	}
+
+	if _, err := os.Stat(stateDB + ".backup"); err != nil {
+		t.Fatalf("expected backup file: %v", err)
+	}
+
+	verifyConn, err := openSQLite(stateDB, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer verifyConn.Close()
+
+	var unified, authJSON, onboarding, kept string
+	if err := verifyConn.QueryRow(`SELECT value FROM ItemTable WHERE key='antigravityUnifiedStateSync.oauthToken'`).Scan(&unified); err != nil {
+		t.Fatal(err)
+	}
+	acc, ref, exp, err := proto.ExtractOAuthFromUnified(unified)
+	if err != nil || acc != "acc-xyz" || ref != "ref-xyz" || exp != 1700005555 {
+		t.Fatalf("unexpected injected proto: acc=%q ref=%q exp=%d err=%v", acc, ref, exp, err)
+	}
+
+	if err := verifyConn.QueryRow(`SELECT value FROM ItemTable WHERE key='antigravityAuthStatus'`).Scan(&authJSON); err != nil {
+		t.Fatal(err)
+	}
+	var authMap map[string]string
+	if err := json.Unmarshal([]byte(authJSON), &authMap); err != nil || authMap["email"] != "user@example.com" || authMap["apiKey"] != "acc-xyz" {
+		t.Fatalf("unexpected authStatus: %s, err=%v", authJSON, err)
+	}
+
+	if err := verifyConn.QueryRow(`SELECT value FROM ItemTable WHERE key='antigravityOnboarding'`).Scan(&onboarding); err != nil || onboarding != "true" {
+		t.Fatalf("unexpected onboarding: %q, err=%v", onboarding, err)
+	}
+	if err := verifyConn.QueryRow(`SELECT value FROM ItemTable WHERE key='keep.me'`).Scan(&kept); err != nil || kept != "original" {
+		t.Fatalf("existing unrelated key lost: %q, err=%v", kept, err)
+	}
+	var legacyCount int
+	if err := verifyConn.QueryRow(`SELECT COUNT(*) FROM ItemTable WHERE key='google.antigravity'`).Scan(&legacyCount); err != nil || legacyCount != 0 {
+		t.Fatalf("expected google.antigravity deleted, count=%d err=%v", legacyCount, err)
+	}
+}
+
+func TestIsTokenExpired(t *testing.T) {
+	if !IsTokenExpired(nil) {
+		t.Fatal("nil token should be expired")
+	}
+	if !IsTokenExpired(&Token{ExpiryTimestamp: 0}) {
+		t.Fatal("zero expiry should be expired")
+	}
+	if !IsTokenExpired(&Token{ExpiryTimestamp: time.Now().Unix() + 30}) {
+		t.Fatal("token within 60s skew window should be expired")
+	}
+	if IsTokenExpired(&Token{ExpiryTimestamp: time.Now().Unix() + 300}) {
+		t.Fatal("token 5m in future should not be expired")
+	}
+}
