@@ -9,7 +9,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/ala2524/agyred/internal/paths"
+	"github.com/ala2524/anti/internal/paths"
 )
 
 func path() string {

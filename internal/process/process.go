@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ala2524/agyred/internal/paths"
-	"github.com/ala2524/agyred/internal/target"
+	"github.com/ala2524/anti/internal/paths"
+	"github.com/ala2524/anti/internal/target"
 )
 
 // SwitchOptions controls process lifecycle around injection.

@@ -5,8 +5,8 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
-	"github.com/ala2524/agyred/internal/aliases"
-	"github.com/ala2524/agyred/internal/db"
+	"github.com/ala2524/anti/internal/aliases"
+	"github.com/ala2524/anti/internal/db"
 )
 
 func TestCompleteAccountsAndAliases(t *testing.T) {

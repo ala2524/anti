@@ -8,24 +8,22 @@ Multi-account CLI for [Antigravity](https://antigravity.google/) products:
 
 Manage Google accounts, quotas, and session switching from a single static binary. Own encrypted local store — no other apps required for login or account management.
 
-**Module:** [`github.com/ala2524/agyred`](https://github.com/ala2524/agyred)  
-*(Maintained by [@ala2524](https://github.com/ala2524), previously `agyred` / `agm`. The CLI binary is `anti`, while the Go module and repository URL remain `github.com/ala2524/agyred`.)*
+**Module:** [`github.com/ala2524/anti`](https://github.com/ala2524/anti)  
+*(Maintained by [@ala2524](https://github.com/ala2524), previously `agyred` / `agm`)*
 
 ---
 
 ## Install
 
 ```bash
-go install github.com/ala2524/agyred@latest
+go install github.com/ala2524/anti@latest
 ```
-
-*(Note: `go install` places the binary under `$(go env GOPATH)/bin` named `agyred`; build from a clone with `-o anti` to install it as `anti`.)*
 
 Or from a clone of this repository:
 
 ```bash
-git clone https://github.com/ala2524/agyred.git
-cd agyred
+git clone https://github.com/ala2524/anti.git
+cd anti
 go build -o anti .
 go build -o anti-gui ./cmd/anti-gui
 # optional: install to PATH
@@ -326,7 +324,7 @@ Build a self-contained Windows `amd64` portable release bundle (`dist/anti-<Vers
 ```plaintext
 .
 ├── main.go
-├── go.mod                 # module github.com/ala2524/agyred
+├── go.mod                 # module github.com/ala2524/anti
 ├── cmd/
 │   ├── root.go            # CLI commands & global flags
 │   └── anti-gui/          # pure-Go standalone desktop control panel

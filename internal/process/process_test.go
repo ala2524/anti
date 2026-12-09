@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/ala2524/agyred/internal/target"
+	"github.com/ala2524/anti/internal/target"
 )
 
 func TestExtractCommandPathWithSpaces(t *testing.T) {

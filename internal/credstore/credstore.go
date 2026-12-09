@@ -12,7 +12,7 @@ import (
 	"time"
 	"unicode/utf16"
 
-	"github.com/ala2524/agyred/internal/db"
+	"github.com/ala2524/anti/internal/db"
 )
 
 const (

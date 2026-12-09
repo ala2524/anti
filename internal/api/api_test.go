@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ala2524/agyred/internal/db"
+	"github.com/ala2524/anti/internal/db"
 )
 
 func setupAPITestDB(t *testing.T) {

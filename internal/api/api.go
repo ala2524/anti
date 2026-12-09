@@ -22,7 +22,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ala2524/agyred/internal/db"
+	"github.com/ala2524/anti/internal/db"
 )
 // BEGIN POLYMORPHIC ENCRYPTED CONSTANTS
 // Protected sensitive runtime constants — dynamically encrypted at compile/adapt time.

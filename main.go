@@ -2,7 +2,7 @@
 package main
 
 import (
-	"github.com/ala2524/agyred/cmd"
+	"github.com/ala2524/anti/cmd"
 )
 
 func main() {

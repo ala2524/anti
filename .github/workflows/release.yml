@@ -59,7 +59,7 @@ jobs:
           BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
           OUTPUT_NAME="anti-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.suffix }}"
-          ANTI_LDFLAGS="-s -w -X github.com/ala2524/agyred/internal/version.Version=${VERSION} -X github.com/ala2524/agyred/internal/version.Commit=${COMMIT} -X github.com/ala2524/agyred/internal/version.BuildDate=${BUILD_DATE}"
+          ANTI_LDFLAGS="-s -w -X github.com/ala2524/anti/internal/version.Version=${VERSION} -X github.com/ala2524/anti/internal/version.Commit=${COMMIT} -X github.com/ala2524/anti/internal/version.BuildDate=${BUILD_DATE}"
           go build -trimpath -ldflags="${ANTI_LDFLAGS}" -o "dist/${OUTPUT_NAME}" .
 
           GUI_OUTPUT_NAME="anti-gui-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.suffix }}"

@@ -4,11 +4,11 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
-	"github.com/ala2524/agyred/internal/api"
-	"github.com/ala2524/agyred/internal/credstore"
-	"github.com/ala2524/agyred/internal/db"
-	"github.com/ala2524/agyred/internal/paths"
-	"github.com/ala2524/agyred/internal/target"
+	"github.com/ala2524/anti/internal/api"
+	"github.com/ala2524/anti/internal/credstore"
+	"github.com/ala2524/anti/internal/db"
+	"github.com/ala2524/anti/internal/paths"
+	"github.com/ala2524/anti/internal/target"
 )
 
 func init() {

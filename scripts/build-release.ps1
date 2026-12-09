@@ -53,7 +53,7 @@ try {
     $env:GOARCH = "amd64"
 
     Write-Host ("Building anti.exe ({0}, commit {1}, {2})..." -f $Version, $Commit, $Date)
-    $AntiLdFlags = "-s -w -X github.com/ala2524/agyred/internal/version.Version=$Version -X github.com/ala2524/agyred/internal/version.Commit=$Commit -X github.com/ala2524/agyred/internal/version.BuildDate=$Date"
+    $AntiLdFlags = "-s -w -X github.com/ala2524/anti/internal/version.Version=$Version -X github.com/ala2524/anti/internal/version.Commit=$Commit -X github.com/ala2524/anti/internal/version.BuildDate=$Date"
     & go build -trimpath -ldflags $AntiLdFlags -o $AntiExePath .
     if ($LASTEXITCODE -ne 0) {
         throw "Failed to build anti.exe (exit code $LASTEXITCODE)."

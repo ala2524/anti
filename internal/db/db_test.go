@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ala2524/agyred/internal/proto"
+	"github.com/ala2524/anti/internal/proto"
 )
 
 func setupTestEnv(t *testing.T) (dir string, dbPath string) {

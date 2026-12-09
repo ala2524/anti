@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ala2524/agyred/internal/crypto"
-	"github.com/ala2524/agyred/internal/paths"
-	"github.com/ala2524/agyred/internal/proto"
+	"github.com/ala2524/anti/internal/crypto"
+	"github.com/ala2524/anti/internal/paths"
+	"github.com/ala2524/anti/internal/proto"
 	_ "modernc.org/sqlite"
 )
 

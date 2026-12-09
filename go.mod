@@ -1,4 +1,4 @@
-module github.com/ala2524/agyred
+module github.com/ala2524/anti
 
 go 1.26.5
 
