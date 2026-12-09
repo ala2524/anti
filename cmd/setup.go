@@ -26,11 +26,12 @@ var initCmd = &cobra.Command{
 		if err := db.EnsureStore(); err != nil {
 			return err
 		}
-		fmt.Printf("Standalone store ready:\n")
-		fmt.Printf("  data dir: %s\n", paths.AgentDir())
-		fmt.Printf("  database: %s\n", paths.CloudAccountsDBPath())
-		fmt.Printf("  master key: %s\n", paths.MasterKeyPath())
-		fmt.Println("\nNext: anti login  |  anti import-cli  |  anti import-ide")
+		cmd.Println("Standalone store ready:")
+		cmd.Printf("  mode:       %s\n", dataModeLabel())
+		cmd.Printf("  data dir:   %s\n", paths.AgentDir())
+		cmd.Printf("  database:   %s\n", paths.CloudAccountsDBPath())
+		cmd.Printf("  master key: %s\n", paths.MasterKeyPath())
+		cmd.Println("\nNext: anti login  |  anti import-cli  |  anti import-ide")
 		return nil
 	},
 }

@@ -9,6 +9,14 @@ import (
 
 func clearPathEnvs(t *testing.T) {
 	t.Helper()
+	SetDataDirOverride("")
+	SetPortableOverride(false)
+	origExe := executablePathFunc
+	t.Cleanup(func() {
+		SetDataDirOverride("")
+		SetPortableOverride(false)
+		executablePathFunc = origExe
+	})
 	for _, k := range []string{
 		"ANTI_DATA_DIR",
 		"AGYRED_DATA_DIR",
@@ -212,5 +220,257 @@ func TestMatchEmail(t *testing.T) {
 	}
 	if MatchEmail("Alice@Example.com", "bob") {
 		t.Error("unexpected match for bob")
+	}
+}
+
+func setFakeExeDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	exeName := "anti"
+	if runtime.GOOS == "windows" {
+		exeName = "anti.exe"
+	}
+	fakeExe := filepath.Join(dir, exeName)
+	executablePathFunc = func() (string, error) {
+		return fakeExe, nil
+	}
+	return dir
+}
+
+func TestPortableMarkerAndDataAutoDetection(t *testing.T) {
+	// 1) anti.portable marker file -> <exe_dir>/data
+	clearPathEnvs(t)
+	exeDir := setFakeExeDir(t)
+	if IsPortable() {
+		t.Fatal("expected IsPortable() false in empty exe dir")
+	}
+	if got := PortableRootDir(); got != exeDir {
+		t.Fatalf("PortableRootDir() = %q, want %q", got, exeDir)
+	}
+	if got := PortableConfigPath(); got != filepath.Join(exeDir, PortableConfigFile) {
+		t.Fatalf("PortableConfigPath() = %q, want %q", got, filepath.Join(exeDir, PortableConfigFile))
+	}
+	if err := os.WriteFile(filepath.Join(exeDir, PortableMarkerFile), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !IsPortable() {
+		t.Fatal("expected IsPortable() true with anti.portable")
+	}
+	wantData := filepath.Join(exeDir, "data")
+	if got := AgentDir(); got != wantData {
+		t.Fatalf("AgentDir() = %q, want %q", got, wantData)
+	}
+
+	// 2) data/cloud_accounts.db auto-detection
+	clearPathEnvs(t)
+	exeDir = setFakeExeDir(t)
+	dataDir := filepath.Join(exeDir, "data")
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, DBName), []byte("db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !IsPortable() || AgentDir() != dataDir {
+		t.Fatalf("expected portable %q via data/cloud_accounts.db, got (%v, %q)", dataDir, IsPortable(), AgentDir())
+	}
+
+	// 3) data/.mk auto-detection
+	clearPathEnvs(t)
+	exeDir = setFakeExeDir(t)
+	dataDir = filepath.Join(exeDir, "data")
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, MasterKeyFile), []byte("00"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !IsPortable() || AgentDir() != dataDir {
+		t.Fatalf("expected portable %q via data/.mk, got (%v, %q)", dataDir, IsPortable(), AgentDir())
+	}
+
+	// 4) <exe_dir>/cloud_accounts.db auto-detection -> <exe_dir>
+	clearPathEnvs(t)
+	exeDir = setFakeExeDir(t)
+	if err := os.WriteFile(filepath.Join(exeDir, DBName), []byte("db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !IsPortable() || AgentDir() != exeDir {
+		t.Fatalf("expected portable %q via exe_dir/cloud_accounts.db, got (%v, %q)", exeDir, IsPortable(), AgentDir())
+	}
+}
+
+func TestPortableConfigJSON(t *testing.T) {
+	// Custom relative data_dir
+	clearPathEnvs(t)
+	exeDir := setFakeExeDir(t)
+	if err := os.WriteFile(filepath.Join(exeDir, PortableConfigFile), []byte(`{"portable": true, "data_dir": "custom_data"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !IsPortable() {
+		t.Fatal("expected IsPortable() true")
+	}
+	if got := AgentDir(); got != filepath.Join(exeDir, "custom_data") {
+		t.Fatalf("AgentDir() = %q, want %q", got, filepath.Join(exeDir, "custom_data"))
+	}
+
+	// Default data_dir when omitted
+	clearPathEnvs(t)
+	exeDir = setFakeExeDir(t)
+	if err := os.WriteFile(filepath.Join(exeDir, PortableConfigFile), []byte(`{"portable": true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !IsPortable() || AgentDir() != filepath.Join(exeDir, "data") {
+		t.Fatalf("got (%v, %q), want (true, %q)", IsPortable(), AgentDir(), filepath.Join(exeDir, "data"))
+	}
+
+	// Absolute data_dir with omitted portable field
+	clearPathEnvs(t)
+	exeDir = setFakeExeDir(t)
+	absTarget := filepath.Join(t.TempDir(), "abs-portable")
+	cfgJSON := `{"data_dir": ` + `"` + filepath.ToSlash(absTarget) + `"}`
+	if err := os.WriteFile(filepath.Join(exeDir, PortableConfigFile), []byte(cfgJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !IsPortable() || AgentDir() != absTarget {
+		t.Fatalf("got (%v, %q), want (true, %q)", IsPortable(), AgentDir(), absTarget)
+	}
+
+	// portable: false disables auto-portable even if anti.portable and data/ exist
+	clearPathEnvs(t)
+	exeDir = setFakeExeDir(t)
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+	if err := os.WriteFile(filepath.Join(exeDir, PortableMarkerFile), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(exeDir, PortableConfigFile), []byte(`{"portable": false}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if IsPortable() {
+		t.Fatal("expected IsPortable() false when portable: false in anti-config.json")
+	}
+	wantHome := filepath.Join(homeDir, ".antigravity-agent")
+	if got := AgentDir(); got != wantHome {
+		t.Fatalf("AgentDir() = %q, want %q", got, wantHome)
+	}
+}
+
+func TestPortableAndDataDirCLIPrecedence(t *testing.T) {
+	clearPathEnvs(t)
+	exeDir := setFakeExeDir(t)
+	if err := os.WriteFile(filepath.Join(exeDir, PortableConfigFile), []byte(`{"portable": false, "data_dir": "portdata"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3) --portable overrides portable: false and uses config data_dir
+	SetPortableOverride(true)
+	if !IsPortable() {
+		t.Fatal("expected IsPortable() true when --portable override is set")
+	}
+	if got := AgentDir(); got != filepath.Join(exeDir, "portdata") {
+		t.Fatalf("AgentDir() with --portable = %q, want %q", got, filepath.Join(exeDir, "portdata"))
+	}
+
+	// 2) Env var beats --portable
+	envDir := filepath.Join(t.TempDir(), "env-dir")
+	t.Setenv("ANTI_DATA_DIR", envDir)
+	if IsPortable() {
+		t.Fatal("expected IsPortable() false when ANTI_DATA_DIR is set")
+	}
+	if got := AgentDir(); got != envDir {
+		t.Fatalf("AgentDir() with ANTI_DATA_DIR = %q, want %q", got, envDir)
+	}
+
+	// 1) --data-dir beats env var and --portable
+	cliDir := filepath.Join(t.TempDir(), "cli-dir")
+	SetDataDirOverride(cliDir)
+	if IsPortable() {
+		t.Fatal("expected IsPortable() false when --data-dir is set")
+	}
+	if got := AgentDir(); got != cliDir {
+		t.Fatalf("AgentDir() with --data-dir = %q, want %q", got, cliDir)
+	}
+}
+
+func TestPortableAndDataDirStrictIsolation(t *testing.T) {
+	clearPathEnvs(t)
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+
+	// Populate default ~/.antigravity-agent and legacy Electron dirs with DB and .mk
+	defaultDir := filepath.Join(homeDir, ".antigravity-agent")
+	if err := os.MkdirAll(defaultDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(defaultDir, DBName), []byte("home-db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(defaultDir, MasterKeyFile), []byte("home-mk"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgBase := t.TempDir()
+	switch runtime.GOOS {
+	case "windows":
+		t.Setenv("APPDATA", cfgBase)
+	case "darwin":
+		cfgBase = filepath.Join(homeDir, "Library", "Application Support")
+	default:
+		t.Setenv("XDG_CONFIG_HOME", cfgBase)
+	}
+	electronDir := filepath.Join(cfgBase, "Antigravity Manager")
+	if err := os.MkdirAll(electronDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(electronDir, DBName), []byte("legacy-db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(electronDir, MasterKeyFile), []byte("legacy-mk"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Case A: Auto-portable via anti.portable must not fall back
+	exeDir := setFakeExeDir(t)
+	if err := os.WriteFile(filepath.Join(exeDir, PortableMarkerFile), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := FindDBPath(); got != "" {
+		t.Fatalf("portable FindDBPath() leaked %q", got)
+	}
+	if got := FindMasterKeyPath(); got != "" {
+		t.Fatalf("portable FindMasterKeyPath() leaked %q", got)
+	}
+
+	// Once created in portable data dir, FindDBPath and FindMasterKeyPath return them
+	portData := filepath.Join(exeDir, "data")
+	if err := os.MkdirAll(portData, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	portDB := filepath.Join(portData, DBName)
+	portMK := filepath.Join(portData, MasterKeyFile)
+	if err := os.WriteFile(portDB, []byte("port-db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(portMK, []byte("port-mk"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := FindDBPath(); got != portDB {
+		t.Fatalf("portable FindDBPath() = %q, want %q", got, portDB)
+	}
+	if got := FindMasterKeyPath(); got != portMK {
+		t.Fatalf("portable FindMasterKeyPath() = %q, want %q", got, portMK)
+	}
+
+	// Case B: --data-dir must not fall back to portable dir, ~/.antigravity-agent, or legacy Electron
+	customDir := filepath.Join(t.TempDir(), "custom-cli")
+	SetDataDirOverride(customDir)
+	if got := FindDBPath(); got != "" {
+		t.Fatalf("--data-dir FindDBPath() leaked %q", got)
+	}
+	if got := FindMasterKeyPath(); got != "" {
+		t.Fatalf("--data-dir FindMasterKeyPath() leaked %q", got)
 	}
 }

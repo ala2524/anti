@@ -23,6 +23,7 @@ import (
 var (
 	autoSwitchMin   int
 	autoSwitchModel string
+	autoSwitchYes   bool
 	watchInterval   int
 )
 
@@ -35,6 +36,7 @@ func init() {
 	autoSwitchCmd.Flags().IntVar(&autoSwitchMin, "min", 50, "Minimum quota score percentage")
 	autoSwitchCmd.Flags().IntVar(&autoSwitchMin, "min-quota", 50, "Minimum quota score percentage")
 	autoSwitchCmd.Flags().StringVar(&autoSwitchModel, "model", "", "Filter by model name (gemini|claude)")
+	autoSwitchCmd.Flags().BoolVarP(&autoSwitchYes, "yes", "y", false, "Skip confirmation prompt")
 	_ = autoSwitchCmd.RegisterFlagCompletionFunc("model", func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 		return []string{"gemini", "claude"}, cobra.ShellCompDirectiveNoFileComp
 	})
@@ -233,9 +235,13 @@ var autoSwitchCmd = &cobra.Command{
 			}
 			return fmt.Errorf("no account found with quota >= %d%%", minScore)
 		}
-		fmt.Printf("Best account: %s (score %d%%)\n", best.Email, bestScore)
-		if !confirmPrompt(cmd.InOrStdin(), "Switch to this account? [y/N]: ") {
-			fmt.Println("Cancelled.")
+		cmd.Printf("Best account: %s (score %d%%)\n", best.Email, bestScore)
+		yes := autoSwitchYes
+		if v, err := cmd.Flags().GetBool("yes"); err == nil {
+			yes = v
+		}
+		if !yes && !confirmPrompt(cmd.InOrStdin(), "Switch to this account? [y/N]: ") {
+			cmd.Println("Cancelled.")
 			return nil
 		}
 		return switchAccountToTarget(best, target.All)
@@ -260,6 +266,7 @@ var doctorCmd = &cobra.Command{
 		ensureErr := db.EnsureStore()
 
 		agentDir := paths.AgentDir()
+		checks = append(checks, check{"mode", true, false, dataModeLabel()})
 		if info, err := os.Stat(agentDir); err != nil {
 			checks = append(checks, check{"data_dir", false, false, err.Error()})
 		} else if !info.IsDir() {
@@ -335,9 +342,9 @@ var doctorCmd = &cobra.Command{
 				icon = "✗"
 				errCount++
 			}
-			fmt.Printf("%s %s: %s\n", icon, strings.ToUpper(c.name), c.msg)
+			cmd.Printf("%s %s: %s\n", icon, strings.ToUpper(c.name), c.msg)
 		}
-		fmt.Println()
+		cmd.Println()
 		if errCount > 0 {
 			return fmt.Errorf("diagnostics found %d error(s)", errCount)
 		}

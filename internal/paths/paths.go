@@ -1,16 +1,30 @@
 package paths
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 )
 
-const DBName = "cloud_accounts.db"
-const MasterKeyFile = ".mk"
+const (
+	DBName                 = "cloud_accounts.db"
+	MasterKeyFile          = ".mk"
+	PortableConfigFile     = "anti-config.json"
+	PortableMarkerFile     = "anti.portable"
+	DefaultPortableDataDir = "data"
+)
+
+// PortableConfig represents anti-config.json placed next to the executable.
+type PortableConfig struct {
+	Portable *bool  `json:"portable,omitempty"`
+	DataDir  string `json:"data_dir,omitempty"`
+}
 
 func envPath(key string) string {
 	v := strings.TrimSpace(os.Getenv(key))
@@ -40,15 +54,148 @@ func userHomeDir() string {
 var (
 	dataDirEnvKeys = []string{"ANTI_DATA_DIR", "AGYRED_DATA_DIR", "AGM_DATA_DIR", "ANTIGRAVITY_AGENT_DIR"}
 	dbPathEnvKeys  = []string{"ANTI_DB_PATH", "AGYRED_DB_PATH", "AGM_DB_PATH"}
+
+	overrideMu         sync.RWMutex
+	dataDirOverride    string
+	portableOverride   bool
+	executablePathFunc = os.Executable
 )
 
-func hasDataDirOverride() bool {
+// SetDataDirOverride sets an explicit CLI data directory override (--data-dir).
+func SetDataDirOverride(dir string) {
+	overrideMu.Lock()
+	defer overrideMu.Unlock()
+	d := strings.TrimSpace(dir)
+	if d == "" {
+		dataDirOverride = ""
+		return
+	}
+	dataDirOverride = filepath.Clean(d)
+}
+
+// SetPortableOverride sets an explicit CLI portable mode override (--portable).
+func SetPortableOverride(enabled bool) {
+	overrideMu.Lock()
+	defer overrideMu.Unlock()
+	portableOverride = enabled
+}
+
+// PortableRootDir returns the directory containing the running executable, or empty if unavailable.
+func PortableRootDir() string {
+	overrideMu.RLock()
+	fn := executablePathFunc
+	overrideMu.RUnlock()
+	if fn == nil {
+		return ""
+	}
+	exe, err := fn()
+	if err != nil {
+		return ""
+	}
+	exe = strings.TrimSpace(exe)
+	if exe == "" {
+		return ""
+	}
+	return filepath.Dir(filepath.Clean(exe))
+}
+
+// PortableConfigPath returns the path to anti-config.json next to the executable.
+func PortableConfigPath() string {
+	root := PortableRootDir()
+	if root == "" {
+		return ""
+	}
+	return filepath.Join(root, PortableConfigFile)
+}
+
+func readPortableConfig(cfgPath string) (*PortableConfig, bool) {
+	if cfgPath == "" || !fileExists(cfgPath) {
+		return nil, false
+	}
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		return nil, false
+	}
+	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+	var cfg PortableConfig
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return nil, false
+	}
+	return &cfg, true
+}
+
+func resolvePortableDataDir(root, dataDir string) string {
+	d := strings.TrimSpace(dataDir)
+	if d == "" {
+		d = DefaultPortableDataDir
+	}
+	if filepath.IsAbs(d) {
+		return filepath.Clean(d)
+	}
+	return filepath.Clean(filepath.Join(root, d))
+}
+
+func resolveAgentDir() (dir string, portable bool, isolated bool) {
+	overrideMu.RLock()
+	cliDir := dataDirOverride
+	cliPortable := portableOverride
+	overrideMu.RUnlock()
+
+	// 1) Explicit CLI --data-dir override.
+	if cliDir != "" {
+		return cliDir, false, true
+	}
+	// 2) Explicit env vars.
 	for _, key := range dataDirEnvKeys {
-		if envPath(key) != "" {
-			return true
+		if v := envPath(key); v != "" {
+			return v, false, true
 		}
 	}
-	return false
+	// 3) Explicit CLI --portable override.
+	if cliPortable {
+		root := PortableRootDir()
+		if root != "" {
+			dataDir := ""
+			if cfg, ok := readPortableConfig(filepath.Join(root, PortableConfigFile)); ok {
+				dataDir = cfg.DataDir
+			}
+			return resolvePortableDataDir(root, dataDir), true, true
+		}
+		return filepath.Clean(DefaultPortableDataDir), true, true
+	}
+	// 4) Auto-detected portable mode next to executable.
+	if root := PortableRootDir(); root != "" {
+		cfgPath := filepath.Join(root, PortableConfigFile)
+		if fileExists(cfgPath) {
+			if cfg, ok := readPortableConfig(cfgPath); ok {
+				if cfg.Portable == nil || *cfg.Portable {
+					return resolvePortableDataDir(root, cfg.DataDir), true, true
+				}
+			}
+		} else if fileExists(filepath.Join(root, PortableMarkerFile)) ||
+			fileExists(filepath.Join(root, DefaultPortableDataDir, DBName)) ||
+			fileExists(filepath.Join(root, DefaultPortableDataDir, MasterKeyFile)) {
+			return filepath.Join(root, DefaultPortableDataDir), true, true
+		} else if fileExists(filepath.Join(root, DBName)) {
+			return root, true, true
+		}
+	}
+	// 5) Default ~/.antigravity-agent (or temp fallback).
+	if home := userHomeDir(); home != "" {
+		return filepath.Join(home, ".antigravity-agent"), false, false
+	}
+	return filepath.Join(os.TempDir(), ".antigravity-agent"), false, false
+}
+
+func shouldIsolateDataDir() bool {
+	_, _, isolated := resolveAgentDir()
+	return isolated
+}
+
+// IsPortable reports whether anti is currently running in portable mode.
+func IsPortable() bool {
+	_, portable, _ := resolveAgentDir()
+	return portable
 }
 
 // HasDBPathOverride reports whether an explicit DB path environment variable is set.
@@ -62,17 +209,10 @@ func HasDBPathOverride() bool {
 }
 
 // AgentDir is the local data directory for anti.
-// Override: ANTI_DATA_DIR, AGYRED_DATA_DIR, AGM_DATA_DIR, or ANTIGRAVITY_AGENT_DIR.
+// Precedence: --data-dir > env vars > --portable > auto-detected portable > ~/.antigravity-agent.
 func AgentDir() string {
-	for _, key := range dataDirEnvKeys {
-		if v := envPath(key); v != "" {
-			return v
-		}
-	}
-	if home := userHomeDir(); home != "" {
-		return filepath.Join(home, ".antigravity-agent")
-	}
-	return filepath.Join(os.TempDir(), ".antigravity-agent")
+	dir, _, _ := resolveAgentDir()
+	return dir
 }
 
 // EnsureAgentDir creates the standalone data directory.
@@ -200,7 +340,7 @@ func FindDBPath() string {
 	if fileExists(canonical) {
 		return canonical
 	}
-	if hasDataDirOverride() {
+	if shouldIsolateDataDir() {
 		return ""
 	}
 	for _, d := range ManagerDataDirs() {
@@ -218,7 +358,7 @@ func FindMasterKeyPath() string {
 	if fileExists(p) {
 		return p
 	}
-	if hasDataDirOverride() {
+	if shouldIsolateDataDir() {
 		return ""
 	}
 	for _, d := range ManagerDataDirs() {

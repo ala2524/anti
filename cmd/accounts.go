@@ -19,7 +19,10 @@ import (
 	"github.com/ala2524/agyred/internal/target"
 )
 
-var switchTarget string
+var (
+	switchTarget string
+	removeYes    bool
+)
 
 func init() {
 	RootCmd.AddCommand(listCmd)
@@ -36,6 +39,7 @@ func init() {
 	RootCmd.AddCommand(refreshAllCmd)
 	RootCmd.AddCommand(validateCmd)
 	RootCmd.AddCommand(syncCmd)
+	removeCmd.Flags().BoolVarP(&removeYes, "yes", "y", false, "Skip confirmation prompt")
 	RootCmd.AddCommand(removeCmd)
 }
 
@@ -196,14 +200,15 @@ var statusCmd = &cobra.Command{
 		if active == nil && len(accounts) > 0 {
 			active = &accounts[0]
 		}
+		cmd.Printf("Mode:           %s\n", dataModeLabel())
 		if active == nil {
-			fmt.Println("No accounts. Run: anti login")
+			cmd.Println("No accounts. Run: anti login")
 			return nil
 		}
-		fmt.Printf("Active Account: %s\n", active.Email)
+		cmd.Printf("Active Account: %s\n", active.Email)
 		gp, _, cl := quotaGroups(active.Quota)
-		fmt.Printf("Gemini Pro: %s\n", gp)
-		fmt.Printf("Claude:     %s\n", cl)
+		cmd.Printf("Gemini Pro:     %s\n", gp)
+		cmd.Printf("Claude:         %s\n", cl)
 		return nil
 	},
 }
@@ -534,14 +539,18 @@ var removeCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if !confirmPrompt(cmd.InOrStdin(), fmt.Sprintf("Remove %s from local database? [y/N]: ", acc.Email)) {
-			fmt.Println("Cancelled.")
+		yes := removeYes
+		if v, err := cmd.Flags().GetBool("yes"); err == nil {
+			yes = v
+		}
+		if !yes && !confirmPrompt(cmd.InOrStdin(), fmt.Sprintf("Remove %s from local database? [y/N]: ", acc.Email)) {
+			cmd.Println("Cancelled.")
 			return nil
 		}
 		if err := db.RemoveAccount(acc.Email); err != nil {
 			return err
 		}
-		fmt.Printf("Removed %s\n", acc.Email)
+		cmd.Printf("Removed %s\n", acc.Email)
 		return nil
 	},
 }

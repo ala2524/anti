@@ -14,6 +14,7 @@ import (
 	"github.com/ala2524/agyred/internal/db"
 	"github.com/ala2524/agyred/internal/paths"
 	"github.com/ala2524/agyred/internal/target"
+	"github.com/ala2524/agyred/internal/version"
 )
 
 func isolateStoreEnv(t *testing.T) string {
@@ -29,26 +30,64 @@ func isolateStoreEnv(t *testing.T) string {
 	return dir
 }
 
-func executeRoot(t *testing.T, stdin string, args ...string) error {
+func resetRootCmdState() {
+	RootCmd.SetOut(nil)
+	RootCmd.SetErr(nil)
+	RootCmd.SetIn(nil)
+	RootCmd.SetArgs(nil)
+	RootCmd.SetContext(nil)
+	watchCmd.SetContext(nil)
+	for _, name := range []string{"help", "version"} {
+		if f := RootCmd.Flags().Lookup(name); f != nil {
+			_ = f.Value.Set("false")
+			f.Changed = false
+		}
+	}
+	for _, c := range RootCmd.Commands() {
+		if f := c.Flags().Lookup("help"); f != nil {
+			_ = f.Value.Set("false")
+			f.Changed = false
+		}
+	}
+	if f := RootCmd.PersistentFlags().Lookup("portable"); f != nil {
+		_ = f.Value.Set("false")
+		f.Changed = false
+	}
+	if f := RootCmd.PersistentFlags().Lookup("data-dir"); f != nil {
+		_ = f.Value.Set("")
+		f.Changed = false
+	}
+	flagPortable = false
+	flagDataDir = ""
+	_ = switchCmd.Flags().Set("target", "all")
+	_ = removeCmd.Flags().Set("yes", "false")
+	_ = autoSwitchCmd.Flags().Set("min", "50")
+	_ = autoSwitchCmd.Flags().Set("model", "")
+	_ = autoSwitchCmd.Flags().Set("yes", "false")
+	_ = watchCmd.Flags().Set("interval", "10")
+	paths.SetPortableOverride(false)
+	paths.SetDataDirOverride("")
+}
+
+func executeRootWithOutput(t *testing.T, stdin string, args ...string) (string, string, error) {
 	t.Helper()
+	resetRootCmdState()
+	defer resetRootCmdState()
+	t.Cleanup(resetRootCmdState)
+
 	var outBuf, errBuf bytes.Buffer
 	RootCmd.SetOut(&outBuf)
 	RootCmd.SetErr(&errBuf)
 	RootCmd.SetIn(strings.NewReader(stdin))
 	RootCmd.SetArgs(args)
-	t.Cleanup(func() {
-		RootCmd.SetOut(nil)
-		RootCmd.SetErr(nil)
-		RootCmd.SetIn(nil)
-		RootCmd.SetArgs(nil)
-		RootCmd.SetContext(nil)
-		watchCmd.SetContext(nil)
-		_ = switchCmd.Flags().Set("target", "all")
-		_ = autoSwitchCmd.Flags().Set("min", "50")
-		_ = autoSwitchCmd.Flags().Set("model", "")
-		_ = watchCmd.Flags().Set("interval", "10")
-	})
-	return RootCmd.Execute()
+	err := RootCmd.Execute()
+	return outBuf.String(), errBuf.String(), err
+}
+
+func executeRoot(t *testing.T, stdin string, args ...string) error {
+	t.Helper()
+	_, _, err := executeRootWithOutput(t, stdin, args...)
+	return err
 }
 
 func TestShouldSkipStoreInitAndPersistentPreRunE(t *testing.T) {
@@ -70,6 +109,7 @@ func TestShouldSkipStoreInitAndPersistentPreRunE(t *testing.T) {
 		{"switch", "-h"},
 		{"--version"},
 		{"-v"},
+		{"version"},
 		{cobra.ShellCompRequestCmd, ""},
 		{cobra.ShellCompNoDescRequestCmd, ""},
 	} {
@@ -380,5 +420,148 @@ func TestSwitchAccountToTargetGuards(t *testing.T) {
 	}
 	if err := switchAccountToTarget(&db.Account{Email: "x@example.com"}, target.Agy); err == nil {
 		t.Fatal("expected error for nil token")
+	}
+}
+
+func TestVersionSubcommandAndFlag(t *testing.T) {
+	origV, origC, origD := version.Version, version.Commit, version.BuildDate
+	origRootV := RootCmd.Version
+	t.Cleanup(func() {
+		version.Version, version.Commit, version.BuildDate = origV, origC, origD
+		RootCmd.Version = origRootV
+	})
+
+	version.Version = "v1.2.3"
+	version.Commit = "abc1234"
+	version.BuildDate = "2026-12-09T10:00:00Z"
+	RootCmd.Version = version.String()
+
+	out, _, err := executeRootWithOutput(t, "", "version")
+	if err != nil {
+		t.Fatalf("version subcommand failed: %v", err)
+	}
+	wantSub := "anti v1.2.3 (commit abc1234, built 2026-12-09T10:00:00Z)"
+	if !strings.Contains(out, wantSub) {
+		t.Fatalf("version output = %q, want substring %q", out, wantSub)
+	}
+
+	flagOut, _, err := executeRootWithOutput(t, "", "--version")
+	if err != nil {
+		t.Fatalf("--version failed: %v", err)
+	}
+	if !strings.Contains(flagOut, "anti version v1.2.3") {
+		t.Fatalf("--version output = %q, want substring 'anti version v1.2.3'", flagOut)
+	}
+}
+
+func TestGlobalDataDirAndPortableFlags(t *testing.T) {
+	envDir := isolateStoreEnv(t)
+	cliDir := filepath.Join(t.TempDir(), "cli-data")
+
+	out, _, err := executeRootWithOutput(t, "", "--data-dir", cliDir, "init")
+	if err != nil {
+		t.Fatalf("--data-dir init failed: %v", err)
+	}
+	if !strings.Contains(out, "standard ("+cliDir+")") {
+		t.Fatalf("init output missing standard mode for %s:\n%s", cliDir, out)
+	}
+	if _, err := os.Stat(filepath.Join(cliDir, paths.DBName)); err != nil {
+		t.Fatalf("expected DB in --data-dir %s: %v", cliDir, err)
+	}
+	if _, err := os.Stat(filepath.Join(envDir, paths.DBName)); !os.IsNotExist(err) {
+		t.Fatalf("did not expect DB in envDir %s when --data-dir was set", envDir)
+	}
+
+	statusOut, _, err := executeRootWithOutput(t, "", "--data-dir", cliDir, "status")
+	if err != nil {
+		t.Fatalf("--data-dir status failed: %v", err)
+	}
+	if !strings.Contains(statusOut, "standard ("+cliDir+")") {
+		t.Fatalf("status output missing mode:\n%s", statusOut)
+	}
+
+	docOut, _, err := executeRootWithOutput(t, "", "--data-dir", cliDir, "doctor")
+	if err != nil {
+		t.Fatalf("--data-dir doctor failed: %v", err)
+	}
+	if !strings.Contains(docOut, "MODE: standard ("+cliDir+")") {
+		t.Fatalf("doctor output missing MODE:\n%s", docOut)
+	}
+
+	// Test --portable flag with cleared data dir env vars.
+	for _, k := range []string{"ANTI_DATA_DIR", "AGYRED_DATA_DIR", "AGM_DATA_DIR", "ANTIGRAVITY_AGENT_DIR"} {
+		t.Setenv(k, "")
+	}
+	portDataDir := filepath.Join(paths.PortableRootDir(), "data")
+	t.Cleanup(func() {
+		_ = os.RemoveAll(portDataDir)
+	})
+
+	portOut, _, err := executeRootWithOutput(t, "", "--portable", "status")
+	if err != nil {
+		t.Fatalf("--portable status failed: %v", err)
+	}
+	if !strings.Contains(portOut, "portable ("+portDataDir+")") {
+		t.Fatalf("--portable status output missing portable mode (%s):\n%s", portDataDir, portOut)
+	}
+}
+
+func TestRemoveYesFlagAndAutoSwitchYesFlag(t *testing.T) {
+	isolateStoreEnv(t)
+	if err := db.EnsureStore(); err != nil {
+		t.Fatal(err)
+	}
+	tok := &db.Token{AccessToken: "a", RefreshToken: "r", ExpiryTimestamp: time.Now().Add(time.Hour).Unix()}
+	if err := db.UpsertAccount("yesrm@example.com", "YesRm", "", tok, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertAccount("yesrm2@example.com", "YesRm2", "", tok, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// -y removes without stdin confirmation.
+	out, _, err := executeRootWithOutput(t, "", "remove", "-y", "yesrm@example.com")
+	if err != nil {
+		t.Fatalf("remove -y failed: %v", err)
+	}
+	if !strings.Contains(out, "Removed yesrm@example.com") {
+		t.Fatalf("unexpected remove -y output: %q", out)
+	}
+	if _, err := findAccount("yesrm@example.com"); err == nil {
+		t.Fatal("expected yesrm@example.com to be removed")
+	}
+
+	// --yes removes without stdin confirmation.
+	if err := executeRoot(t, "", "remove", "--yes", "yesrm2@example.com"); err != nil {
+		t.Fatalf("remove --yes failed: %v", err)
+	}
+	if _, err := findAccount("yesrm2@example.com"); err == nil {
+		t.Fatal("expected yesrm2@example.com to be removed")
+	}
+
+	// auto-switch -y skips confirmation prompt and reaches switchAccountToTarget.
+	if f := autoSwitchCmd.Flags().ShorthandLookup("y"); f == nil || f.Name != "yes" {
+		t.Fatalf("expected -y/--yes flag on auto-switch")
+	}
+	backupFile := filepath.Join(t.TempDir(), "niltok.json")
+	backupJSON := `[{"email":"nil-tok@example.com","name":"NilTok","token_json":"corrupt","quota_json":"{\"models\":{\"claude-sonnet\":{\"percentage\":90}}}"}]`
+	if err := os.WriteFile(backupFile, []byte(backupJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ImportRawAccounts(backupFile); err != nil {
+		t.Fatal(err)
+	}
+	// Without -y and empty stdin, auto-switch cancels cleanly.
+	cancelOut, _, err := executeRootWithOutput(t, "", "auto-switch", "--min", "80")
+	if err != nil {
+		t.Fatalf("auto-switch cancel failed: %v", err)
+	}
+	if !strings.Contains(cancelOut, "Cancelled.") {
+		t.Fatalf("expected Cancelled. without -y, got %q", cancelOut)
+	}
+	// With -y, confirmation is skipped and nil token error is returned.
+	_, _, err = executeRootWithOutput(t, "", "auto-switch", "--min", "80", "-y")
+	if err == nil || !strings.Contains(err.Error(), "could not decrypt token") {
+		t.Fatalf("expected auto-switch -y to bypass prompt and fail on nil token, got: %v", err)
 	}
 }
