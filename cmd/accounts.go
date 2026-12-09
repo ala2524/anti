@@ -1,7 +1,11 @@
 package cmd
 
 import (
+	"bufio"
+	"cmp"
 	"fmt"
+	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -76,6 +80,7 @@ var listCmd = &cobra.Command{
 	Use:     "list",
 	Aliases: []string{"ls"},
 	Short:   "List accounts with quota summary",
+	Args:    cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return runList()
 	},
@@ -115,12 +120,12 @@ func minPct(vals []int) string {
 }
 
 var infoCmd = &cobra.Command{
-	Use:   "info <email|alias>",
-	Short: "Detailed quotas for one account",
-	Args:  cobra.ExactArgs(1),
+	Use:               "info <email|alias>",
+	Short:             "Detailed quotas for one account",
+	Args:              cobra.ExactArgs(1),
 	ValidArgsFunction: completeAccountsAndAliases,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		acc, err := db.FindAccount(resolve(args[0]))
+		acc, err := findAccount(args[0])
 		if err != nil {
 			return err
 		}
@@ -151,13 +156,12 @@ var infoCmd = &cobra.Command{
 		for name, m := range acc.Quota.Models {
 			rows = append(rows, row{name, m.Percentage, m.ResetTime})
 		}
-		for i := 0; i < len(rows); i++ {
-			for j := i + 1; j < len(rows); j++ {
-				if rows[j].pct > rows[i].pct {
-					rows[i], rows[j] = rows[j], rows[i]
-				}
+		slices.SortFunc(rows, func(a, b row) int {
+			if c := cmp.Compare(b.pct, a.pct); c != 0 {
+				return c
 			}
-		}
+			return cmp.Compare(a.name, b.name)
+		})
 		for _, r := range rows {
 			provider := "OTHER"
 			ln := strings.ToLower(r.name)
@@ -176,6 +180,7 @@ var infoCmd = &cobra.Command{
 var statusCmd = &cobra.Command{
 	Use:   "status",
 	Short: "Active account quick view",
+	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		accounts, err := db.ListAccounts()
 		if err != nil {
@@ -204,57 +209,105 @@ var statusCmd = &cobra.Command{
 }
 
 var switchCmd = &cobra.Command{
-	Use:   "switch <email|alias>",
-	Short: "Apply account to target product(s)",
-	Args:  cobra.ExactArgs(1),
+	Use:               "switch <email|alias>",
+	Short:             "Apply account to target product(s)",
+	Args:              cobra.ExactArgs(1),
 	ValidArgsFunction: completeAccountsAndAliases,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		tgt, err := target.Parse(switchTarget)
+		targetFlag := switchTarget
+		if v, err := cmd.Flags().GetString("target"); err == nil {
+			targetFlag = v
+		}
+		tgt, err := target.Parse(targetFlag)
 		if err != nil {
 			return err
 		}
-		pattern := args[0]
-
-		acc, err := db.FindAccount(resolve(pattern))
+		acc, err := findAccount(args[0])
 		if err != nil {
 			return err
+		}
+		return switchAccountToTarget(acc, tgt)
+	},
+}
+
+func switchAccountToTarget(acc *db.Account, tgt target.Target) error {
+	if acc == nil {
+		return fmt.Errorf("account is nil")
+	}
+	if acc.Token == nil {
+		return fmt.Errorf("could not decrypt token for %s (run agyred doctor)", acc.Email)
+	}
+	if db.IsTokenExpired(acc.Token) {
+		fmt.Println("Token expired; refreshing…")
+		if _, _, err := api.ValidateAccount(acc); err != nil {
+			return fmt.Errorf("refresh before switch: %w", err)
 		}
 		if acc.Token == nil {
-			return fmt.Errorf("could not decrypt token for %s (run agyred doctor)", acc.Email)
+			return fmt.Errorf("refreshed token for %s is nil", acc.Email)
 		}
-		if db.IsTokenExpired(acc.Token) {
-			fmt.Println("Token expired; refreshing…")
-			if _, _, err := api.ValidateAccount(acc); err != nil {
-				return fmt.Errorf("refresh before switch: %w", err)
-			}
-			acc, err = db.FindAccount(acc.Email)
-			if err != nil {
-				return err
-			}
-		}
+	}
 
-		fmt.Printf("Switching %s → %s\n", acc.Email, target.Label(tgt))
-		var errs []string
-		for _, t := range target.Expand(tgt) {
-			if err := switchOne(acc, t); err != nil {
-				errs = append(errs, fmt.Sprintf("%s: %v", target.Label(t), err))
-				fmt.Printf("  ✗ %s: %v\n", target.Label(t), err)
-				continue
-			}
-			fmt.Printf("  ✓ %s\n", target.Label(t))
-			if acc.ID != "" {
-				_ = db.SetActiveForTarget(string(t), acc.ID)
-			}
+	fmt.Printf("Switching %s → %s\n", acc.Email, target.Label(tgt))
+	targets := target.Expand(tgt)
+	var errs []string
+	succeeded := 0
+	for _, t := range targets {
+		if err := switchOne(acc, t); err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", target.Label(t), err))
+			fmt.Printf("  ✗ %s: %v\n", target.Label(t), err)
+			continue
 		}
+		fmt.Printf("  ✓ %s\n", target.Label(t))
+		succeeded++
+		if acc.ID != "" {
+			_ = db.SetActiveForTarget(string(t), acc.ID)
+		}
+	}
+	if succeeded > 0 {
 		_ = db.SetActive(acc.Email)
-		if len(errs) > 0 && len(errs) == len(target.Expand(tgt)) {
-			return fmt.Errorf("switch failed: %s", strings.Join(errs, "; "))
+	}
+	if len(errs) > 0 && succeeded == 0 {
+		return fmt.Errorf("switch failed: %s", strings.Join(errs, "; "))
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("partial switch failure: %s", strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+// findAccount resolves an alias or pattern, preferring exact case-insensitive
+// email matches before substring fallback, and rejects empty patterns.
+func findAccount(pattern string) (*db.Account, error) {
+	p := strings.TrimSpace(pattern)
+	if p == "" {
+		return nil, fmt.Errorf("account pattern cannot be empty")
+	}
+	resolved := strings.TrimSpace(resolve(p))
+	if resolved == "" {
+		return nil, fmt.Errorf("account pattern cannot be empty")
+	}
+	accounts, err := db.ListAccounts()
+	if err != nil {
+		return nil, err
+	}
+	for i := range accounts {
+		if strings.EqualFold(accounts[i].Email, resolved) {
+			return &accounts[i], nil
 		}
-		if len(errs) > 0 {
-			return fmt.Errorf("partial switch failure: %s", strings.Join(errs, "; "))
+	}
+	for i := range accounts {
+		if paths.MatchEmail(accounts[i].Email, resolved) {
+			return &accounts[i], nil
 		}
-		return nil
-	},
+	}
+	return nil, fmt.Errorf("account matching %q not found", resolved)
+}
+
+func confirmPrompt(in io.Reader, prompt string) bool {
+	fmt.Print(prompt)
+	line, _ := bufio.NewReader(in).ReadString('\n')
+	ans := strings.ToLower(strings.TrimSpace(line))
+	return ans == "y" || ans == "yes"
 }
 
 func switchOne(acc *db.Account, t target.Target) error {
@@ -277,12 +330,12 @@ func switchOne(acc *db.Account, t target.Target) error {
 }
 
 var refreshCmd = &cobra.Command{
-	Use:   "refresh <email|alias>",
-	Short: "Refresh live quotas for one account",
-	Args:  cobra.ExactArgs(1),
+	Use:               "refresh <email|alias>",
+	Short:             "Refresh live quotas for one account",
+	Args:              cobra.ExactArgs(1),
 	ValidArgsFunction: completeAccountsAndAliases,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		acc, err := db.FindAccount(resolve(args[0]))
+		acc, err := findAccount(args[0])
 		if err != nil {
 			return err
 		}
@@ -298,6 +351,7 @@ var refreshCmd = &cobra.Command{
 var refreshAllCmd = &cobra.Command{
 	Use:   "refresh-all",
 	Short: "Refresh quotas for all accounts",
+	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		accounts, err := db.ListAccounts()
 		if err != nil {
@@ -324,6 +378,9 @@ var refreshAllCmd = &cobra.Command{
 			fmt.Printf(", %d failed", fail)
 		}
 		fmt.Println()
+		if fail > 0 {
+			return fmt.Errorf("%d account(s) failed to refresh", fail)
+		}
 		return nil
 	},
 }
@@ -331,18 +388,23 @@ var refreshAllCmd = &cobra.Command{
 var validateCmd = &cobra.Command{
 	Use:   "validate",
 	Short: "Refresh expired tokens",
+	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		accounts, err := db.ListAccounts()
 		if err != nil {
 			return err
 		}
+		if len(accounts) == 0 {
+			fmt.Println("No accounts. Run: agyred login")
+			return nil
+		}
 		fmt.Println("Validating all account tokens...")
-		valid, refreshed, errors := 0, 0, 0
+		valid, refreshed, errCount := 0, 0, 0
 		for i := range accounts {
 			v, r, err := api.ValidateAccount(&accounts[i])
 			if err != nil {
 				fmt.Printf("✗ %s: %v\n", accounts[i].Email, err)
-				errors++
+				errCount++
 				continue
 			}
 			if r {
@@ -354,8 +416,9 @@ var validateCmd = &cobra.Command{
 			}
 		}
 		fmt.Printf("\nSummary:\n  Valid: %d\n  Refreshed: %d\n", valid, refreshed)
-		if errors > 0 {
-			fmt.Printf("  Errors: %d\n", errors)
+		if errCount > 0 {
+			fmt.Printf("  Errors: %d\n", errCount)
+			return fmt.Errorf("%d account(s) failed validation", errCount)
 		}
 		return nil
 	},
@@ -364,6 +427,7 @@ var validateCmd = &cobra.Command{
 var syncCmd = &cobra.Command{
 	Use:   "sync",
 	Short: "Compare local DB vs IDE / CLI credential store",
+	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		fmt.Println("Account Sync Status")
 		fmt.Printf("  Local DB: %s\n", paths.CloudAccountsDBPath())
@@ -383,6 +447,8 @@ var syncCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		activeAgy := db.GetActiveForTarget(string(target.Agy))
+		activeIDE := db.GetActiveForTarget(string(target.IDE))
 		cliSet := map[string]*db.Account{}
 		if len(accounts) == 0 {
 			fmt.Println("Local accounts: (none) — agyred login")
@@ -391,11 +457,11 @@ var syncCmd = &cobra.Command{
 			for i := range accounts {
 				a := &accounts[i]
 				cliSet[a.Email] = a
-				marks := []string{}
-				if a.ID == db.GetActiveForTarget(string(target.Agy)) {
+				var marks []string
+				if a.ID != "" && a.ID == activeAgy {
 					marks = append(marks, "cli")
 				}
-				if a.ID == db.GetActiveForTarget(string(target.IDE)) {
+				if a.ID != "" && a.ID == activeIDE {
 					marks = append(marks, "ide")
 				}
 				extra := ""
@@ -423,13 +489,17 @@ var syncCmd = &cobra.Command{
 		// CLI credential store
 		if tok, err := credstore.ReadToken(); err != nil {
 			fmt.Printf("\nCLI (agy) credential store: unavailable (%v)\n", err)
+		} else if tok == nil {
+			fmt.Println("\nCLI (agy) credential store: (empty)")
 		} else {
 			email := ""
-			if ui, err := api.FetchUserInfo(tok.AccessToken); err == nil && ui != nil {
-				email = ui.Email
+			if tok.AccessToken != "" {
+				if ui, err := api.FetchUserInfo(tok.AccessToken); err == nil && ui != nil {
+					email = ui.Email
+				}
 			}
-			if email == "" {
-				// match local by refresh token
+			if email == "" && tok.RefreshToken != "" {
+				// match local by non-empty refresh token
 				for _, a := range accounts {
 					if a.Token != nil && a.Token.RefreshToken == tok.RefreshToken {
 						email = a.Email
@@ -454,20 +524,17 @@ var syncCmd = &cobra.Command{
 }
 
 var removeCmd = &cobra.Command{
-	Use:     "remove <email|alias>",
-	Aliases: []string{"rm"},
-	Short:   "Delete account from local DB",
-	Args:    cobra.ExactArgs(1),
+	Use:               "remove <email|alias>",
+	Aliases:           []string{"rm"},
+	Short:             "Delete account from local DB",
+	Args:              cobra.ExactArgs(1),
 	ValidArgsFunction: completeAccountsAndAliases,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		acc, err := db.FindAccount(resolve(args[0]))
+		acc, err := findAccount(args[0])
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Remove %s from local database? [y/N]: ", acc.Email)
-		var ans string
-		_, _ = fmt.Scanln(&ans)
-		if strings.ToLower(strings.TrimSpace(ans)) != "y" {
+		if !confirmPrompt(cmd.InOrStdin(), fmt.Sprintf("Remove %s from local database? [y/N]: ", acc.Email)) {
 			fmt.Println("Cancelled.")
 			return nil
 		}

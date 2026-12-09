@@ -9,9 +9,13 @@ import (
 	"github.com/ala2524/agyred/internal/db"
 )
 
+// Version is the CLI version string (overridable at build time via -ldflags).
+var Version = "dev"
+
 var RootCmd = &cobra.Command{
 	Use:     "agyred",
 	Aliases: []string{"agm"},
+	Version: Version,
 	Short:   "agyred — multi-account CLI for Antigravity (agy / IDE / desktop)",
 	Long: `agyred — multi-account CLI for Antigravity (agy / IDE / desktop)
 
@@ -19,16 +23,30 @@ Data: ~/.antigravity-agent/`,
 	SilenceErrors: true,
 	SilenceUsage:  true,
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-		// Do not auto-initialize database if help command is invoked
-		if cmd.Name() == "help" {
-			return nil
-		}
-		// Ensure that the help flags do not trigger db initialization
-		if flag, err := cmd.Flags().GetBool("help"); err == nil && flag {
+		if shouldSkipStoreInit(cmd) {
 			return nil
 		}
 		return db.EnsureStore()
 	},
+}
+
+func shouldSkipStoreInit(cmd *cobra.Command) bool {
+	if cmd == nil {
+		return true
+	}
+	for c := cmd; c != nil; c = c.Parent() {
+		switch c.Name() {
+		case "help", "completion", "version", cobra.ShellCompRequestCmd, cobra.ShellCompNoDescRequestCmd:
+			return true
+		}
+	}
+	if flag, err := cmd.Flags().GetBool("help"); err == nil && flag {
+		return true
+	}
+	if flag, err := cmd.Flags().GetBool("version"); err == nil && flag {
+		return true
+	}
+	return false
 }
 
 func Execute() {

@@ -1,13 +1,17 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
+	"os"
+	"os/signal"
+	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/ala2524/agyred/internal/aliases"
-	"github.com/ala2524/agyred/internal/api"
 	"github.com/ala2524/agyred/internal/credstore"
 	"github.com/ala2524/agyred/internal/crypto"
 	"github.com/ala2524/agyred/internal/db"
@@ -73,19 +77,29 @@ var aliasCmd = &cobra.Command{
 				fmt.Println("No aliases set.")
 				return nil
 			}
+			keys := make([]string, 0, len(m))
+			for k := range m {
+				keys = append(keys, k)
+			}
+			slices.Sort(keys)
 			fmt.Printf("%-16s %s\n", "ALIAS", "EMAIL")
-			for k, v := range m {
-				fmt.Printf("%-16s %s\n", k, v)
+			for _, k := range keys {
+				fmt.Printf("%-16s %s\n", k, m[k])
 			}
 			return nil
 		}
 		if len(args) == 1 {
 			return fmt.Errorf("usage: agyred alias <name> <email>")
 		}
-		if err := aliases.Set(args[0], args[1]); err != nil {
+		name := strings.TrimSpace(args[0])
+		email := strings.TrimSpace(args[1])
+		if name == "" || email == "" {
+			return fmt.Errorf("alias name and email cannot be empty")
+		}
+		if err := aliases.Set(name, email); err != nil {
 			return err
 		}
-		fmt.Printf("Alias '%s' → %s\n", args[0], args[1])
+		fmt.Printf("Alias '%s' → %s\n", name, email)
 		return nil
 	},
 }
@@ -105,10 +119,14 @@ var unaliasCmd = &cobra.Command{
 		return completions, cobra.ShellCompDirectiveNoFileComp
 	},
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if !aliases.Remove(args[0]) {
-			return fmt.Errorf("alias %q not found", args[0])
+		name := strings.TrimSpace(args[0])
+		if name == "" {
+			return fmt.Errorf("alias name cannot be empty")
 		}
-		fmt.Printf("Removed alias '%s'\n", args[0])
+		if !aliases.Remove(name) {
+			return fmt.Errorf("alias %q not found", name)
+		}
+		fmt.Printf("Removed alias '%s'\n", name)
 		return nil
 	},
 }
@@ -120,7 +138,10 @@ var exportCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		out := "accounts_backup.json"
 		if len(args) > 0 {
-			out = args[0]
+			out = strings.TrimSpace(args[0])
+		}
+		if out == "" {
+			return fmt.Errorf("output path cannot be empty")
 		}
 		if err := db.ExportRawAccounts(out); err != nil {
 			return err
@@ -136,7 +157,11 @@ var importBackupCmd = &cobra.Command{
 	Short:   "Import accounts from backup",
 	Args:    cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		n, err := db.ImportRawAccounts(args[0])
+		in := strings.TrimSpace(args[0])
+		if in == "" {
+			return fmt.Errorf("input path cannot be empty")
+		}
+		n, err := db.ImportRawAccounts(in)
 		if err != nil {
 			return err
 		}
@@ -148,7 +173,28 @@ var importBackupCmd = &cobra.Command{
 var autoSwitchCmd = &cobra.Command{
 	Use:   "auto-switch",
 	Short: "Switch to the best account based on available quota",
+	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		minScore := autoSwitchMin
+		if cmd.Flags().Changed("min") {
+			if v, err := cmd.Flags().GetInt("min"); err == nil {
+				minScore = v
+			}
+		} else if cmd.Flags().Changed("min-quota") {
+			if v, err := cmd.Flags().GetInt("min-quota"); err == nil {
+				minScore = v
+			}
+		}
+		if minScore < 0 || minScore > 100 {
+			return fmt.Errorf("--min must be between 0 and 100 (got %d)", minScore)
+		}
+
+		modelFilter := autoSwitchModel
+		if v, err := cmd.Flags().GetString("model"); err == nil {
+			modelFilter = v
+		}
+		modelFilter = strings.ToLower(strings.TrimSpace(modelFilter))
+
 		accounts, err := db.ListAccounts()
 		if err != nil {
 			return err
@@ -162,7 +208,7 @@ var autoSwitchCmd = &cobra.Command{
 			}
 			var vals []int
 			for name, m := range a.Quota.Models {
-				if autoSwitchModel != "" && !strings.Contains(strings.ToLower(name), autoSwitchModel) {
+				if modelFilter != "" && !strings.Contains(strings.ToLower(name), modelFilter) {
 					continue
 				}
 				vals = append(vals, m.Percentage)
@@ -176,68 +222,30 @@ var autoSwitchCmd = &cobra.Command{
 					score = v
 				}
 			}
-			if score >= autoSwitchMin && score > bestScore {
+			if score >= minScore && score > bestScore {
 				best = a
 				bestScore = score
 			}
 		}
 		if best == nil {
-			return fmt.Errorf("no account found with quota >= %d%%", autoSwitchMin)
+			if modelFilter != "" {
+				return fmt.Errorf("no account found with %q quota >= %d%%", modelFilter, minScore)
+			}
+			return fmt.Errorf("no account found with quota >= %d%%", minScore)
 		}
 		fmt.Printf("Best account: %s (score %d%%)\n", best.Email, bestScore)
-		fmt.Print("Switch to this account? [y/N]: ")
-		var ans string
-		_, _ = fmt.Scanln(&ans)
-		if strings.ToLower(strings.TrimSpace(ans)) != "y" {
+		if !confirmPrompt(cmd.InOrStdin(), "Switch to this account? [y/N]: ") {
 			fmt.Println("Cancelled.")
 			return nil
 		}
-		return switchAllToAccount(best)
+		return switchAccountToTarget(best, target.All)
 	},
-}
-
-func switchAllToAccount(acc *db.Account) error {
-	if acc.Token == nil {
-		return fmt.Errorf("could not decrypt token for %s (run agyred doctor)", acc.Email)
-	}
-	if db.IsTokenExpired(acc.Token) {
-		fmt.Println("Token expired; refreshing…")
-		if _, _, err := api.ValidateAccount(acc); err != nil {
-			return fmt.Errorf("refresh before switch: %w", err)
-		}
-		var err error
-		acc, err = db.FindAccount(acc.Email)
-		if err != nil {
-			return err
-		}
-	}
-
-	fmt.Printf("Switching %s → all\n", acc.Email)
-	var errs []string
-	for _, t := range target.Expand(target.All) {
-		if err := switchOne(acc, t); err != nil {
-			errs = append(errs, fmt.Sprintf("%s: %v", target.Label(t), err))
-			fmt.Printf("  ✗ %s: %v\n", target.Label(t), err)
-			continue
-		}
-		fmt.Printf("  ✓ %s\n", target.Label(t))
-		if acc.ID != "" {
-			_ = db.SetActiveForTarget(string(t), acc.ID)
-		}
-	}
-	_ = db.SetActive(acc.Email)
-	if len(errs) > 0 && len(errs) == len(target.Expand(target.All)) {
-		return fmt.Errorf("switch failed: %s", strings.Join(errs, "; "))
-	}
-	if len(errs) > 0 {
-		return fmt.Errorf("partial switch failure: %s", strings.Join(errs, "; "))
-	}
-	return nil
 }
 
 var doctorCmd = &cobra.Command{
 	Use:   "doctor",
 	Short: "Diagnostics",
+	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		fmt.Println("Running diagnostics...")
 
@@ -249,10 +257,29 @@ var doctorCmd = &cobra.Command{
 		}
 		var checks []check
 
-		_ = db.EnsureStore()
+		ensureErr := db.EnsureStore()
 
-		checks = append(checks, check{"data_dir", true, false, paths.AgentDir()})
-		checks = append(checks, check{"database", true, false, paths.CloudAccountsDBPath()})
+		agentDir := paths.AgentDir()
+		if info, err := os.Stat(agentDir); err != nil {
+			checks = append(checks, check{"data_dir", false, false, err.Error()})
+		} else if !info.IsDir() {
+			checks = append(checks, check{"data_dir", false, false, agentDir + " is not a directory"})
+		} else {
+			checks = append(checks, check{"data_dir", true, false, agentDir})
+		}
+
+		dbPath := paths.CloudAccountsDBPath()
+		if ensureErr != nil {
+			checks = append(checks, check{"database", false, false, ensureErr.Error()})
+		} else if _, err := os.Stat(dbPath); err != nil {
+			if found := paths.FindDBPath(); found != "" {
+				checks = append(checks, check{"database", true, false, found})
+			} else {
+				checks = append(checks, check{"database", false, false, err.Error()})
+			}
+		} else {
+			checks = append(checks, check{"database", true, false, dbPath})
+		}
 
 		if src := crypto.KeySource(); src != "" {
 			if _, err := crypto.LoadMasterKey(); err == nil {
@@ -299,16 +326,21 @@ var doctorCmd = &cobra.Command{
 			checks = append(checks, check{"accounts", true, false, fmt.Sprintf("%d", len(accounts))})
 		}
 
+		errCount := 0
 		for _, c := range checks {
 			icon := "✓"
 			if !c.ok && c.warn {
 				icon = "⚠"
 			} else if !c.ok {
 				icon = "✗"
+				errCount++
 			}
 			fmt.Printf("%s %s: %s\n", icon, strings.ToUpper(c.name), c.msg)
 		}
 		fmt.Println()
+		if errCount > 0 {
+			return fmt.Errorf("diagnostics found %d error(s)", errCount)
+		}
 		return nil
 	},
 }
@@ -316,15 +348,33 @@ var doctorCmd = &cobra.Command{
 var watchCmd = &cobra.Command{
 	Use:   "watch",
 	Short: "Live list refresh",
+	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		fmt.Printf("Press Ctrl+C to stop. Refreshing every %ds...\n\n", watchInterval)
+		interval := watchInterval
+		if v, err := cmd.Flags().GetInt("interval"); err == nil {
+			interval = v
+		}
+		if interval <= 0 {
+			return fmt.Errorf("interval must be at least 1 second (got %d)", interval)
+		}
+		baseCtx := cmd.Context()
+		if baseCtx == nil {
+			baseCtx = context.Background()
+		}
+		ctx, stop := signal.NotifyContext(baseCtx, os.Interrupt, syscall.SIGTERM)
+		defer stop()
+
 		for {
 			fmt.Print("\033[H\033[2J")
-			fmt.Printf("Press Ctrl+C to stop. Refreshing every %ds...\n\n", watchInterval)
+			fmt.Printf("Press Ctrl+C to stop. Refreshing every %ds...\n\n", interval)
 			if err := runList(); err != nil {
 				return err
 			}
-			time.Sleep(time.Duration(watchInterval) * time.Second)
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(time.Duration(interval) * time.Second):
+			}
 		}
 	},
 }

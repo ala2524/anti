@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/ala2524/agyred/internal/aliases"
 	"github.com/ala2524/agyred/internal/db"
 )
@@ -13,6 +14,9 @@ func TestCompleteAccountsAndAliases(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Setenv("AGYRED_DATA_DIR", tmpDir)
 	t.Setenv("AGM_DATA_DIR", tmpDir)
+	t.Setenv("ANTIGRAVITY_AGENT_DIR", tmpDir)
+	t.Setenv("AGYRED_DB_PATH", "")
+	t.Setenv("AGM_DB_PATH", "")
 
 	// Ensure the store is initialized in the temp directory
 	if err := db.EnsureStore(); err != nil {
@@ -52,5 +56,11 @@ func TestCompleteAccountsAndAliases(t *testing.T) {
 		if !slices.Contains(completions, exp) {
 			t.Errorf("Expected completion %q not found in %v", exp, completions)
 		}
+	}
+
+	// Second positional argument should yield no completions.
+	more, dir := completeAccountsAndAliases(nil, []string{"test1@example.com"}, "")
+	if len(more) != 0 || dir != cobra.ShellCompDirectiveNoFileComp {
+		t.Errorf("Expected empty completions with NoFileComp for extra arg, got (%v, %v)", more, dir)
 	}
 }
