@@ -637,6 +637,7 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/commands", a.handleCommands)
 	mux.HandleFunc("GET /api/commands/{name}", a.handleCommandDetail)
 	mux.HandleFunc("GET /api/accounts", a.handleAccounts)
+	mux.HandleFunc("GET /api/doctor", a.handleDoctor)
 	mux.HandleFunc("POST /api/run", a.handleRun)
 	mux.HandleFunc("GET /api/jobs/{id}/stream", a.handleJobStream)
 	mux.HandleFunc("POST /api/jobs/{id}/stop", a.handleJobStop)
@@ -716,6 +717,18 @@ func (a *App) handleAccounts(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
 
+	jsonOut, jsonErr := a.runSimpleAnti(ctx, "list", "--json")
+	cleanJSON := StripANSI(jsonOut)
+	if jsonErr == nil {
+		if parsed, ok := ParseAccountsJSON(cleanJSON); ok {
+			writeJSON(w, http.StatusOK, AccountsResponse{
+				Accounts: parsed,
+				Raw:      cleanJSON,
+			})
+			return
+		}
+	}
+
 	out, err := a.runSimpleAnti(ctx, "list")
 	clean := StripANSI(out)
 	if err != nil {
@@ -734,6 +747,24 @@ func (a *App) handleAccounts(w http.ResponseWriter, r *http.Request) {
 		Accounts: accounts,
 		Raw:      clean,
 	})
+}
+
+func (a *App) handleDoctor(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+
+	out, err := a.runSimpleAnti(ctx, "doctor")
+	resp := ParseDoctorOutput(out)
+	if err != nil {
+		if len(resp.Checks) == 0 {
+			resp.OK = false
+			resp.Error = strings.TrimSpace(StripANSI(out) + " " + err.Error())
+		} else {
+			resp.OK = false
+			resp.Error = err.Error()
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (a *App) handleRun(w http.ResponseWriter, r *http.Request) {

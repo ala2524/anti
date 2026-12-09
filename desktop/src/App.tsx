@@ -33,6 +33,7 @@ export default function App() {
   const { toast } = useToast();
 
   const [activeTab, setActiveTab] = React.useState<NavTabId>("accounts");
+  const initialTabResolvedRef = React.useRef(false);
   const [info, setInfo] = React.useState<InfoResponse | null>(null);
   const [loadingInfo, setLoadingInfo] = React.useState(true);
 
@@ -63,6 +64,12 @@ export default function App() {
     try {
       const res = await bridge.getInfo();
       setInfo(res);
+      if (!initialTabResolvedRef.current) {
+        initialTabResolvedRef.current = true;
+        if (res.path_supported && !res.path_installed) {
+          setActiveTab("setup");
+        }
+      }
     } catch (err) {
       toast({
         title: "Sistem bilgisi alınamadı",
@@ -419,14 +426,29 @@ export default function App() {
 
         <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
           <div className="min-h-0 flex-1 overflow-y-auto p-4 lg:p-5">
+            {activeTab === "setup" ? (
+              <PortablePage
+                info={info}
+                loadingInfo={loadingInfo}
+                runningCommand={terminal.status === "running"}
+                onRefreshInfo={loadInfo}
+                onRefreshAccounts={() => void loadAccounts()}
+                onInstallPath={handleInstallPath}
+                onUninstallPath={handleUninstallPath}
+                onRunCommand={runCliCommand}
+                onConfirm={setConfirmState}
+              />
+            ) : null}
+
             {activeTab === "accounts" ? (
               <AccountsPage
                 accounts={accounts}
                 loading={loadingAccounts}
                 error={accountsError}
-                runningCommand={terminal.status === "running"}
+                terminal={terminal}
                 onReloadAccounts={() => void loadAccounts()}
                 onRunCommand={runCliCommand}
+                onStopJob={handleStopJob}
                 onConfirm={setConfirmState}
               />
             ) : null}
@@ -444,20 +466,6 @@ export default function App() {
                 onRunCommand={runCliCommand}
                 onStopJob={handleStopJob}
                 onClearTerminal={handleClearTerminal}
-                onConfirm={setConfirmState}
-              />
-            ) : null}
-
-            {activeTab === "portable" ? (
-              <PortablePage
-                info={info}
-                loadingInfo={loadingInfo}
-                runningCommand={terminal.status === "running"}
-                onRefreshInfo={loadInfo}
-                onRefreshAccounts={() => void loadAccounts()}
-                onInstallPath={handleInstallPath}
-                onUninstallPath={handleUninstallPath}
-                onRunCommand={runCliCommand}
                 onConfirm={setConfirmState}
               />
             ) : null}
@@ -508,6 +516,18 @@ export default function App() {
         onSelectCliCommand={handleSelectCliCommandFromPalette}
         onRefreshAccounts={() => void loadAccounts()}
         onInstallPath={() => void handleInstallPath()}
+        onQuickLogin={() => {
+          setActiveTab("accounts");
+          void runCliCommand({
+            command: "login",
+            showOutputDrawer: false,
+            onDone: (code) => {
+              if (code === 0) {
+                void loadAccounts();
+              }
+            },
+          });
+        }}
         onOpenFolder={() => {
           void bridge.openFolder("data").catch((err) => {
             toast({

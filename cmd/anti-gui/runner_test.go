@@ -216,3 +216,31 @@ func TestPathEnvHelpers(t *testing.T) {
 		t.Fatalf("expected empty PATH after removing last entry, got %q (changed=%v)", empty, changedLast)
 	}
 }
+
+func TestParseAccountsJSONAndDoctorOutput(t *testing.T) {
+	rawJSON := `[{"id":"1","email":"a@example.com","active_cli":true,"active_ide":false,"gem_pro":"80%","gem_pro_pct":80,"avg_remaining_pct":75,"avg_used_pct":25,"models":[{"provider":"GOOGLE","name":"gemini-2.5-pro","remaining_pct":80,"used_pct":20}]}]`
+	accounts, ok := ParseAccountsJSON(rawJSON)
+	if !ok || len(accounts) != 1 {
+		t.Fatalf("expected 1 parsed account, got ok=%v len=%d", ok, len(accounts))
+	}
+	if !accounts[0].ActiveCLI || accounts[0].AvgUsedPct == nil || *accounts[0].AvgUsedPct != 25 {
+		t.Fatalf("unexpected parsed account: %+v", accounts[0])
+	}
+	if _, ok := ParseAccountsJSON("EMAIL STATUS"); ok {
+		t.Fatalf("expected non-JSON table text to return ok=false")
+	}
+
+	docRaw := "Running diagnostics...\n✓ MODE: portable (C:\\anti\\data)\n⚠ IDE_DB: not found\n✗ DATABASE: permission denied\n"
+	doc := ParseDoctorOutput(docRaw)
+	if doc.OK {
+		t.Fatalf("expected doc.OK=false when error check exists")
+	}
+	if len(doc.Checks) != 3 {
+		t.Fatalf("expected 3 doctor checks, got %d", len(doc.Checks))
+	}
+	if doc.Checks[0].Key != "MODE" || doc.Checks[0].Status != "ok" ||
+		doc.Checks[1].Key != "IDE_DB" || doc.Checks[1].Status != "warn" ||
+		doc.Checks[2].Key != "DATABASE" || doc.Checks[2].Status != "error" {
+		t.Fatalf("unexpected doctor checks: %+v", doc.Checks)
+	}
+}

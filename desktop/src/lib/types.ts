@@ -76,12 +76,45 @@ export interface CommandDetail {
   raw_help: string;
 }
 
+export interface ModelQuotaDetail {
+  provider: string;
+  name: string;
+  remaining_pct: number;
+  used_pct: number;
+  reset_time?: string;
+}
+
 export interface AccountSummary {
+  id?: string;
   email: string;
+  name?: string;
   status?: string;
+  active_cli?: boolean;
+  active_ide?: boolean;
+  token_expired?: boolean;
+  token_expiry?: string;
   gem_pro?: string;
   gem_flash?: string;
   claude?: string;
+  gem_pro_pct?: number | null;
+  gem_flash_pct?: number | null;
+  claude_pct?: number | null;
+  avg_remaining_pct?: number | null;
+  avg_used_pct?: number | null;
+  models?: ModelQuotaDetail[];
+}
+
+export interface DoctorCheck {
+  key: string;
+  status: "ok" | "warn" | "error";
+  detail: string;
+}
+
+export interface DoctorResponse {
+  checks: DoctorCheck[];
+  raw: string;
+  ok: boolean;
+  error?: string;
 }
 
 export interface AccountsResponse {

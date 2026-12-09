@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"regexp"
 	"strings"
 )
@@ -48,13 +49,49 @@ type CommandDetail struct {
 	RawHelp     string        `json:"raw_help"`
 }
 
-// AccountSummary represents a row parsed from `anti list`.
+// ModelQuotaDetail holds per-model remaining and used percentages.
+type ModelQuotaDetail struct {
+	Provider     string `json:"provider"`
+	Name         string `json:"name"`
+	RemainingPct int    `json:"remaining_pct"`
+	UsedPct      int    `json:"used_pct"`
+	ResetTime    string `json:"reset_time,omitempty"`
+}
+
+// AccountSummary represents a row parsed from `anti list` or `anti list --json`.
 type AccountSummary struct {
-	Email    string `json:"email"`
-	Status   string `json:"status,omitempty"`
-	GemPro   string `json:"gem_pro,omitempty"`
-	GemFlash string `json:"gem_flash,omitempty"`
-	Claude   string `json:"claude,omitempty"`
+	ID              string             `json:"id,omitempty"`
+	Email           string             `json:"email"`
+	Name            string             `json:"name,omitempty"`
+	Status          string             `json:"status,omitempty"`
+	ActiveCLI       bool               `json:"active_cli"`
+	ActiveIDE       bool               `json:"active_ide"`
+	TokenExpired    bool               `json:"token_expired"`
+	TokenExpiry     string             `json:"token_expiry,omitempty"`
+	GemPro          string             `json:"gem_pro,omitempty"`
+	GemFlash        string             `json:"gem_flash,omitempty"`
+	Claude          string             `json:"claude,omitempty"`
+	GemProPct       *int               `json:"gem_pro_pct,omitempty"`
+	GemFlashPct     *int               `json:"gem_flash_pct,omitempty"`
+	ClaudePct       *int               `json:"claude_pct,omitempty"`
+	AvgRemainingPct *int               `json:"avg_remaining_pct,omitempty"`
+	AvgUsedPct      *int               `json:"avg_used_pct,omitempty"`
+	Models          []ModelQuotaDetail `json:"models,omitempty"`
+}
+
+// DoctorCheck represents one diagnostic row from `anti doctor`.
+type DoctorCheck struct {
+	Key    string `json:"key"`
+	Status string `json:"status"` // "ok" | "warn" | "error"
+	Detail string `json:"detail"`
+}
+
+// DoctorResponse is returned by GET /api/doctor.
+type DoctorResponse struct {
+	Checks []DoctorCheck `json:"checks"`
+	Raw    string        `json:"raw"`
+	OK     bool          `json:"ok"`
+	Error  string        `json:"error,omitempty"`
 }
 
 var (
@@ -406,6 +443,65 @@ func ParseAccountsList(raw string) []AccountSummary {
 		out = append(out, acc)
 	}
 	return out
+}
+
+// ParseAccountsJSON parses the structured JSON emitted by `anti list --json`.
+func ParseAccountsJSON(raw string) ([]AccountSummary, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if !strings.HasPrefix(trimmed, "[") {
+		return nil, false
+	}
+	var out []AccountSummary
+	if err := json.Unmarshal([]byte(trimmed), &out); err != nil {
+		return nil, false
+	}
+	if out == nil {
+		out = []AccountSummary{}
+	}
+	return out, true
+}
+
+// ParseDoctorOutput parses `anti doctor` diagnostic lines into structured checks.
+func ParseDoctorOutput(raw string) DoctorResponse {
+	clean := StripANSI(raw)
+	resp := DoctorResponse{
+		Checks: []DoctorCheck{},
+		Raw:    clean,
+		OK:     true,
+	}
+	for _, line := range strings.Split(clean, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "Running diagnostics") {
+			continue
+		}
+		var status, rest string
+		switch {
+		case strings.HasPrefix(trimmed, "✓"):
+			status = "ok"
+			rest = strings.TrimSpace(strings.TrimPrefix(trimmed, "✓"))
+		case strings.HasPrefix(trimmed, "⚠"):
+			status = "warn"
+			rest = strings.TrimSpace(strings.TrimPrefix(trimmed, "⚠"))
+		case strings.HasPrefix(trimmed, "✗"):
+			status = "error"
+			resp.OK = false
+			rest = strings.TrimSpace(strings.TrimPrefix(trimmed, "✗"))
+		default:
+			continue
+		}
+		idx := strings.Index(rest, ":")
+		if idx <= 0 {
+			continue
+		}
+		key := strings.TrimSpace(rest[:idx])
+		detail := strings.TrimSpace(rest[idx+1:])
+		resp.Checks = append(resp.Checks, DoctorCheck{
+			Key:    key,
+			Status: status,
+			Detail: detail,
+		})
+	}
+	return resp
 }
 
 func categorizeCommand(name string) string {

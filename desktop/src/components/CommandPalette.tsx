@@ -31,6 +31,7 @@ interface CommandPaletteProps {
   onRefreshAccounts: () => void;
   onInstallPath: () => void;
   onOpenFolder: () => void;
+  onQuickLogin?: () => void;
 }
 
 interface PaletteItem {
@@ -56,6 +57,7 @@ export function CommandPalette({
   onRefreshAccounts,
   onInstallPath,
   onOpenFolder,
+  onQuickLogin,
 }: CommandPaletteProps) {
   const { theme, toggleTheme } = useTheme();
   const [query, setQuery] = React.useState("");
@@ -85,6 +87,21 @@ export function CommandPalette({
         keywords: `${nav.label} ${nav.description} ${nav.id}`,
         onSelect: () => {
           onNavigate(nav.id);
+          onOpenChange(false);
+        },
+      });
+    }
+
+    if (onQuickLogin) {
+      items.push({
+        id: "action-quick-login",
+        group: "Hızlı İşlemler",
+        title: "Yeni Hesap Ekle (anti login)",
+        subtitle: "Tarayıcı üzerinden Google OAuth girişi başlat",
+        icon: "cli",
+        keywords: "login add hesap giriş oauth ekle",
+        onSelect: () => {
+          onQuickLogin();
           onOpenChange(false);
         },
       });

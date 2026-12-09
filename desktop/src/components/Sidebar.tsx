@@ -30,9 +30,9 @@ interface SidebarProps {
 }
 
 const TAB_ICONS: Record<NavTabId, typeof Users> = {
+  setup: FolderCog,
   accounts: Users,
   commands: Terminal,
-  portable: FolderCog,
   aliases: Bookmark,
 };
 
@@ -102,9 +102,22 @@ export function Sidebar({
                     <span className="truncate">{item.label}</span>
                   </span>
 
-                  <kbd className="relative z-10 hidden shrink-0 rounded border border-border/80 bg-surface-sunken px-1 py-0.5 font-mono text-[10px] text-muted-foreground lg:inline-block">
-                    {item.shortcut}
-                  </kbd>
+                  <span className="relative z-10 flex shrink-0 items-center gap-1">
+                    {item.id === "setup" && info?.path_supported && !info.path_installed ? (
+                      <span
+                        className="h-2 w-2 rounded-full bg-warning"
+                        title="PATH kurulumu önerilir"
+                      />
+                    ) : null}
+                    {item.id === "accounts" && accounts.length > 0 ? (
+                      <span className="rounded bg-surface-sunken px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                        {accounts.length}
+                      </span>
+                    ) : null}
+                    <kbd className="hidden rounded border border-border/80 bg-surface-sunken px-1 py-0.5 font-mono text-[10px] text-muted-foreground lg:inline-block">
+                      {item.shortcut}
+                    </kbd>
+                  </span>
                 </button>
               </TooltipTrigger>
               <TooltipContent side="right">
@@ -123,7 +136,7 @@ export function Sidebar({
           </span>
           <button
             type="button"
-            onClick={() => onSelectTab("portable")}
+            onClick={() => onSelectTab("setup")}
             className="shrink-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring rounded"
           >
             <Badge variant={pathBadgeVariant} className="h-5 whitespace-nowrap px-1.5 text-[10px]">

@@ -7,6 +7,7 @@ import type {
   CommandsResponse,
   ConfigUpdateRequest,
   ConfigUpdateResponse,
+  DoctorResponse,
   InfoResponse,
   JobEvent,
   OpenFolderResponse,
@@ -97,6 +98,17 @@ export const bridge = {
       return invoke<AccountsResponse>("get_accounts");
     }
     return fetchJSON<AccountsResponse>("/api/accounts");
+  },
+
+  getDoctor(): Promise<DoctorResponse> {
+    if (isTauri()) {
+      return Promise.resolve({
+        checks: [],
+        raw: "",
+        ok: true,
+      });
+    }
+    return fetchJSON<DoctorResponse>("/api/doctor");
   },
 
   runCommand(req: RunRequest): Promise<RunResponse> {

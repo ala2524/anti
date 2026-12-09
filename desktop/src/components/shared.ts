@@ -1,6 +1,6 @@
 import type { AccountSummary } from "@/lib/types";
 
-export type NavTabId = "accounts" | "commands" | "portable" | "aliases";
+export type NavTabId = "setup" | "accounts" | "commands" | "aliases";
 
 export interface NavItemMeta {
   id: NavTabId;
@@ -11,22 +11,22 @@ export interface NavItemMeta {
 
 export const NAV_ITEMS: NavItemMeta[] = [
   {
-    id: "accounts",
-    label: "Hesaplar",
+    id: "setup",
+    label: "Gereklilikler & PATH",
     shortcut: "Alt+1",
-    description: "Hesap listesi, kotalar ve hızlı geçiş",
+    description: "İlk kurulum, PATH ortam değişkeni, sistem kontrolü ve taşınabilir klasör",
+  },
+  {
+    id: "accounts",
+    label: "Hesaplar & Kota",
+    shortcut: "Alt+2",
+    description: "Tek tuşla Login, Switch, Remove, kalan ve kullanılan kota takibi",
   },
   {
     id: "commands",
     label: "Komut Merkezi",
-    shortcut: "Alt+2",
-    description: "Dinamik CLI komutları ve canlı terminal",
-  },
-  {
-    id: "portable",
-    label: "Taşınabilir & PATH",
     shortcut: "Alt+3",
-    description: "Taşınabilir mod, dosyalar ve Windows PATH",
+    description: "Dinamik CLI komutları ve canlı terminal",
   },
   {
     id: "aliases",
@@ -55,18 +55,18 @@ export const KEYBOARD_SHORTCUTS: KeyboardShortcutSpec[] = [
   },
   {
     keys: ["Alt", "1"],
-    label: "Hesaplar",
-    description: "Hesaplar ekranına geçer",
+    label: "Gereklilikler & PATH",
+    description: "İlk kurulum, PATH ve sistem gereklilikleri ekranına geçer",
   },
   {
     keys: ["Alt", "2"],
-    label: "Komut Merkezi",
-    description: "Komut Merkezi ekranına geçer",
+    label: "Hesaplar & Kota",
+    description: "Hesaplar, tek tuşla geçiş ve kota ekranına geçer",
   },
   {
     keys: ["Alt", "3"],
-    label: "Taşınabilir & PATH",
-    description: "Taşınabilir & PATH ekranına geçer",
+    label: "Komut Merkezi",
+    description: "Komut Merkezi ekranına geçer",
   },
   {
     keys: ["Alt", "4"],
@@ -170,10 +170,10 @@ export function findActiveTargetAccounts(accounts: AccountSummary[]): {
 
   for (const acc of accounts) {
     const tags = parseAccountStatusTags(acc.status);
-    if (tags.includes("cli")) {
+    if (acc.active_cli || tags.includes("cli")) {
       cli = acc;
     }
-    if (tags.includes("ide")) {
+    if (acc.active_ide || tags.includes("ide")) {
       ide = acc;
     }
     if (tags.includes("active") && !fallbackActive) {

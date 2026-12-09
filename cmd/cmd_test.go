@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -60,6 +61,7 @@ func resetRootCmdState() {
 	flagPortable = false
 	flagDataDir = ""
 	_ = switchCmd.Flags().Set("target", "all")
+	_ = listCmd.Flags().Set("json", "false")
 	_ = removeCmd.Flags().Set("yes", "false")
 	_ = autoSwitchCmd.Flags().Set("min", "50")
 	_ = autoSwitchCmd.Flags().Set("model", "")
@@ -563,5 +565,72 @@ func TestRemoveYesFlagAndAutoSwitchYesFlag(t *testing.T) {
 	_, _, err = executeRootWithOutput(t, "", "auto-switch", "--min", "80", "-y")
 	if err == nil || !strings.Contains(err.Error(), "could not decrypt token") {
 		t.Fatalf("expected auto-switch -y to bypass prompt and fail on nil token, got: %v", err)
+	}
+}
+
+func TestListCommandJSON(t *testing.T) {
+	isolateStoreEnv(t)
+	if err := db.EnsureStore(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		listJSON = false
+	})
+
+	// Empty store returns [].
+	out, _, err := executeRootWithOutput(t, "", "list", "--json")
+	if err != nil {
+		t.Fatalf("list --json (empty) failed: %v", err)
+	}
+	if strings.TrimSpace(out) != "[]" {
+		t.Fatalf("expected [] for empty store, got %q", out)
+	}
+
+	tok := &db.Token{
+		AccessToken:     "tok-json",
+		RefreshToken:    "ref-json",
+		ExpiryTimestamp: time.Now().Add(time.Hour).Unix(),
+	}
+	quota := &db.Quota{
+		Models: map[string]db.ModelQuota{
+			"gemini-2.5-pro":   {Percentage: 80, ResetTime: "2026-12-10T00:00:00Z"},
+			"gemini-2.5-flash": {Percentage: 60, ResetTime: "2026-12-10T01:00:00Z"},
+			"claude-sonnet-4":  {Percentage: 40, ResetTime: "2026-12-10T02:00:00Z"},
+		},
+	}
+	if err := db.UpsertAccount("json@example.com", "JSON User", "", tok, quota); err != nil {
+		t.Fatal(err)
+	}
+	acc, err := db.FindAccount("json@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = db.SetActiveForTarget(string(target.Agy), acc.ID)
+
+	out, _, err = executeRootWithOutput(t, "", "list", "--json")
+	if err != nil {
+		t.Fatalf("list --json failed: %v", err)
+	}
+	var parsed []listAccountJSON
+	if err := json.Unmarshal([]byte(out), &parsed); err != nil {
+		t.Fatalf("invalid json output: %v\n%s", err, out)
+	}
+	if len(parsed) != 1 {
+		t.Fatalf("expected 1 account, got %d", len(parsed))
+	}
+	got := parsed[0]
+	if got.Email != "json@example.com" || !got.ActiveCLI || got.ActiveIDE {
+		t.Fatalf("unexpected account identity/active flags: %+v", got)
+	}
+	if got.AvgRemainingPct == nil || *got.AvgRemainingPct != 60 || got.AvgUsedPct == nil || *got.AvgUsedPct != 40 {
+		t.Fatalf("unexpected avg remaining/used: %v / %v", got.AvgRemainingPct, got.AvgUsedPct)
+	}
+	if len(got.Models) != 3 {
+		t.Fatalf("expected 3 models, got %d", len(got.Models))
+	}
+	for _, m := range got.Models {
+		if m.RemainingPct+m.UsedPct != 100 {
+			t.Fatalf("expected remaining+used=100 for %s, got %d+%d", m.Name, m.RemainingPct, m.UsedPct)
+		}
 	}
 }

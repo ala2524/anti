@@ -22,7 +22,7 @@ var (
 	BuildDate = "unknown"
 )
 
-//go:embed ui/*
+//go:embed all:ui
 var embeddedUI embed.FS
 
 func main() {

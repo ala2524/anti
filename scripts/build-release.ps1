@@ -59,6 +59,31 @@ try {
         throw "Failed to build anti.exe (exit code $LASTEXITCODE)."
     }
 
+    $DesktopDir = Join-Path $RepoRoot "desktop"
+    $DesktopNodeModules = Join-Path $DesktopDir "node_modules"
+    $DesktopDist = Join-Path $DesktopDir "dist"
+    $EmbeddedUiDir = Join-Path $RepoRoot "cmd\anti-gui\ui"
+    if ((Test-Path -LiteralPath $DesktopNodeModules) -and (Get-Command npm -ErrorAction SilentlyContinue)) {
+        Write-Host "Building modern React UI in desktop/..."
+        Push-Location $DesktopDir
+        try {
+            & npm run build
+            if ($LASTEXITCODE -ne 0) {
+                throw "Failed to build desktop frontend (exit code $LASTEXITCODE)."
+            }
+        } finally {
+            Pop-Location
+        }
+        if (Test-Path -LiteralPath $DesktopDist) {
+            if (Test-Path -LiteralPath $EmbeddedUiDir) {
+                Remove-Item -Path (Join-Path $EmbeddedUiDir "*") -Recurse -Force
+            } else {
+                New-Item -ItemType Directory -Force -Path $EmbeddedUiDir | Out-Null
+            }
+            Copy-Item -Path (Join-Path $DesktopDist "*") -Destination $EmbeddedUiDir -Recurse -Force
+        }
+    }
+
     Write-Host ("Building anti-gui.exe ({0}, commit {1}, {2})..." -f $Version, $Commit, $Date)
     $GuiLdFlags = "-H=windowsgui -s -w -X main.Version=$Version -X main.Commit=$Commit -X main.BuildDate=$Date"
     & go build -trimpath -ldflags $GuiLdFlags -o $GuiExePath ./cmd/anti-gui

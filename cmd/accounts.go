@@ -3,8 +3,10 @@ package cmd
 import (
 	"bufio"
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -22,9 +24,11 @@ import (
 var (
 	switchTarget string
 	removeYes    bool
+	listJSON     bool
 )
 
 func init() {
+	listCmd.Flags().BoolVar(&listJSON, "json", false, "Output accounts and quota details as JSON")
 	RootCmd.AddCommand(listCmd)
 	RootCmd.AddCommand(infoCmd)
 	RootCmd.AddCommand(statusCmd)
@@ -43,22 +47,192 @@ func init() {
 	RootCmd.AddCommand(removeCmd)
 }
 
+type listModelJSON struct {
+	Provider     string `json:"provider"`
+	Name         string `json:"name"`
+	RemainingPct int    `json:"remaining_pct"`
+	UsedPct      int    `json:"used_pct"`
+	ResetTime    string `json:"reset_time,omitempty"`
+}
+
+type listAccountJSON struct {
+	ID              string          `json:"id"`
+	Email           string          `json:"email"`
+	Name            string          `json:"name,omitempty"`
+	Status          string          `json:"status,omitempty"`
+	ActiveCLI       bool            `json:"active_cli"`
+	ActiveIDE       bool            `json:"active_ide"`
+	TokenExpired    bool            `json:"token_expired"`
+	TokenExpiry     string          `json:"token_expiry,omitempty"`
+	GemPro          string          `json:"gem_pro,omitempty"`
+	GemFlash        string          `json:"gem_flash,omitempty"`
+	Claude          string          `json:"claude,omitempty"`
+	GemProPct       *int            `json:"gem_pro_pct,omitempty"`
+	GemFlashPct     *int            `json:"gem_flash_pct,omitempty"`
+	ClaudePct       *int            `json:"claude_pct,omitempty"`
+	AvgRemainingPct *int            `json:"avg_remaining_pct,omitempty"`
+	AvgUsedPct      *int            `json:"avg_used_pct,omitempty"`
+	Models          []listModelJSON `json:"models,omitempty"`
+}
+
+func clampPct(v int) int {
+	if v < 0 {
+		return 0
+	}
+	if v > 100 {
+		return 100
+	}
+	return v
+}
+
+func modelProvider(name string) string {
+	ln := strings.ToLower(name)
+	if strings.Contains(ln, "gemini") {
+		return "GOOGLE"
+	}
+	if strings.Contains(ln, "claude") {
+		return "ANTHROPIC"
+	}
+	return "OTHER"
+}
+
+func quotaGroupValues(q *db.Quota) (gpVal, gfVal, clVal *int) {
+	if q == nil || len(q.Models) == 0 {
+		return nil, nil, nil
+	}
+	var gpV, gfV, clV []int
+	for name, m := range q.Models {
+		pct := clampPct(m.Percentage)
+		n := strings.ToLower(name)
+		if strings.Contains(n, "gemini") && strings.Contains(n, "pro") {
+			gpV = append(gpV, pct)
+		}
+		if strings.Contains(n, "gemini") && strings.Contains(n, "flash") {
+			gfV = append(gfV, pct)
+		}
+		if strings.Contains(n, "claude") {
+			clV = append(clV, pct)
+		}
+	}
+	minPtr := func(vals []int) *int {
+		if len(vals) == 0 {
+			return nil
+		}
+		m := vals[0]
+		for _, v := range vals[1:] {
+			if v < m {
+				m = v
+			}
+		}
+		return &m
+	}
+	return minPtr(gpV), minPtr(gfV), minPtr(clV)
+}
+
 func runList() error {
+	return runListWithWriter(os.Stdout, false)
+}
+
+func runListWithWriter(w io.Writer, asJSON bool) error {
 	accounts, err := db.ListAccounts()
 	if err != nil {
 		return err
 	}
-	if len(accounts) == 0 {
-		fmt.Println("No accounts yet.")
-		fmt.Println("  anti login        — browser OAuth")
-		fmt.Println("  anti import-ide   — pull from signed-in Antigravity IDE")
+
+	activeAgy := db.GetActiveForTarget(string(target.Agy))
+	activeIDE := db.GetActiveForTarget(string(target.IDE))
+
+	if asJSON {
+		out := make([]listAccountJSON, 0, len(accounts))
+		for _, a := range accounts {
+			var tags []string
+			activeCLI := a.ID != "" && a.ID == activeAgy
+			activeIDEFlag := a.ID != "" && a.ID == activeIDE
+			if activeCLI {
+				tags = append(tags, "cli")
+			}
+			if activeIDEFlag {
+				tags = append(tags, "ide")
+			}
+			if a.IsActive && len(tags) == 0 {
+				tags = append(tags, "active")
+			}
+			tokExpired := db.IsTokenExpired(a.Token)
+			if tokExpired {
+				tags = append(tags, "token-exp")
+			}
+			tokExpiry := ""
+			if a.Token != nil && a.Token.ExpiryTimestamp > 0 {
+				tokExpiry = time.Unix(a.Token.ExpiryTimestamp, 0).UTC().Format(time.RFC3339)
+			}
+			gp, gf, cl := quotaGroups(a.Quota)
+			gpVal, gfVal, clVal := quotaGroupValues(a.Quota)
+
+			var models []listModelJSON
+			var avgRem, avgUsed *int
+			if a.Quota != nil && len(a.Quota.Models) > 0 {
+				models = make([]listModelJSON, 0, len(a.Quota.Models))
+				sumRem := 0
+				for name, m := range a.Quota.Models {
+					rem := clampPct(m.Percentage)
+					sumRem += rem
+					models = append(models, listModelJSON{
+						Provider:     modelProvider(name),
+						Name:         name,
+						RemainingPct: rem,
+						UsedPct:      100 - rem,
+						ResetTime:    m.ResetTime,
+					})
+				}
+				slices.SortFunc(models, func(x, y listModelJSON) int {
+					if c := cmp.Compare(y.RemainingPct, x.RemainingPct); c != 0 {
+						return c
+					}
+					return cmp.Compare(x.Name, y.Name)
+				})
+				avgR := sumRem / len(models)
+				avgU := 100 - avgR
+				avgRem = &avgR
+				avgUsed = &avgU
+			}
+
+			out = append(out, listAccountJSON{
+				ID:              a.ID,
+				Email:           a.Email,
+				Name:            a.Name,
+				Status:          strings.Join(tags, ","),
+				ActiveCLI:       activeCLI,
+				ActiveIDE:       activeIDEFlag,
+				TokenExpired:    tokExpired,
+				TokenExpiry:     tokExpiry,
+				GemPro:          gp,
+				GemFlash:        gf,
+				Claude:          cl,
+				GemProPct:       gpVal,
+				GemFlashPct:     gfVal,
+				ClaudePct:       clVal,
+				AvgRemainingPct: avgRem,
+				AvgUsedPct:      avgUsed,
+				Models:          models,
+			})
+		}
+		enc, err := json.MarshalIndent(out, "", "  ")
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(w, string(enc))
 		return nil
 	}
 
-	fmt.Printf("%-36s %-14s %10s %10s %10s\n", "EMAIL", "STATUS", "GEM-PRO", "GEM-FLASH", "CLAUDE")
-	fmt.Println(strings.Repeat("-", 84))
-	activeAgy := db.GetActiveForTarget(string(target.Agy))
-	activeIDE := db.GetActiveForTarget(string(target.IDE))
+	if len(accounts) == 0 {
+		fmt.Fprintln(w, "No accounts yet.")
+		fmt.Fprintln(w, "  anti login        — browser OAuth")
+		fmt.Fprintln(w, "  anti import-ide   — pull from signed-in Antigravity IDE")
+		return nil
+	}
+
+	fmt.Fprintf(w, "%-36s %-14s %10s %10s %10s\n", "EMAIL", "STATUS", "GEM-PRO", "GEM-FLASH", "CLAUDE")
+	fmt.Fprintln(w, strings.Repeat("-", 84))
 	for _, a := range accounts {
 		var tags []string
 		if a.ID != "" && a.ID == activeAgy {
@@ -75,7 +249,7 @@ func runList() error {
 		}
 		status := strings.Join(tags, ",")
 		gp, gf, cl := quotaGroups(a.Quota)
-		fmt.Printf("%-36s %-14s %10s %10s %10s\n", a.Email, status, gp, gf, cl)
+		fmt.Fprintf(w, "%-36s %-14s %10s %10s %10s\n", a.Email, status, gp, gf, cl)
 	}
 	return nil
 }
@@ -86,7 +260,7 @@ var listCmd = &cobra.Command{
 	Short:   "List accounts with quota summary",
 	Args:    cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return runList()
+		return runListWithWriter(cmd.OutOrStdout(), listJSON)
 	},
 }
 
