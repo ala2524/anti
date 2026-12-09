@@ -151,6 +151,18 @@ export function getCommandRiskMeta(
     };
   }
 
+  if (key === "warmup") {
+    return {
+      level: "high",
+      shortLabel: "Orta-Yüksek Risk (Prompt)",
+      label: "Orta-Yüksek Risk — Kontrollü Haftalık Sayaç Başlatıcı",
+      summary: "Seçili hesaplara tek seferlik hafif prompt ile 7 günlük sayacı başlatır.",
+      detail:
+        "Arka planda gizli döngü kurmaz. Yalnızca sizin onayınızla, hesap başına 60sn zorunlu soğuma aralığı ve tek seferde en fazla 3 hesap sınırıyla resmi agy CLI üzerinden en hafif modeli çalıştırır; 429 gelirse anında durur ve başlangıç CLI hesabınızı geri yükler.",
+      pillClass: "border-destructive/40 bg-destructive/10 text-destructive",
+    };
+  }
+
   if (key === "remove" || key === "rm") {
     return {
       level: "high",
@@ -444,6 +456,80 @@ export function formatShortDate(iso?: string): string {
   });
 }
 
+export interface AccountResetBreakdown {
+  fiveHourIso: string | null;
+  weeklyIso: string | null;
+  geminiWeeklyIso: string | null;
+  claudeWeeklyIso: string | null;
+  hasLiveUsage: boolean;
+  weeklyStarted: boolean;
+}
+
+function earlierFutureISO(cur: string | null, cand?: string): string | null {
+  if (!cand) {
+    return cur;
+  }
+  const candMs = Date.parse(cand);
+  if (Number.isNaN(candMs) || candMs <= Date.now()) {
+    return cur;
+  }
+  if (!cur) {
+    return cand;
+  }
+  const curMs = Date.parse(cur);
+  return Number.isNaN(curMs) || candMs < curMs ? cand : cur;
+}
+
+export function getAccountResetBreakdown(
+  acc: AccountSummary,
+): AccountResetBreakdown {
+  let fiveHourIso: string | null = earlierFutureISO(null, acc.five_hour_reset_time);
+  let weeklyIso: string | null = earlierFutureISO(null, acc.weekly_reset_time);
+  let geminiWeeklyIso: string | null = earlierFutureISO(
+    null,
+    acc.gemini_weekly_reset_time,
+  );
+  let claudeWeeklyIso: string | null = earlierFutureISO(
+    null,
+    acc.claude_weekly_reset_time,
+  );
+
+  const groups = acc.usage_groups ?? [];
+  for (const g of groups) {
+    const low = g.name.toLowerCase();
+    const isGem = low.includes("gemini");
+    const isClaude = low.includes("claude") || low.includes("gpt");
+    for (const b of g.buckets) {
+      if (!b.reset_time) {
+        continue;
+      }
+      if (b.window === "5h") {
+        fiveHourIso = earlierFutureISO(fiveHourIso, b.reset_time);
+      } else if (b.window === "weekly") {
+        weeklyIso = earlierFutureISO(weeklyIso, b.reset_time);
+        if (isGem) {
+          geminiWeeklyIso = earlierFutureISO(geminiWeeklyIso, b.reset_time);
+        }
+        if (isClaude) {
+          claudeWeeklyIso = earlierFutureISO(claudeWeeklyIso, b.reset_time);
+        }
+      }
+    }
+  }
+
+  const hasLiveUsage = Boolean(acc.has_live_usage) || groups.length > 0;
+  const weeklyStarted = Boolean(acc.weekly_started) || Boolean(weeklyIso);
+
+  return {
+    fiveHourIso,
+    weeklyIso,
+    geminiWeeklyIso,
+    claudeWeeklyIso,
+    hasLiveUsage,
+    weeklyStarted,
+  };
+}
+
 export function getEarliestResetTime(acc: AccountSummary): string | null {
   const groups = acc.usage_groups ?? [];
   let earliestMs: number | null = null;
@@ -587,6 +673,18 @@ export function sortAccounts(
       case "expiry": {
         const diff = accountExpiryRank(a) - accountExpiryRank(b);
         if (diff !== 0) return diff;
+        return a.email.localeCompare(b.email);
+      }
+      case "weekly_reset": {
+        const ra = getAccountResetBreakdown(a);
+        const rb = getAccountResetBreakdown(b);
+        const aPend = getAccountAuthState(a) !== "logged_in";
+        const bPend = getAccountAuthState(b) !== "logged_in";
+        if (aPend !== bPend) return aPend ? 1 : -1;
+        const aMs = ra.weeklyIso ? Date.parse(ra.weeklyIso) : Number.MAX_SAFE_INTEGER;
+        const bMs = rb.weeklyIso ? Date.parse(rb.weeklyIso) : Number.MAX_SAFE_INTEGER;
+        if (aMs !== bMs) return aMs - bMs;
+        if (ra.hasLiveUsage !== rb.hasLiveUsage) return ra.hasLiveUsage ? -1 : 1;
         return a.email.localeCompare(b.email);
       }
       case "tier": {

@@ -90,13 +90,38 @@ type listAccountJSON struct {
 	ClaudePct            *int            `json:"claude_pct,omitempty"`
 	AvgRemainingPct      *int            `json:"avg_remaining_pct,omitempty"`
 	AvgUsedPct           *int            `json:"avg_used_pct,omitempty"`
-	FiveHourRemainingPct *int            `json:"five_hour_remaining_pct,omitempty"`
-	FiveHourUsedPct      *int            `json:"five_hour_used_pct,omitempty"`
-	WeeklyRemainingPct   *int            `json:"weekly_remaining_pct,omitempty"`
-	WeeklyUsedPct        *int            `json:"weekly_used_pct,omitempty"`
-	UsageGroups          []db.QuotaGroup `json:"usage_groups,omitempty"`
-	QuotaUpdatedAt       string          `json:"quota_updated_at,omitempty"`
-	Models               []listModelJSON `json:"models,omitempty"`
+	FiveHourRemainingPct  *int            `json:"five_hour_remaining_pct,omitempty"`
+	FiveHourUsedPct       *int            `json:"five_hour_used_pct,omitempty"`
+	WeeklyRemainingPct    *int            `json:"weekly_remaining_pct,omitempty"`
+	WeeklyUsedPct         *int            `json:"weekly_used_pct,omitempty"`
+	FiveHourResetTime     string          `json:"five_hour_reset_time,omitempty"`
+	WeeklyResetTime       string          `json:"weekly_reset_time,omitempty"`
+	GeminiWeeklyResetTime string          `json:"gemini_weekly_reset_time,omitempty"`
+	ClaudeWeeklyResetTime string          `json:"claude_weekly_reset_time,omitempty"`
+	WeeklyStarted         bool            `json:"weekly_started"`
+	HasLiveUsage          bool            `json:"has_live_usage"`
+	UsageGroups           []db.QuotaGroup `json:"usage_groups,omitempty"`
+	QuotaUpdatedAt        string          `json:"quota_updated_at,omitempty"`
+	Models                []listModelJSON `json:"models,omitempty"`
+}
+
+func pickEarlierFutureISO(curISO, candISO string, now time.Time) string {
+	trimmed := strings.TrimSpace(candISO)
+	if trimmed == "" {
+		return curISO
+	}
+	candT, err := time.Parse(time.RFC3339, trimmed)
+	if err != nil || !candT.After(now) {
+		return curISO
+	}
+	if curISO == "" {
+		return trimmed
+	}
+	curT, err := time.Parse(time.RFC3339, curISO)
+	if err != nil || candT.Before(curT) {
+		return trimmed
+	}
+	return curISO
 }
 
 func clampPct(v int) int {
@@ -215,8 +240,11 @@ func runListWithWriter(w io.Writer, asJSON bool, live bool) error {
 			var models []listModelJSON
 			var avgRem, avgUsed *int
 			var h5Rem, h5Used, wkRem, wkUsed *int
+			var h5Reset, wkReset, gemWkReset, claudeWkReset string
+			var hasLiveUsage, weeklyStarted bool
 			var usageGroups []db.QuotaGroup
 			quotaUpdatedAt := ""
+			now := time.Now()
 
 			if a.Quota != nil {
 				usageGroups = a.Quota.UsageGroups
@@ -249,19 +277,32 @@ func runListWithWriter(w io.Writer, asJSON bool, live bool) error {
 				}
 
 				if len(usageGroups) > 0 {
+					hasLiveUsage = true
 					var h5Vals, wkVals, allVals []int
 					for _, g := range usageGroups {
+						gLow := strings.ToLower(g.Name)
+						isGem := strings.Contains(gLow, "gemini")
+						isClaude := strings.Contains(gLow, "claude") || strings.Contains(gLow, "gpt")
 						for _, b := range g.Buckets {
 							rem := clampPct(b.RemainingPct)
 							allVals = append(allVals, rem)
 							switch strings.ToLower(b.Window) {
 							case "5h":
 								h5Vals = append(h5Vals, rem)
+								h5Reset = pickEarlierFutureISO(h5Reset, b.ResetTime, now)
 							case "weekly":
 								wkVals = append(wkVals, rem)
+								wkReset = pickEarlierFutureISO(wkReset, b.ResetTime, now)
+								if isGem {
+									gemWkReset = pickEarlierFutureISO(gemWkReset, b.ResetTime, now)
+								}
+								if isClaude {
+									claudeWkReset = pickEarlierFutureISO(claudeWkReset, b.ResetTime, now)
+								}
 							}
 						}
 					}
+					weeklyStarted = wkReset != ""
 					if len(h5Vals) > 0 {
 						m := slices.Min(h5Vals)
 						u := 100 - m
@@ -288,34 +329,40 @@ func runListWithWriter(w io.Writer, asJSON bool, live bool) error {
 			}
 
 			out = append(out, listAccountJSON{
-				ID:                   a.ID,
-				Email:                a.Email,
-				Name:                 a.Name,
-				Tier:                 a.Tier,
-				LoggedIn:             loggedIn,
-				AuthState:            authState,
-				StatusReason:         a.StatusReason,
-				CooldownUntil:        cooldownISO,
-				Status:               strings.Join(tags, ","),
-				ActiveCLI:            activeCLI,
-				ActiveIDE:            activeIDEFlag,
-				TokenExpired:         tokExpired,
-				TokenExpiry:          tokExpiry,
-				GemPro:               gp,
-				GemFlash:             gf,
-				Claude:               cl,
-				GemProPct:            gpVal,
-				GemFlashPct:          gfVal,
-				ClaudePct:            clVal,
-				AvgRemainingPct:      avgRem,
-				AvgUsedPct:           avgUsed,
-				FiveHourRemainingPct: h5Rem,
-				FiveHourUsedPct:      h5Used,
-				WeeklyRemainingPct:   wkRem,
-				WeeklyUsedPct:        wkUsed,
-				UsageGroups:          usageGroups,
-				QuotaUpdatedAt:       quotaUpdatedAt,
-				Models:               models,
+				ID:                    a.ID,
+				Email:                 a.Email,
+				Name:                  a.Name,
+				Tier:                  a.Tier,
+				LoggedIn:              loggedIn,
+				AuthState:             authState,
+				StatusReason:          a.StatusReason,
+				CooldownUntil:         cooldownISO,
+				Status:                strings.Join(tags, ","),
+				ActiveCLI:             activeCLI,
+				ActiveIDE:             activeIDEFlag,
+				TokenExpired:          tokExpired,
+				TokenExpiry:           tokExpiry,
+				GemPro:                gp,
+				GemFlash:              gf,
+				Claude:                cl,
+				GemProPct:             gpVal,
+				GemFlashPct:           gfVal,
+				ClaudePct:             clVal,
+				AvgRemainingPct:       avgRem,
+				AvgUsedPct:            avgUsed,
+				FiveHourRemainingPct:  h5Rem,
+				FiveHourUsedPct:       h5Used,
+				WeeklyRemainingPct:    wkRem,
+				WeeklyUsedPct:         wkUsed,
+				FiveHourResetTime:     h5Reset,
+				WeeklyResetTime:       wkReset,
+				GeminiWeeklyResetTime: gemWkReset,
+				ClaudeWeeklyResetTime: claudeWkReset,
+				WeeklyStarted:         weeklyStarted,
+				HasLiveUsage:          hasLiveUsage,
+				UsageGroups:           usageGroups,
+				QuotaUpdatedAt:        quotaUpdatedAt,
+				Models:                models,
 			})
 		}
 		enc, err := json.MarshalIndent(out, "", "  ")

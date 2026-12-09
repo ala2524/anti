@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/ala2524/anti/internal/aliases"
+	"github.com/ala2524/anti/internal/api"
 	"github.com/ala2524/anti/internal/db"
 	"github.com/ala2524/anti/internal/paths"
 	"github.com/ala2524/anti/internal/target"
@@ -75,6 +77,18 @@ func resetRootCmdState() {
 	autoSwitchPreferTier = true
 	_ = watchCmd.Flags().Set("interval", "60")
 	watchInterval = 60
+	_ = warmupCmd.Flags().Set("accounts", "")
+	_ = warmupCmd.Flags().Set("group", "gemini")
+	_ = warmupCmd.Flags().Set("delay", "60")
+	_ = warmupCmd.Flags().Set("max", "3")
+	_ = warmupCmd.Flags().Set("dry-run", "false")
+	_ = warmupCmd.Flags().Set("yes", "false")
+	warmupAccounts = ""
+	warmupGroup = "gemini"
+	warmupDelay = 60
+	warmupMax = 3
+	warmupDryRun = false
+	warmupYes = false
 	_ = loginCmd.Flags().Set("email", "")
 	_ = loginCmd.Flags().Set("tier", "")
 	loginEmailHint = ""
@@ -610,22 +624,24 @@ func TestListCommandJSON(t *testing.T) {
 		RefreshToken:    "ref-json",
 		ExpiryTimestamp: time.Now().Add(time.Hour).Unix(),
 	}
+	future5h := time.Now().Add(3 * time.Hour).UTC().Format(time.RFC3339)
+	futureWk := time.Now().Add(72 * time.Hour).UTC().Format(time.RFC3339)
 	quota := &db.Quota{
 		Models: map[string]db.ModelQuota{
-			"gemini-2.5-pro":   {Percentage: 80, ResetTime: "2026-12-10T00:00:00Z"},
-			"gemini-2.5-flash": {Percentage: 60, ResetTime: "2026-12-10T01:00:00Z"},
-			"claude-sonnet-4":  {Percentage: 40, ResetTime: "2026-12-10T02:00:00Z"},
+			"gemini-2.5-pro":   {Percentage: 80, ResetTime: future5h},
+			"gemini-2.5-flash": {Percentage: 60, ResetTime: future5h},
+			"claude-sonnet-4":  {Percentage: 40, ResetTime: futureWk},
 		},
 		UsageGroups: []db.QuotaGroup{
 			{
 				Name: "Gemini Models",
 				Buckets: []db.QuotaBucket{
-					{ID: "gemini-weekly", Name: "Weekly Limit Remaining", Window: "weekly", RemainingPct: 13, UsedPct: 87, ResetTime: "2026-12-13T13:16:05Z"},
-					{ID: "gemini-5h", Name: "Five Hour Limit Remaining", Window: "5h", RemainingPct: 59, UsedPct: 41, ResetTime: "2026-12-09T16:56:23Z"},
+					{ID: "gemini-weekly", Name: "Weekly Limit Remaining", Window: "weekly", RemainingPct: 13, UsedPct: 87, ResetTime: futureWk},
+					{ID: "gemini-5h", Name: "Five Hour Limit Remaining", Window: "5h", RemainingPct: 59, UsedPct: 41, ResetTime: future5h},
 				},
 			},
 		},
-		UpdatedAt: "2026-12-09T13:40:00Z",
+		UpdatedAt: time.Now().UTC().Format(time.RFC3339),
 	}
 	if err := db.UpsertAccount("json@example.com", "JSON User", "", tok, quota); err != nil {
 		t.Fatal(err)
@@ -656,6 +672,10 @@ func TestListCommandJSON(t *testing.T) {
 	}
 	if got.AvgRemainingPct == nil || *got.AvgRemainingPct != 36 || got.AvgUsedPct == nil || *got.AvgUsedPct != 64 {
 		t.Fatalf("unexpected avg remaining/used from usage_groups: %v / %v", got.AvgRemainingPct, got.AvgUsedPct)
+	}
+	if got.FiveHourResetTime != future5h || got.WeeklyResetTime != futureWk || got.GeminiWeeklyResetTime != futureWk || !got.WeeklyStarted || !got.HasLiveUsage {
+		t.Fatalf("unexpected reset breakdown in list --json: 5h=%q wk=%q gem=%q started=%v live=%v",
+			got.FiveHourResetTime, got.WeeklyResetTime, got.GeminiWeeklyResetTime, got.WeeklyStarted, got.HasLiveUsage)
 	}
 	if len(got.Models) != 3 {
 		t.Fatalf("expected 3 models, got %d", len(got.Models))
@@ -828,5 +848,142 @@ func TestAutoSwitchUsageGroupsCooldownAndPreferTier(t *testing.T) {
 	}
 	if !strings.Contains(outClaude, "ultra@example.com") {
 		t.Fatalf("expected ultra@example.com for claude group, got: %q", outClaude)
+	}
+}
+
+func TestWarmupDryRunPacingFailFastAndRestore(t *testing.T) {
+	isolateStoreEnv(t)
+	if err := db.EnsureStore(); err != nil {
+		t.Fatal(err)
+	}
+
+	origRead := warmupReadCredFn
+	origWrite := warmupWriteCredFn
+	origVal := warmupValidateFn
+	origFetch := warmupFetchUsageFn
+	origPick := warmupPickModelFn
+	origPrompt := warmupPromptFn
+	origSleep := warmupSleepFn
+	t.Cleanup(func() {
+		warmupReadCredFn = origRead
+		warmupWriteCredFn = origWrite
+		warmupValidateFn = origVal
+		warmupFetchUsageFn = origFetch
+		warmupPickModelFn = origPick
+		warmupPromptFn = origPrompt
+		warmupSleepFn = origSleep
+	})
+
+	tok := &db.Token{AccessToken: "orig-acc", RefreshToken: "orig-ref", ExpiryTimestamp: time.Now().Add(time.Hour).Unix()}
+	futureReset := time.Now().Add(48 * time.Hour).UTC().Format(time.RFC3339)
+
+	// Unstarted Ultra & Student + already-started Pro + pending + cooldown
+	_ = db.UpsertAccount("orig@example.com", "Orig", "", tok, &db.Quota{
+		Models:      map[string]db.ModelQuota{},
+		UsageGroups: []db.QuotaGroup{{Name: "Gemini Models", Buckets: []db.QuotaBucket{{Window: "weekly", RemainingPct: 50, ResetTime: futureReset}}}},
+	})
+	origAcc, _ := db.FindAccount("orig@example.com")
+	_ = db.SetActiveForTarget(string(target.Agy), origAcc.ID)
+
+	_ = db.UpsertAccount("ultra-unstarted@example.com", "Ultra", "", &db.Token{AccessToken: "u-acc", RefreshToken: "u-ref", ExpiryTimestamp: time.Now().Add(time.Hour).Unix()}, nil)
+	_ = db.UpdateAccountTier("ultra-unstarted@example.com", "ultra")
+
+	_ = db.UpsertAccount("student-unstarted@example.com", "Student", "", &db.Token{AccessToken: "s-acc", RefreshToken: "s-ref", ExpiryTimestamp: time.Now().Add(time.Hour).Unix()}, nil)
+	_ = db.UpdateAccountTier("student-unstarted@example.com", "student")
+
+	_ = db.UpsertAccount("cooled-unstarted@example.com", "Cooled", "", &db.Token{AccessToken: "c-acc", RefreshToken: "c-ref", ExpiryTimestamp: time.Now().Add(time.Hour).Unix()}, nil)
+	_ = db.SetAccountCooldown("cooled-unstarted@example.com", time.Now().Add(10*time.Minute).Unix())
+
+	_, _ = db.AddPendingAccount("pending@example.com", "pro", "")
+
+	// 1. Rejects delay < 30s
+	if _, _, err := executeRootWithOutput(t, "", "warmup", "--delay", "15", "--dry-run"); err == nil {
+		t.Fatal("expected error for --delay < 30")
+	}
+
+	// 2. --dry-run lists ultra-unstarted & student-unstarted in tier order, skipping cooled/pending/orig
+	dryOut, _, err := executeRootWithOutput(t, "", "warmup", "--dry-run", "--max", "2")
+	if err != nil {
+		t.Fatalf("warmup --dry-run failed: %v", err)
+	}
+	idxUltra := strings.Index(dryOut, "ultra-unstarted@example.com")
+	idxStudent := strings.Index(dryOut, "student-unstarted@example.com")
+	if idxUltra < 0 || idxStudent < 0 || idxUltra > idxStudent {
+		t.Fatalf("expected ultra before student in dry-run output:\n%s", dryOut)
+	}
+	if strings.Contains(dryOut, "cooled-unstarted") || strings.Contains(dryOut, "pending@") || strings.Contains(dryOut, "orig@") {
+		t.Fatalf("dry-run unexpectedly included ineligible accounts:\n%s", dryOut)
+	}
+
+	// 3. Real run with mocked hooks: prompts ultra-unstarted, sleeps, skips student because live pre-check shows active, restores orig cred.
+	var written []string
+	var prompts []string
+	var slept time.Duration
+	fetchSeq := 0
+	warmupReadCredFn = func() (*db.Token, error) { return tok, nil }
+	warmupWriteCredFn = func(t *db.Token) error {
+		written = append(written, t.AccessToken)
+		return nil
+	}
+	warmupValidateFn = func(a *db.Account) (bool, bool, error) { return true, false, nil }
+	warmupPickModelFn = func(ctx context.Context, group string) string { return "gemini-4-carbon-low" }
+	warmupSleepFn = func(ctx context.Context, d time.Duration) error {
+		slept = d
+		return nil
+	}
+	warmupFetchUsageFn = func(ctx context.Context) ([]db.QuotaGroup, error) {
+		fetchSeq++
+		switch fetchSeq {
+		case 1: // pre-check ultra -> not started
+			return []db.QuotaGroup{{Name: "Gemini Models", Buckets: []db.QuotaBucket{{Window: "weekly", RemainingPct: 100}}}}, nil
+		case 2: // post-check ultra -> started!
+			return []db.QuotaGroup{{Name: "Gemini Models", Buckets: []db.QuotaBucket{{Window: "weekly", RemainingPct: 99, ResetTime: futureReset}}}}, nil
+		default: // pre-check student -> already started on server -> skip prompt!
+			return []db.QuotaGroup{{Name: "Gemini Models", Buckets: []db.QuotaBucket{{Window: "weekly", RemainingPct: 95, ResetTime: futureReset}}}}, nil
+		}
+	}
+	warmupPromptFn = func(ctx context.Context, model, prompt string) (string, error) {
+		prompts = append(prompts, model)
+		return "OK", nil
+	}
+
+	out, _, err := executeRootWithOutput(t, "", "warmup", "--delay", "30", "--max", "2", "--yes")
+	if err != nil {
+		t.Fatalf("warmup execution failed: %v\n%s", err, out)
+	}
+	if len(prompts) != 1 || prompts[0] != "gemini-4-carbon-low" {
+		t.Fatalf("expected exactly 1 prompt using gemini-4-carbon-low, got %v", prompts)
+	}
+	if slept != 30*time.Second {
+		t.Fatalf("expected 30s sleep between accounts, got %v", slept)
+	}
+	if len(written) == 0 || written[len(written)-1] != "orig-acc" {
+		t.Fatalf("expected original CLI credential restored last, got written=%v", written)
+	}
+
+	// Verify DB saved weekly reset time for ultra-unstarted
+	uReloaded, _ := db.FindAccount("ultra-unstarted@example.com")
+	if uReloaded.Quota == nil || !api.GroupWeeklyStarted(uReloaded.Quota.UsageGroups, "gemini") {
+		t.Fatalf("expected weekly cycle persisted in DB for ultra-unstarted, got %+v", uReloaded.Quota)
+	}
+
+	// 4. Fail-fast on 429 marks cooldown and restores orig cred
+	_ = db.UpsertAccount("rate429@example.com", "Rate429", "", &db.Token{AccessToken: "r-acc", RefreshToken: "r-ref", ExpiryTimestamp: time.Now().Add(time.Hour).Unix()}, nil)
+	written = nil
+	warmupFetchUsageFn = func(ctx context.Context) ([]db.QuotaGroup, error) {
+		return []db.QuotaGroup{{Name: "Gemini Models", Buckets: []db.QuotaBucket{{Window: "weekly", RemainingPct: 100}}}}, nil
+	}
+	warmupPromptFn = func(ctx context.Context, model, prompt string) (string, error) {
+		return "HTTP 429 rate limit", fmt.Errorf("exit status 1")
+	}
+	if _, _, err := executeRootWithOutput(t, "", "warmup", "--accounts", "rate429@example.com", "--yes"); err == nil || !strings.Contains(err.Error(), "rate limit") {
+		t.Fatalf("expected fail-fast rate limit error, got: %v", err)
+	}
+	rReloaded, _ := db.FindAccount("rate429@example.com")
+	if !rReloaded.IsInCooldown() {
+		t.Fatal("expected cooldown set on rate429 after 429")
+	}
+	if len(written) == 0 || written[len(written)-1] != "orig-acc" {
+		t.Fatalf("expected original CLI credential restored after fail-fast, got %v", written)
 	}
 }

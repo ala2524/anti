@@ -27,6 +27,7 @@ import {
 import { RegisterAccountsDialog } from "@/components/RegisterAccountsDialog";
 import { RiskBadge } from "@/components/RiskBadge";
 import { SmartRecommendationCard } from "@/components/SmartRecommendationCard";
+import { WeeklyCycleCard } from "@/components/WeeklyCycleCard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
@@ -42,7 +43,7 @@ import {
   formatRelativeReset,
   formatShortDate,
   getAccountAuthState,
-  getEarliestResetTime,
+  getAccountResetBreakdown,
   getTierMeta,
   parseAccountStatusTags,
   parseQuotaPercent,
@@ -1001,6 +1002,16 @@ export function AccountsPage({
         onSelectEmail={onSelectEmail}
       />
 
+      {/* Weekly Quota Cycle Tracker & Opt-In Paced Starter */}
+      <WeeklyCycleCard
+        accounts={accounts}
+        runningCommand={runningCommand}
+        onFastSwitchCLI={(email) => handleSwitch(email, "agy")}
+        onRunCommand={onRunCommand}
+        onReloadAccounts={onReloadAccounts}
+        onConfirm={onConfirm}
+      />
+
       {/* Selected Account `View Usage` Hero Card */}
       {selectedAcc ? (() => {
         const tags = parseAccountStatusTags(selectedAcc.status);
@@ -1438,6 +1449,7 @@ export function AccountsPage({
               >
                 <option value="tier">Plan (AI Ultra → AI Pro → Student → AI Plus)</option>
                 <option value="recommended">Önerilen Sıra</option>
+                <option value="weekly_reset">Haftalık Sıfırlama Zamanı</option>
                 <option value="weekly">Haftalık Limite Göre</option>
                 <option value="five_hour">5 Saatlik Limite Göre</option>
                 <option value="expiry">Süre / Sıfırlama Yakınlığı</option>
@@ -1465,9 +1477,9 @@ export function AccountsPage({
                     const isSelected = selectedAcc?.email === acc.email;
                     const h5 = acc.five_hour_remaining_pct;
                     const wk = acc.weekly_remaining_pct;
-                    const resetLabel = formatRelativeReset(
-                      getEarliestResetTime(acc),
-                    );
+                    const resets = getAccountResetBreakdown(acc);
+                    const h5ResetLabel = formatRelativeReset(resets.fiveHourIso);
+                    const wkResetLabel = formatRelativeReset(resets.weeklyIso);
                     const rowTierMeta = getTierMeta(acc.tier);
 
                     return (
@@ -1555,8 +1567,29 @@ export function AccountsPage({
                             <span className="text-muted-foreground">—</span>
                           )}
                         </td>
-                        <td className="whitespace-nowrap px-1.5 py-2 text-[10.5px] text-muted-foreground">
-                          {resetLabel || "—"}
+                        <td className="whitespace-nowrap px-1.5 py-1.5 text-[10px] leading-tight text-muted-foreground">
+                          <div className="flex flex-col gap-0.5">
+                            <span>
+                              5s:{" "}
+                              <span className="font-mono text-foreground/90">
+                                {h5ResetLabel || "Hazır"}
+                              </span>
+                            </span>
+                            {wkResetLabel ? (
+                              <span>
+                                Hf:{" "}
+                                <span className="font-mono text-primary">
+                                  {wkResetLabel}
+                                </span>
+                              </span>
+                            ) : resets.hasLiveUsage ? (
+                              <span className="font-medium text-warning">
+                                Hf: Başlatılmadı
+                              </span>
+                            ) : (
+                              <span>Hf: —</span>
+                            )}
+                          </div>
                         </td>
                         <td
                           className="whitespace-nowrap px-1.5 py-2 text-right"

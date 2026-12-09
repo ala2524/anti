@@ -100,13 +100,19 @@ type AccountSummary struct {
 	ClaudePct            *int               `json:"claude_pct,omitempty"`
 	AvgRemainingPct      *int               `json:"avg_remaining_pct,omitempty"`
 	AvgUsedPct           *int               `json:"avg_used_pct,omitempty"`
-	FiveHourRemainingPct *int               `json:"five_hour_remaining_pct,omitempty"`
-	FiveHourUsedPct      *int               `json:"five_hour_used_pct,omitempty"`
-	WeeklyRemainingPct   *int               `json:"weekly_remaining_pct,omitempty"`
-	WeeklyUsedPct        *int               `json:"weekly_used_pct,omitempty"`
-	UsageGroups          []QuotaGroup       `json:"usage_groups,omitempty"`
-	QuotaUpdatedAt       string             `json:"quota_updated_at,omitempty"`
-	Models               []ModelQuotaDetail `json:"models,omitempty"`
+	FiveHourRemainingPct  *int               `json:"five_hour_remaining_pct,omitempty"`
+	FiveHourUsedPct       *int               `json:"five_hour_used_pct,omitempty"`
+	WeeklyRemainingPct    *int               `json:"weekly_remaining_pct,omitempty"`
+	WeeklyUsedPct         *int               `json:"weekly_used_pct,omitempty"`
+	FiveHourResetTime     string             `json:"five_hour_reset_time,omitempty"`
+	WeeklyResetTime       string             `json:"weekly_reset_time,omitempty"`
+	GeminiWeeklyResetTime string             `json:"gemini_weekly_reset_time,omitempty"`
+	ClaudeWeeklyResetTime string             `json:"claude_weekly_reset_time,omitempty"`
+	WeeklyStarted         bool               `json:"weekly_started"`
+	HasLiveUsage          bool               `json:"has_live_usage"`
+	UsageGroups           []QuotaGroup       `json:"usage_groups,omitempty"`
+	QuotaUpdatedAt        string             `json:"quota_updated_at,omitempty"`
+	Models                []ModelQuotaDetail `json:"models,omitempty"`
 }
 
 // DoctorCheck represents one diagnostic row from `anti doctor`.
@@ -540,7 +546,7 @@ func categorizeCommand(name string) string {
 		return "Yardım / Araçlar"
 	case "list", "status", "info", "login", "register", "import-ide", "import-cli", "remove", "tier":
 		return "Hesaplar"
-	case "switch", "auto-switch", "refresh", "refresh-all", "validate", "watch", "sync":
+	case "switch", "auto-switch", "refresh", "refresh-all", "validate", "watch", "sync", "warmup":
 		return "Geçiş & Kota"
 	case "alias", "unalias", "export", "import-backup":
 		return "Yedek & Takma Ad"
@@ -562,7 +568,7 @@ func defaultNeedsArgsHint(name string) bool {
 
 func isDangerousCommand(name string) bool {
 	switch name {
-	case "remove", "auto-switch":
+	case "remove", "auto-switch", "warmup":
 		return true
 	default:
 		return false
@@ -571,7 +577,7 @@ func isDangerousCommand(name string) bool {
 
 func isLongRunningCommand(name string) bool {
 	switch name {
-	case "watch", "login":
+	case "watch", "login", "warmup":
 		return true
 	default:
 		return false

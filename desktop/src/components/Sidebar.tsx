@@ -23,8 +23,9 @@ import {
 import {
   NAV_ITEMS,
   formatRelativeReset,
+  formatShortDate,
   getAccountAuthState,
-  getEarliestResetTime,
+  getAccountResetBreakdown,
   getTierMeta,
   parseAccountStatusTags,
   type NavTabId,
@@ -194,6 +195,7 @@ export function Sidebar({
           >
             <option value="tier">Plan (Ultra→Plus)</option>
             <option value="recommended">Önerilen</option>
+            <option value="weekly_reset">Haftalık Sıfırlama</option>
             <option value="weekly">Haftalık ↓</option>
             <option value="five_hour">5 Saatlik ↓</option>
             <option value="expiry">Süre / Sıfırlama</option>
@@ -219,7 +221,26 @@ export function Sidebar({
               const isSelected = selectedEmail === acc.email;
               const h5 = acc.five_hour_remaining_pct;
               const wk = acc.weekly_remaining_pct;
-              const resetLabel = formatRelativeReset(getEarliestResetTime(acc));
+              const resets = getAccountResetBreakdown(acc);
+              const h5ResetLabel = formatRelativeReset(resets.fiveHourIso);
+              const wkResetLabel = formatRelativeReset(resets.weeklyIso);
+              const gemResetLabel = formatRelativeReset(resets.geminiWeeklyIso);
+              const claudeResetLabel = formatRelativeReset(resets.claudeWeeklyIso);
+              const timerTooltip = [
+                resets.fiveHourIso
+                  ? `5 Saatlik: ${formatShortDate(resets.fiveHourIso)}`
+                  : "5 Saatlik: Hazır / aktif pencere yok",
+                resets.geminiWeeklyIso
+                  ? `Gemini Haftalık: ${formatShortDate(resets.geminiWeeklyIso)} (${gemResetLabel})`
+                  : resets.hasLiveUsage
+                    ? "Gemini Haftalık: Başlatılmadı"
+                    : "Gemini Haftalık: Canlı veri çekilmedi",
+                resets.claudeWeeklyIso
+                  ? `Claude/GPT Haftalık: ${formatShortDate(resets.claudeWeeklyIso)} (${claudeResetLabel})`
+                  : resets.hasLiveUsage
+                    ? "Claude/GPT Haftalık: Başlatılmadı"
+                    : "Claude/GPT Haftalık: Canlı veri çekilmedi",
+              ].join("\n");
               const tierMeta = getTierMeta(acc.tier);
 
               return (
@@ -328,10 +349,32 @@ export function Sidebar({
                           </span>
                         ) : null}
                       </div>
-                      {resetLabel ? (
-                        <p className="mt-1 text-[9.5px] text-muted-foreground">
-                          Sıfırlama: {resetLabel}
-                        </p>
+                      {!isPending ? (
+                        <div
+                          title={timerTooltip}
+                          className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[9.5px]"
+                        >
+                          <span className="text-muted-foreground">
+                            5s:{" "}
+                            <span className="font-mono text-foreground/90">
+                              {h5ResetLabel || "Hazır"}
+                            </span>
+                          </span>
+                          {wkResetLabel ? (
+                            <span className="text-muted-foreground">
+                              Hf:{" "}
+                              <span className="font-mono font-medium text-primary">
+                                {wkResetLabel}
+                              </span>
+                            </span>
+                          ) : resets.hasLiveUsage ? (
+                            <span className="font-medium text-warning">
+                              Hf: Başlatılmadı
+                            </span>
+                          ) : (
+                            <span className="text-muted-foreground">Hf: Veri yok</span>
+                          )}
+                        </div>
                       ) : null}
                     </div>
 

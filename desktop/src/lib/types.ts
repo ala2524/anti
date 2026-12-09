@@ -130,6 +130,12 @@ export interface AccountSummary {
   five_hour_used_pct?: number | null;
   weekly_remaining_pct?: number | null;
   weekly_used_pct?: number | null;
+  five_hour_reset_time?: string;
+  weekly_reset_time?: string;
+  gemini_weekly_reset_time?: string;
+  claude_weekly_reset_time?: string;
+  weekly_started?: boolean;
+  has_live_usage?: boolean;
   usage_groups?: QuotaGroup[];
   quota_updated_at?: string;
   models?: ModelQuotaDetail[];
@@ -246,4 +252,5 @@ export type AccountSortMode =
   | "recommended"
   | "weekly"
   | "five_hour"
+  | "weekly_reset"
   | "expiry";

@@ -168,8 +168,15 @@ func SyncActiveCLIUsage(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	return SaveAccountUsageGroups(targetAcc, groups)
+}
 
-	q := targetAcc.Quota
+// SaveAccountUsageGroups updates an account's stored UsageGroups + UpdatedAt and persists to DB.
+func SaveAccountUsageGroups(acc *db.Account, groups []db.QuotaGroup) error {
+	if acc == nil {
+		return fmt.Errorf("account is nil")
+	}
+	q := acc.Quota
 	if q == nil {
 		q = &db.Quota{Models: map[string]db.ModelQuota{}}
 	} else if q.Models == nil {
@@ -177,5 +184,144 @@ func SyncActiveCLIUsage(ctx context.Context) error {
 	}
 	q.UsageGroups = groups
 	q.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-	return db.UpdateQuotaJSON(targetAcc.Email, q)
+	acc.Quota = q
+	return db.UpdateQuotaJSON(acc.Email, q)
+}
+
+// GroupWeeklyStarted reports whether the target group ("gemini"|"claude"|"both") already has an active future weekly reset_time.
+func GroupWeeklyStarted(groups []db.QuotaGroup, group string) bool {
+	return GroupWeeklyStartedAt(groups, group, time.Now())
+}
+
+// GroupWeeklyStartedAt checks active weekly reset times relative to refTime.
+func GroupWeeklyStartedAt(groups []db.QuotaGroup, group string, refTime time.Time) bool {
+	if len(groups) == 0 {
+		return false
+	}
+	var gemStarted, claudeStarted bool
+	for _, g := range groups {
+		gLow := strings.ToLower(g.Name)
+		isGem := strings.Contains(gLow, "gemini")
+		isClaude := strings.Contains(gLow, "claude") || strings.Contains(gLow, "gpt")
+		hasWeekly := false
+		for _, b := range g.Buckets {
+			if strings.ToLower(b.Window) != "weekly" || strings.TrimSpace(b.ResetTime) == "" {
+				continue
+			}
+			if t, err := time.Parse(time.RFC3339, b.ResetTime); err == nil && t.After(refTime) {
+				hasWeekly = true
+				break
+			}
+		}
+		if hasWeekly {
+			if isGem {
+				gemStarted = true
+			}
+			if isClaude {
+				claudeStarted = true
+			}
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(group)) {
+	case "claude":
+		return claudeStarted
+	case "both", "all":
+		return gemStarted && claudeStarted
+	case "gemini", "":
+		return gemStarted
+	default:
+		return gemStarted
+	}
+}
+
+// PickLightestCLIModel queries `agy models` and selects the lightest low-tier model for warmup.
+func PickLightestCLIModel(ctx context.Context, group string) string {
+	g := strings.ToLower(strings.TrimSpace(group))
+	fallback := "gemini-4-carbon-low"
+	if g == "claude" {
+		fallback = "claude-sonnet-5-5-low"
+	}
+
+	agyPath := findAgyBinary()
+	if agyPath == "" {
+		return fallback
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(runCtx, agyPath, "models")
+	configureHiddenCmd(cmd)
+	out, err := cmd.Output()
+	if err != nil {
+		return fallback
+	}
+
+	var candidates []string
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		id := strings.TrimSpace(fields[0])
+		low := strings.ToLower(id)
+		if g == "claude" {
+			if strings.Contains(low, "claude") {
+				candidates = append(candidates, id)
+			}
+		} else {
+			if strings.Contains(low, "gemini") && !strings.Contains(low, "orchestrator") {
+				candidates = append(candidates, id)
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		return fallback
+	}
+
+	// Priority: flash/carbon + low -> any low -> first match
+	for _, c := range candidates {
+		low := strings.ToLower(c)
+		if g == "claude" && strings.Contains(low, "sonnet") && strings.Contains(low, "low") {
+			return c
+		}
+		if g != "claude" && (strings.Contains(low, "carbon") || strings.Contains(low, "flash")) && strings.Contains(low, "low") {
+			return c
+		}
+	}
+	for _, c := range candidates {
+		if strings.Contains(strings.ToLower(c), "low") {
+			return c
+		}
+	}
+	return candidates[0]
+}
+
+// RunCLIWarmupPrompt runs a single lightweight non-interactive `agy --print` prompt to initialize weekly quota tracking.
+func RunCLIWarmupPrompt(ctx context.Context, model, prompt string) (string, error) {
+	agyPath := findAgyBinary()
+	if agyPath == "" {
+		return "", fmt.Errorf("agy executable not found")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	runCtx, cancel := context.WithTimeout(ctx, 40*time.Second)
+	defer cancel()
+
+	args := []string{"--print", "--disable-slash-commands", "--print-timeout", "30s"}
+	if m := strings.TrimSpace(model); m != "" {
+		args = append(args, "--model", m)
+	}
+	if strings.TrimSpace(prompt) == "" {
+		prompt = "Reply with OK."
+	}
+	args = append(args, "--prompt", prompt)
+
+	cmd := exec.CommandContext(runCtx, agyPath, args...)
+	configureHiddenCmd(cmd)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
 }
