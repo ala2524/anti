@@ -58,25 +58,50 @@ type ModelQuotaDetail struct {
 	ResetTime    string `json:"reset_time,omitempty"`
 }
 
+// QuotaBucket mirrors a 5-hour or weekly usage limit bucket.
+type QuotaBucket struct {
+	ID                string  `json:"id"`
+	Name              string  `json:"name"`
+	Description       string  `json:"description,omitempty"`
+	Window            string  `json:"window"`
+	RemainingFraction float64 `json:"remaining_fraction"`
+	RemainingPct      int     `json:"remaining_pct"`
+	UsedPct           int     `json:"used_pct"`
+	ResetTime         string  `json:"reset_time,omitempty"`
+}
+
+// QuotaGroup mirrors a model group's shared usage limits.
+type QuotaGroup struct {
+	Name        string        `json:"name"`
+	Description string        `json:"description,omitempty"`
+	Buckets     []QuotaBucket `json:"buckets"`
+}
+
 // AccountSummary represents a row parsed from `anti list` or `anti list --json`.
 type AccountSummary struct {
-	ID              string             `json:"id,omitempty"`
-	Email           string             `json:"email"`
-	Name            string             `json:"name,omitempty"`
-	Status          string             `json:"status,omitempty"`
-	ActiveCLI       bool               `json:"active_cli"`
-	ActiveIDE       bool               `json:"active_ide"`
-	TokenExpired    bool               `json:"token_expired"`
-	TokenExpiry     string             `json:"token_expiry,omitempty"`
-	GemPro          string             `json:"gem_pro,omitempty"`
-	GemFlash        string             `json:"gem_flash,omitempty"`
-	Claude          string             `json:"claude,omitempty"`
-	GemProPct       *int               `json:"gem_pro_pct,omitempty"`
-	GemFlashPct     *int               `json:"gem_flash_pct,omitempty"`
-	ClaudePct       *int               `json:"claude_pct,omitempty"`
-	AvgRemainingPct *int               `json:"avg_remaining_pct,omitempty"`
-	AvgUsedPct      *int               `json:"avg_used_pct,omitempty"`
-	Models          []ModelQuotaDetail `json:"models,omitempty"`
+	ID                   string             `json:"id,omitempty"`
+	Email                string             `json:"email"`
+	Name                 string             `json:"name,omitempty"`
+	Status               string             `json:"status,omitempty"`
+	ActiveCLI            bool               `json:"active_cli"`
+	ActiveIDE            bool               `json:"active_ide"`
+	TokenExpired         bool               `json:"token_expired"`
+	TokenExpiry          string             `json:"token_expiry,omitempty"`
+	GemPro               string             `json:"gem_pro,omitempty"`
+	GemFlash             string             `json:"gem_flash,omitempty"`
+	Claude               string             `json:"claude,omitempty"`
+	GemProPct            *int               `json:"gem_pro_pct,omitempty"`
+	GemFlashPct          *int               `json:"gem_flash_pct,omitempty"`
+	ClaudePct            *int               `json:"claude_pct,omitempty"`
+	AvgRemainingPct      *int               `json:"avg_remaining_pct,omitempty"`
+	AvgUsedPct           *int               `json:"avg_used_pct,omitempty"`
+	FiveHourRemainingPct *int               `json:"five_hour_remaining_pct,omitempty"`
+	FiveHourUsedPct      *int               `json:"five_hour_used_pct,omitempty"`
+	WeeklyRemainingPct   *int               `json:"weekly_remaining_pct,omitempty"`
+	WeeklyUsedPct        *int               `json:"weekly_used_pct,omitempty"`
+	UsageGroups          []QuotaGroup       `json:"usage_groups,omitempty"`
+	QuotaUpdatedAt       string             `json:"quota_updated_at,omitempty"`
+	Models               []ModelQuotaDetail `json:"models,omitempty"`
 }
 
 // DoctorCheck represents one diagnostic row from `anti doctor`.

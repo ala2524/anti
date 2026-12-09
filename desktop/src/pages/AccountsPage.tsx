@@ -2,8 +2,10 @@ import * as React from "react";
 import {
   Activity,
   AlertCircle,
+  CalendarClock,
   ChevronDown,
   ChevronUp,
+  Clock,
   Download,
   Info,
   Layers,
@@ -36,7 +38,7 @@ import {
   type RunCommandOptions,
   type TerminalJobState,
 } from "@/components/shared";
-import type { AccountSummary } from "@/lib/types";
+import type { AccountSummary, QuotaBucket } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 interface AccountsPageProps {
@@ -85,60 +87,61 @@ function StatusBadge({ tag }: { tag: string }) {
   }
 }
 
+function barColors(pct: number | null) {
+  if (pct === null) {
+    return {
+      bar: "bg-muted-foreground/25",
+      text: "text-muted-foreground",
+    };
+  }
+  if (pct >= 60) {
+    return { bar: "bg-success", text: "text-success" };
+  }
+  if (pct >= 25) {
+    return { bar: "bg-warning", text: "text-warning" };
+  }
+  return { bar: "bg-destructive", text: "text-destructive" };
+}
+
 function QuotaBar({
   label,
   rawValue,
   numericPct,
+  resetTime,
+  icon,
 }: {
   label: string;
   rawValue?: string;
   numericPct?: number | null;
+  resetTime?: string;
+  icon?: React.ReactNode;
 }) {
   const pct =
     typeof numericPct === "number" ? numericPct : parseQuotaPercent(rawValue);
   const used = pct !== null ? Math.max(0, Math.min(100, 100 - pct)) : null;
-
-  const barColor =
-    pct === null
-      ? "bg-muted-foreground/25"
-      : pct >= 60
-        ? "bg-success"
-        : pct >= 25
-          ? "bg-warning"
-          : "bg-destructive";
-
-  const remColor =
-    pct === null
-      ? "text-muted-foreground"
-      : pct >= 60
-        ? "text-success"
-        : pct >= 25
-          ? "text-warning"
-          : "text-destructive";
+  const { bar, text } = barColors(pct);
 
   return (
     <div className="space-y-1">
       <div className="flex items-center justify-between gap-2 text-[11px]">
-        <span className="font-medium text-muted-foreground">{label}</span>
+        <span className="flex items-center gap-1.5 font-medium text-muted-foreground">
+          {icon}
+          <span>{label}</span>
+        </span>
         {pct !== null && used !== null ? (
           <span className="flex items-center gap-2 font-mono text-[10.5px]">
-            <span className={cn("font-semibold", remColor)}>
-              Kalan: %{pct}
-            </span>
-            <span className="text-muted-foreground">
-              Kullanım: %{used}
-            </span>
+            <span className={cn("font-semibold", text)}>Kalan: %{pct}</span>
+            <span className="text-muted-foreground">Kullanım: %{used}</span>
           </span>
         ) : (
-          <span className="font-mono text-[10.5px] text-muted-foreground">—</span>
+          <span className="font-mono text-[10.5px] text-muted-foreground">
+            —
+          </span>
         )}
       </div>
       <div className="flex h-2 w-full overflow-hidden rounded-full bg-surface-sunken">
         <div
-          className={cn(
-            "h-full transition-all duration-300",
-            barColor,
-          )}
+          className={cn("h-full transition-all duration-300", bar)}
           style={{ width: `${pct ?? 0}%` }}
         />
         {used !== null && used > 0 ? (
@@ -148,8 +151,34 @@ function QuotaBar({
           />
         ) : null}
       </div>
+      {resetTime ? (
+        <p className="text-[10px] text-muted-foreground">
+          Sıfırlama: {formatShortDate(resetTime)}
+        </p>
+      ) : null}
     </div>
   );
+}
+
+function formatGroupTitle(name: string): string {
+  const low = name.toLowerCase();
+  if (low.includes("gemini")) {
+    return "Gemini Modelleri";
+  }
+  if (low.includes("claude")) {
+    return "Claude & GPT Modelleri";
+  }
+  return name;
+}
+
+function formatBucketLabel(bucket: QuotaBucket): string {
+  if (bucket.window === "weekly") {
+    return "Haftalık Limit";
+  }
+  if (bucket.window === "5h") {
+    return "5 Saatlik Limit";
+  }
+  return bucket.name;
 }
 
 function AccountCardSkeleton() {
@@ -189,38 +218,40 @@ export function AccountsPage({
   onStopJob,
   onConfirm,
 }: AccountsPageProps) {
-  const [expandedModels, setExpandedModels] = React.useState<Record<string, boolean>>({});
+  const [expandedModels, setExpandedModels] = React.useState<
+    Record<string, boolean>
+  >({});
   const runningCommand = terminal.status === "running";
 
   const { cli, ide } = findActiveTargetAccounts(accounts);
 
-  // Average remaining & used quota across accounts that have numeric quota data.
-  const quotaTotals = React.useMemo(() => {
-    const remValues: number[] = [];
-    for (const acc of accounts) {
-      if (typeof acc.avg_remaining_pct === "number") {
-        remValues.push(acc.avg_remaining_pct);
-        continue;
-      }
-      const fallback = [
-        parseQuotaPercent(acc.gem_pro),
-        parseQuotaPercent(acc.gem_flash),
-        parseQuotaPercent(acc.claude),
-      ].filter((v): v is number => v !== null);
-      if (fallback.length > 0) {
-        remValues.push(
-          Math.round(fallback.reduce((a, b) => a + b, 0) / fallback.length),
-        );
-      }
+  const activeQuotaSource = React.useMemo(() => {
+    if (cli && (cli.five_hour_remaining_pct !== undefined || cli.weekly_remaining_pct !== undefined)) {
+      return cli;
     }
-    if (remValues.length === 0) {
-      return { avgRemaining: null as number | null, avgUsed: null as number | null };
-    }
-    const avgRem = Math.round(
-      remValues.reduce((a, b) => a + b, 0) / remValues.length,
+    return (
+      accounts.find(
+        (a) =>
+          typeof a.five_hour_remaining_pct === "number" ||
+          typeof a.weekly_remaining_pct === "number",
+      ) ?? null
     );
-    return { avgRemaining: avgRem, avgUsed: 100 - avgRem };
-  }, [accounts]);
+  }, [accounts, cli]);
+
+  const h5Rem =
+    typeof activeQuotaSource?.five_hour_remaining_pct === "number"
+      ? activeQuotaSource.five_hour_remaining_pct
+      : null;
+  const h5Used = h5Rem !== null ? 100 - h5Rem : null;
+
+  const wkRem =
+    typeof activeQuotaSource?.weekly_remaining_pct === "number"
+      ? activeQuotaSource.weekly_remaining_pct
+      : null;
+  const wkUsed = wkRem !== null ? 100 - wkRem : null;
+
+  const h5Colors = barColors(h5Rem);
+  const wkColors = barColors(wkRem);
 
   const runAndRefresh = React.useCallback(
     (opts: RunCommandOptions) => {
@@ -288,14 +319,14 @@ export function AccountsPage({
 
   return (
     <div className="space-y-4">
-      {/* Priority 2 Hero Action Bar: 1-Click Login / Import / Refresh / Auto-Switch */}
+      {/* Priority 2 Hero Action Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-base font-semibold tracking-tight text-foreground">
             2. Hesaplar &amp; Kota
           </h1>
           <p className="text-xs text-muted-foreground">
-            Tek tuşla oturum ekleyin, CLI / IDE hesapları arasında geçiş yapın, kalan ve kullanılan kotaları takip edin.
+            Tek tuşla oturum ekleyin, CLI / IDE hesapları arasında geçiş yapın, 5 saatlik ve haftalık limitleri takip edin.
           </p>
         </div>
 
@@ -312,7 +343,9 @@ export function AccountsPage({
                 <span>Login (Yeni Hesap)</span>
               </Button>
             </TooltipTrigger>
-            <TooltipContent>Tarayıcı üzerinden Google OAuth girişi başlatır (anti login)</TooltipContent>
+            <TooltipContent>
+              Tarayıcı üzerinden Google OAuth girişi başlatır (anti login)
+            </TooltipContent>
           </Tooltip>
 
           <Tooltip>
@@ -328,7 +361,9 @@ export function AccountsPage({
                 <span>IDE&apos;den Al</span>
               </Button>
             </TooltipTrigger>
-            <TooltipContent>Açık Antigravity IDE oturumunu içe aktarır (anti import-ide)</TooltipContent>
+            <TooltipContent>
+              Açık Antigravity IDE oturumunu içe aktarır (anti import-ide)
+            </TooltipContent>
           </Tooltip>
 
           <Tooltip>
@@ -344,7 +379,9 @@ export function AccountsPage({
                 <span>CLI&apos;dan Al</span>
               </Button>
             </TooltipTrigger>
-            <TooltipContent>Antigravity CLI kimlik deposundan içe aktarır (anti import-cli)</TooltipContent>
+            <TooltipContent>
+              Antigravity CLI kimlik deposundan içe aktarır (anti import-cli)
+            </TooltipContent>
           </Tooltip>
 
           <Tooltip>
@@ -357,12 +394,17 @@ export function AccountsPage({
                 className="gap-1.5"
               >
                 <RefreshCw
-                  className={cn("h-3.5 w-3.5", runningCommand && "animate-spin")}
+                  className={cn(
+                    "h-3.5 w-3.5",
+                    runningCommand && "animate-spin",
+                  )}
                 />
                 <span>Tüm Kotaları Yenile</span>
               </Button>
             </TooltipTrigger>
-            <TooltipContent>Tüm hesapların canlı kota verilerini günceller (anti refresh-all)</TooltipContent>
+            <TooltipContent>
+              Tüm hesapların canlı kota verilerini günceller (anti refresh-all)
+            </TooltipContent>
           </Tooltip>
 
           <Tooltip>
@@ -378,7 +420,9 @@ export function AccountsPage({
                 <span>Otomatik Geçiş</span>
               </Button>
             </TooltipTrigger>
-            <TooltipContent>En yüksek kotaya sahip hesaba geçer (anti auto-switch)</TooltipContent>
+            <TooltipContent>
+              En yüksek kotaya sahip hesaba geçer (anti auto-switch)
+            </TooltipContent>
           </Tooltip>
 
           <Tooltip>
@@ -396,7 +440,7 @@ export function AccountsPage({
                 />
               </Button>
             </TooltipTrigger>
-            <TooltipContent>Hesap listesini yenile</TooltipContent>
+            <TooltipContent>Canlı limitleri ve hesap listesini yenile</TooltipContent>
           </Tooltip>
         </div>
       </div>
@@ -431,7 +475,9 @@ export function AccountsPage({
                   ? lastTerminalLine || "İşlem başarıyla tamamlandı."
                   : terminal.status === "stopped"
                     ? "İşlem durduruldu."
-                    : terminal.error || lastTerminalLine || "Komut hata ile sonlandı."}
+                    : terminal.error ||
+                      lastTerminalLine ||
+                      "Komut hata ile sonlandı."}
             </span>
           </div>
 
@@ -449,14 +495,17 @@ export function AccountsPage({
         </div>
       ) : null}
 
-      {/* 4 Summary KPI Cards: Active CLI, Active IDE, Avg Remaining %, Avg Used % */}
+      {/* 4 Summary KPI Cards: Active CLI, Active IDE, 5-Hour Limit, Weekly Limit */}
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
         <div className="rounded-lg border border-border bg-surface p-3">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-medium text-muted-foreground">
               Aktif CLI (agy)
             </span>
-            <Badge variant={cli ? "default" : "outline"} className="h-5 px-1.5 text-[10px]">
+            <Badge
+              variant={cli ? "default" : "outline"}
+              className="h-5 px-1.5 text-[10px]"
+            >
               {cli ? "AKTİF" : "YOK"}
             </Badge>
           </div>
@@ -473,7 +522,10 @@ export function AccountsPage({
             <span className="text-[11px] font-medium text-muted-foreground">
               Aktif IDE
             </span>
-            <Badge variant={ide ? "secondary" : "outline"} className="h-5 px-1.5 text-[10px]">
+            <Badge
+              variant={ide ? "secondary" : "outline"}
+              className="h-5 px-1.5 text-[10px]"
+            >
               {ide ? "AKTİF" : "YOK"}
             </Badge>
           </div>
@@ -487,35 +539,67 @@ export function AccountsPage({
 
         <div className="rounded-lg border border-border bg-surface p-3">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-medium text-muted-foreground">
-              Kalan Kota Ortalaması
+            <span className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
+              <Clock className="h-3 w-3" />
+              <span>5 Saatlik Limit</span>
             </span>
-            <span className="font-mono text-xs font-semibold text-success">
-              {quotaTotals.avgRemaining !== null ? `%${quotaTotals.avgRemaining}` : "—"}
-            </span>
+            {h5Rem !== null && h5Used !== null ? (
+              <span className="font-mono text-[11px]">
+                <span className={cn("font-semibold", h5Colors.text)}>
+                  Kalan %{h5Rem}
+                </span>
+                <span className="text-muted-foreground"> · %{h5Used}</span>
+              </span>
+            ) : (
+              <span className="font-mono text-[11px] text-muted-foreground">
+                —
+              </span>
+            )}
           </div>
-          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-surface-sunken">
+          <div className="mt-2 flex h-2 w-full overflow-hidden rounded-full bg-surface-sunken">
             <div
-              className="h-full rounded-full bg-success transition-all duration-300"
-              style={{ width: `${quotaTotals.avgRemaining ?? 0}%` }}
+              className={cn("h-full transition-all duration-300", h5Colors.bar)}
+              style={{ width: `${h5Rem ?? 0}%` }}
             />
+            {h5Used !== null && h5Used > 0 ? (
+              <div
+                className="h-full bg-destructive/20 transition-all duration-300"
+                style={{ width: `${h5Used}%` }}
+              />
+            ) : null}
           </div>
         </div>
 
         <div className="rounded-lg border border-border bg-surface p-3">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-medium text-muted-foreground">
-              Kullanılan Kota Ortalaması
+            <span className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
+              <CalendarClock className="h-3 w-3" />
+              <span>Haftalık Limit</span>
             </span>
-            <span className="font-mono text-xs font-semibold text-warning">
-              {quotaTotals.avgUsed !== null ? `%${quotaTotals.avgUsed}` : "—"}
-            </span>
+            {wkRem !== null && wkUsed !== null ? (
+              <span className="font-mono text-[11px]">
+                <span className={cn("font-semibold", wkColors.text)}>
+                  Kalan %{wkRem}
+                </span>
+                <span className="text-muted-foreground"> · %{wkUsed}</span>
+              </span>
+            ) : (
+              <span className="font-mono text-[11px] text-muted-foreground">
+                —
+              </span>
+            )}
           </div>
-          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-surface-sunken">
+          <div className="mt-2 flex h-2 w-full overflow-hidden rounded-full bg-surface-sunken">
             <div
-              className="h-full rounded-full bg-warning transition-all duration-300"
-              style={{ width: `${quotaTotals.avgUsed ?? 0}%` }}
+              className={cn("h-full transition-all duration-300", wkColors.bar)}
+              style={{ width: `${wkRem ?? 0}%` }}
             />
+            {wkUsed !== null && wkUsed > 0 ? (
+              <div
+                className="h-full bg-destructive/20 transition-all duration-300"
+                style={{ width: `${wkUsed}%` }}
+              />
+            ) : null}
           </div>
         </div>
       </div>
@@ -525,7 +609,9 @@ export function AccountsPage({
         <div className="flex items-start gap-2.5 rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
           <div className="min-w-0 flex-1 space-y-0.5">
-            <p className="font-medium">Hesap listesi alınırken bir sorun oluştu</p>
+            <p className="font-medium">
+              Hesap listesi alınırken bir sorun oluştu
+            </p>
             <p className="selectable break-all font-mono text-[11px] opacity-90">
               {error}
             </p>
@@ -535,7 +621,7 @@ export function AccountsPage({
 
       {/* Loading Skeletons */}
       {loading && accounts.length === 0 ? (
-        <div className="grid grid-cols-1 items-start gap-3 md:grid-cols-2 xl:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
           <AccountCardSkeleton />
           <AccountCardSkeleton />
           <AccountCardSkeleton />
@@ -603,6 +689,7 @@ export function AccountsPage({
               isCliActive || isIdeActive || tags.includes("active");
             const isExpanded = Boolean(expandedModels[acc.email]);
             const models = acc.models ?? [];
+            const usageGroups = acc.usage_groups ?? [];
 
             return (
               <Card
@@ -621,17 +708,9 @@ export function AccountsPage({
                       >
                         {acc.email}
                       </p>
-                      {acc.avg_remaining_pct !== null &&
-                      acc.avg_remaining_pct !== undefined ? (
-                        <p className="mt-0.5 text-[11px] text-muted-foreground">
-                          Ortalama:{" "}
-                          <span className="font-mono font-medium text-success">
-                            Kalan %{acc.avg_remaining_pct}
-                          </span>{" "}
-                          ·{" "}
-                          <span className="font-mono font-medium text-warning">
-                            Kullanım %{acc.avg_used_pct ?? 100 - acc.avg_remaining_pct}
-                          </span>
+                      {acc.quota_updated_at ? (
+                        <p className="mt-0.5 text-[10.5px] text-muted-foreground">
+                          Güncelleme: {formatShortDate(acc.quota_updated_at)}
                         </p>
                       ) : null}
                     </div>
@@ -651,28 +730,75 @@ export function AccountsPage({
                         pasif
                       </Badge>
                     )}
+                    {typeof acc.five_hour_remaining_pct === "number" ? (
+                      <Badge variant="outline" className="h-5 px-1.5 font-mono text-[10px]">
+                        5s: %{acc.five_hour_remaining_pct}
+                      </Badge>
+                    ) : null}
+                    {typeof acc.weekly_remaining_pct === "number" ? (
+                      <Badge variant="outline" className="h-5 px-1.5 font-mono text-[10px]">
+                        Hafta: %{acc.weekly_remaining_pct}
+                      </Badge>
+                    ) : null}
                   </div>
                 </CardHeader>
 
-                <CardContent className="space-y-2.5 pb-3">
-                  <QuotaBar
-                    label="Gemini Pro"
-                    rawValue={acc.gem_pro}
-                    numericPct={acc.gem_pro_pct}
-                  />
-                  <QuotaBar
-                    label="Gemini Flash"
-                    rawValue={acc.gem_flash}
-                    numericPct={acc.gem_flash_pct}
-                  />
-                  <QuotaBar
-                    label="Claude"
-                    rawValue={acc.claude}
-                    numericPct={acc.claude_pct}
-                  />
+                <CardContent className="space-y-3 pb-3">
+                  {usageGroups.length > 0 ? (
+                    <div className="space-y-2.5">
+                      {usageGroups.map((group) => (
+                        <div
+                          key={group.name}
+                          className="space-y-2 rounded-md border border-border/75 bg-surface-sunken/50 p-2.5"
+                        >
+                          <p className="text-[11px] font-semibold text-foreground">
+                            {formatGroupTitle(group.name)}
+                          </p>
+                          {group.buckets.map((b) => (
+                            <QuotaBar
+                              key={b.id || b.name}
+                              label={formatBucketLabel(b)}
+                              numericPct={b.remaining_pct}
+                              resetTime={b.reset_time}
+                              icon={
+                                b.window === "weekly" ? (
+                                  <CalendarClock className="h-3 w-3 shrink-0" />
+                                ) : (
+                                  <Clock className="h-3 w-3 shrink-0" />
+                                )
+                              }
+                            />
+                          ))}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      <div className="rounded-md border border-dashed border-border/80 bg-surface-sunken/40 px-2.5 py-2 text-[10.5px] leading-relaxed text-muted-foreground">
+                        5 saatlik ve haftalık canlı limitler bu hesaba{" "}
+                        <strong className="text-foreground">CLI Geç</strong>{" "}
+                        yapıldığında otomatik çekilir.
+                      </div>
+                      <QuotaBar
+                        label="Gemini Pro"
+                        rawValue={acc.gem_pro}
+                        numericPct={acc.gem_pro_pct}
+                      />
+                      <QuotaBar
+                        label="Gemini Flash"
+                        rawValue={acc.gem_flash}
+                        numericPct={acc.gem_flash_pct}
+                      />
+                      <QuotaBar
+                        label="Claude"
+                        rawValue={acc.claude}
+                        numericPct={acc.claude_pct}
+                      />
+                    </div>
+                  )}
 
                   {models.length > 0 ? (
-                    <div className="pt-1">
+                    <div className="pt-0.5">
                       <button
                         type="button"
                         onClick={() =>
@@ -694,15 +820,25 @@ export function AccountsPage({
                       {isExpanded ? (
                         <div className="mt-2 max-h-48 space-y-2 overflow-y-auto rounded-md border border-border/70 bg-surface-sunken/50 p-2">
                           {models.map((m) => (
-                            <div key={m.name} className="space-y-1 text-[10.5px]">
+                            <div
+                              key={m.name}
+                              className="space-y-1 text-[10.5px]"
+                            >
                               <div className="flex items-center justify-between gap-2">
-                                <span className="truncate font-mono text-foreground" title={m.name}>
+                                <span
+                                  className="truncate font-mono text-foreground"
+                                  title={m.name}
+                                >
                                   {m.name}
                                 </span>
                                 <span className="shrink-0 font-mono">
-                                  <span className="text-success">%{m.remaining_pct}</span>
+                                  <span className="text-success">
+                                    %{m.remaining_pct}
+                                  </span>
                                   {" / "}
-                                  <span className="text-warning">%{m.used_pct}</span>
+                                  <span className="text-warning">
+                                    %{m.used_pct}
+                                  </span>
                                 </span>
                               </div>
                               <div className="flex h-1 w-full overflow-hidden rounded-full bg-surface">
@@ -804,7 +940,9 @@ export function AccountsPage({
                           <RefreshCw className="h-3.5 w-3.5" />
                         </Button>
                       </TooltipTrigger>
-                      <TooltipContent>Kotayı yenile (anti refresh)</TooltipContent>
+                      <TooltipContent>
+                        Kotayı yenile (anti refresh)
+                      </TooltipContent>
                     </Tooltip>
 
                     <Tooltip>
@@ -826,7 +964,9 @@ export function AccountsPage({
                           <Info className="h-3.5 w-3.5" />
                         </Button>
                       </TooltipTrigger>
-                      <TooltipContent>Detaylı model kotası (anti info)</TooltipContent>
+                      <TooltipContent>
+                        Detaylı kota çıktısı (anti info)
+                      </TooltipContent>
                     </Tooltip>
 
                     <Tooltip>
@@ -842,7 +982,9 @@ export function AccountsPage({
                           <Trash2 className="h-3.5 w-3.5" />
                         </Button>
                       </TooltipTrigger>
-                      <TooltipContent>Hesabı sil (anti remove --yes)</TooltipContent>
+                      <TooltipContent>
+                        Hesabı sil (anti remove --yes)
+                      </TooltipContent>
                     </Tooltip>
                   </div>
                 </CardFooter>

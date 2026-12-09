@@ -714,16 +714,28 @@ func (a *App) handleCommandDetail(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleAccounts(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 
-	jsonOut, jsonErr := a.runSimpleAnti(ctx, "list", "--json")
+	jsonOut, jsonErr := a.runSimpleAnti(ctx, "list", "--json", "--live")
 	cleanJSON := StripANSI(jsonOut)
 	if jsonErr == nil {
 		if parsed, ok := ParseAccountsJSON(cleanJSON); ok {
 			writeJSON(w, http.StatusOK, AccountsResponse{
 				Accounts: parsed,
 				Raw:      cleanJSON,
+			})
+			return
+		}
+	}
+
+	jsonFallback, fbErr := a.runSimpleAnti(ctx, "list", "--json")
+	cleanFB := StripANSI(jsonFallback)
+	if fbErr == nil {
+		if parsed, ok := ParseAccountsJSON(cleanFB); ok {
+			writeJSON(w, http.StatusOK, AccountsResponse{
+				Accounts: parsed,
+				Raw:      cleanFB,
 			})
 			return
 		}

@@ -3,6 +3,7 @@ package cmd
 import (
 	"bufio"
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -25,10 +26,12 @@ var (
 	switchTarget string
 	removeYes    bool
 	listJSON     bool
+	listLive     bool
 )
 
 func init() {
 	listCmd.Flags().BoolVar(&listJSON, "json", false, "Output accounts and quota details as JSON")
+	listCmd.Flags().BoolVar(&listLive, "live", false, "Sync live 5-hour and weekly usage limits for active CLI account before listing")
 	RootCmd.AddCommand(listCmd)
 	RootCmd.AddCommand(infoCmd)
 	RootCmd.AddCommand(statusCmd)
@@ -56,23 +59,29 @@ type listModelJSON struct {
 }
 
 type listAccountJSON struct {
-	ID              string          `json:"id"`
-	Email           string          `json:"email"`
-	Name            string          `json:"name,omitempty"`
-	Status          string          `json:"status,omitempty"`
-	ActiveCLI       bool            `json:"active_cli"`
-	ActiveIDE       bool            `json:"active_ide"`
-	TokenExpired    bool            `json:"token_expired"`
-	TokenExpiry     string          `json:"token_expiry,omitempty"`
-	GemPro          string          `json:"gem_pro,omitempty"`
-	GemFlash        string          `json:"gem_flash,omitempty"`
-	Claude          string          `json:"claude,omitempty"`
-	GemProPct       *int            `json:"gem_pro_pct,omitempty"`
-	GemFlashPct     *int            `json:"gem_flash_pct,omitempty"`
-	ClaudePct       *int            `json:"claude_pct,omitempty"`
-	AvgRemainingPct *int            `json:"avg_remaining_pct,omitempty"`
-	AvgUsedPct      *int            `json:"avg_used_pct,omitempty"`
-	Models          []listModelJSON `json:"models,omitempty"`
+	ID                   string          `json:"id"`
+	Email                string          `json:"email"`
+	Name                 string          `json:"name,omitempty"`
+	Status               string          `json:"status,omitempty"`
+	ActiveCLI            bool            `json:"active_cli"`
+	ActiveIDE            bool            `json:"active_ide"`
+	TokenExpired         bool            `json:"token_expired"`
+	TokenExpiry          string          `json:"token_expiry,omitempty"`
+	GemPro               string          `json:"gem_pro,omitempty"`
+	GemFlash             string          `json:"gem_flash,omitempty"`
+	Claude               string          `json:"claude,omitempty"`
+	GemProPct            *int            `json:"gem_pro_pct,omitempty"`
+	GemFlashPct          *int            `json:"gem_flash_pct,omitempty"`
+	ClaudePct            *int            `json:"claude_pct,omitempty"`
+	AvgRemainingPct      *int            `json:"avg_remaining_pct,omitempty"`
+	AvgUsedPct           *int            `json:"avg_used_pct,omitempty"`
+	FiveHourRemainingPct *int            `json:"five_hour_remaining_pct,omitempty"`
+	FiveHourUsedPct      *int            `json:"five_hour_used_pct,omitempty"`
+	WeeklyRemainingPct   *int            `json:"weekly_remaining_pct,omitempty"`
+	WeeklyUsedPct        *int            `json:"weekly_used_pct,omitempty"`
+	UsageGroups          []db.QuotaGroup `json:"usage_groups,omitempty"`
+	QuotaUpdatedAt       string          `json:"quota_updated_at,omitempty"`
+	Models               []listModelJSON `json:"models,omitempty"`
 }
 
 func clampPct(v int) int {
@@ -130,10 +139,13 @@ func quotaGroupValues(q *db.Quota) (gpVal, gfVal, clVal *int) {
 }
 
 func runList() error {
-	return runListWithWriter(os.Stdout, false)
+	return runListWithWriter(os.Stdout, false, false)
 }
 
-func runListWithWriter(w io.Writer, asJSON bool) error {
+func runListWithWriter(w io.Writer, asJSON bool, live bool) error {
+	if live {
+		_ = api.SyncActiveCLIUsage(context.Background())
+	}
 	accounts, err := db.ListAccounts()
 	if err != nil {
 		return err
@@ -170,50 +182,103 @@ func runListWithWriter(w io.Writer, asJSON bool) error {
 
 			var models []listModelJSON
 			var avgRem, avgUsed *int
-			if a.Quota != nil && len(a.Quota.Models) > 0 {
-				models = make([]listModelJSON, 0, len(a.Quota.Models))
-				sumRem := 0
-				for name, m := range a.Quota.Models {
-					rem := clampPct(m.Percentage)
-					sumRem += rem
-					models = append(models, listModelJSON{
-						Provider:     modelProvider(name),
-						Name:         name,
-						RemainingPct: rem,
-						UsedPct:      100 - rem,
-						ResetTime:    m.ResetTime,
-					})
-				}
-				slices.SortFunc(models, func(x, y listModelJSON) int {
-					if c := cmp.Compare(y.RemainingPct, x.RemainingPct); c != 0 {
-						return c
+			var h5Rem, h5Used, wkRem, wkUsed *int
+			var usageGroups []db.QuotaGroup
+			quotaUpdatedAt := ""
+
+			if a.Quota != nil {
+				usageGroups = a.Quota.UsageGroups
+				quotaUpdatedAt = a.Quota.UpdatedAt
+
+				if len(a.Quota.Models) > 0 {
+					models = make([]listModelJSON, 0, len(a.Quota.Models))
+					sumRem := 0
+					for name, m := range a.Quota.Models {
+						rem := clampPct(m.Percentage)
+						sumRem += rem
+						models = append(models, listModelJSON{
+							Provider:     modelProvider(name),
+							Name:         name,
+							RemainingPct: rem,
+							UsedPct:      100 - rem,
+							ResetTime:    m.ResetTime,
+						})
 					}
-					return cmp.Compare(x.Name, y.Name)
-				})
-				avgR := sumRem / len(models)
-				avgU := 100 - avgR
-				avgRem = &avgR
-				avgUsed = &avgU
+					slices.SortFunc(models, func(x, y listModelJSON) int {
+						if c := cmp.Compare(y.RemainingPct, x.RemainingPct); c != 0 {
+							return c
+						}
+						return cmp.Compare(x.Name, y.Name)
+					})
+					avgR := sumRem / len(models)
+					avgU := 100 - avgR
+					avgRem = &avgR
+					avgUsed = &avgU
+				}
+
+				if len(usageGroups) > 0 {
+					var h5Vals, wkVals, allVals []int
+					for _, g := range usageGroups {
+						for _, b := range g.Buckets {
+							rem := clampPct(b.RemainingPct)
+							allVals = append(allVals, rem)
+							switch strings.ToLower(b.Window) {
+							case "5h":
+								h5Vals = append(h5Vals, rem)
+							case "weekly":
+								wkVals = append(wkVals, rem)
+							}
+						}
+					}
+					if len(h5Vals) > 0 {
+						m := slices.Min(h5Vals)
+						u := 100 - m
+						h5Rem = &m
+						h5Used = &u
+					}
+					if len(wkVals) > 0 {
+						m := slices.Min(wkVals)
+						u := 100 - m
+						wkRem = &m
+						wkUsed = &u
+					}
+					if len(allVals) > 0 {
+						sum := 0
+						for _, v := range allVals {
+							sum += v
+						}
+						avgR := sum / len(allVals)
+						avgU := 100 - avgR
+						avgRem = &avgR
+						avgUsed = &avgU
+					}
+				}
 			}
 
 			out = append(out, listAccountJSON{
-				ID:              a.ID,
-				Email:           a.Email,
-				Name:            a.Name,
-				Status:          strings.Join(tags, ","),
-				ActiveCLI:       activeCLI,
-				ActiveIDE:       activeIDEFlag,
-				TokenExpired:    tokExpired,
-				TokenExpiry:     tokExpiry,
-				GemPro:          gp,
-				GemFlash:        gf,
-				Claude:          cl,
-				GemProPct:       gpVal,
-				GemFlashPct:     gfVal,
-				ClaudePct:       clVal,
-				AvgRemainingPct: avgRem,
-				AvgUsedPct:      avgUsed,
-				Models:          models,
+				ID:                   a.ID,
+				Email:                a.Email,
+				Name:                 a.Name,
+				Status:               strings.Join(tags, ","),
+				ActiveCLI:            activeCLI,
+				ActiveIDE:            activeIDEFlag,
+				TokenExpired:         tokExpired,
+				TokenExpiry:          tokExpiry,
+				GemPro:               gp,
+				GemFlash:             gf,
+				Claude:               cl,
+				GemProPct:            gpVal,
+				GemFlashPct:          gfVal,
+				ClaudePct:            clVal,
+				AvgRemainingPct:      avgRem,
+				AvgUsedPct:           avgUsed,
+				FiveHourRemainingPct: h5Rem,
+				FiveHourUsedPct:      h5Used,
+				WeeklyRemainingPct:   wkRem,
+				WeeklyUsedPct:        wkUsed,
+				UsageGroups:          usageGroups,
+				QuotaUpdatedAt:       quotaUpdatedAt,
+				Models:               models,
 			})
 		}
 		enc, err := json.MarshalIndent(out, "", "  ")
@@ -260,7 +325,7 @@ var listCmd = &cobra.Command{
 	Short:   "List accounts with quota summary",
 	Args:    cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return runListWithWriter(cmd.OutOrStdout(), listJSON)
+		return runListWithWriter(cmd.OutOrStdout(), listJSON, listLive)
 	},
 }
 
@@ -318,6 +383,15 @@ var infoCmd = &cobra.Command{
 				fmt.Print(" (expired)")
 			}
 			fmt.Println()
+		}
+		if acc.Quota != nil && len(acc.Quota.UsageGroups) > 0 {
+			fmt.Println("\n5-Hour & Weekly Limits:")
+			for _, g := range acc.Quota.UsageGroups {
+				fmt.Printf("  %s\n", g.Name)
+				for _, b := range g.Buckets {
+					fmt.Printf("    - %-26s Remaining: %3d%%  Used: %3d%%  Reset: %s\n", b.Name, b.RemainingPct, b.UsedPct, b.ResetTime)
+				}
+			}
 		}
 		if acc.Quota == nil || len(acc.Quota.Models) == 0 {
 			fmt.Println("No quota data. Run: anti refresh " + acc.Email)
@@ -444,6 +518,9 @@ func switchAccountToTarget(acc *db.Account, tgt target.Target) error {
 	}
 	if succeeded > 0 {
 		_ = db.SetActive(acc.Email)
+		if target.UsesCredentialStore(tgt) {
+			_ = api.SyncActiveCLIUsage(context.Background())
+		}
 	}
 	if len(errs) > 0 && succeeded == 0 {
 		return fmt.Errorf("switch failed: %s", strings.Join(errs, "; "))

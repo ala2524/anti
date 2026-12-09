@@ -62,6 +62,7 @@ func resetRootCmdState() {
 	flagDataDir = ""
 	_ = switchCmd.Flags().Set("target", "all")
 	_ = listCmd.Flags().Set("json", "false")
+	_ = listCmd.Flags().Set("live", "false")
 	_ = removeCmd.Flags().Set("yes", "false")
 	_ = autoSwitchCmd.Flags().Set("min", "50")
 	_ = autoSwitchCmd.Flags().Set("model", "")
@@ -597,6 +598,16 @@ func TestListCommandJSON(t *testing.T) {
 			"gemini-2.5-flash": {Percentage: 60, ResetTime: "2026-12-10T01:00:00Z"},
 			"claude-sonnet-4":  {Percentage: 40, ResetTime: "2026-12-10T02:00:00Z"},
 		},
+		UsageGroups: []db.QuotaGroup{
+			{
+				Name: "Gemini Models",
+				Buckets: []db.QuotaBucket{
+					{ID: "gemini-weekly", Name: "Weekly Limit Remaining", Window: "weekly", RemainingPct: 13, UsedPct: 87, ResetTime: "2026-12-13T13:16:05Z"},
+					{ID: "gemini-5h", Name: "Five Hour Limit Remaining", Window: "5h", RemainingPct: 59, UsedPct: 41, ResetTime: "2026-12-09T16:56:23Z"},
+				},
+			},
+		},
+		UpdatedAt: "2026-12-09T13:40:00Z",
 	}
 	if err := db.UpsertAccount("json@example.com", "JSON User", "", tok, quota); err != nil {
 		t.Fatal(err)
@@ -622,8 +633,11 @@ func TestListCommandJSON(t *testing.T) {
 	if got.Email != "json@example.com" || !got.ActiveCLI || got.ActiveIDE {
 		t.Fatalf("unexpected account identity/active flags: %+v", got)
 	}
-	if got.AvgRemainingPct == nil || *got.AvgRemainingPct != 60 || got.AvgUsedPct == nil || *got.AvgUsedPct != 40 {
-		t.Fatalf("unexpected avg remaining/used: %v / %v", got.AvgRemainingPct, got.AvgUsedPct)
+	if got.FiveHourRemainingPct == nil || *got.FiveHourRemainingPct != 59 || got.WeeklyRemainingPct == nil || *got.WeeklyRemainingPct != 13 {
+		t.Fatalf("unexpected 5h/weekly remaining: 5h=%v weekly=%v", got.FiveHourRemainingPct, got.WeeklyRemainingPct)
+	}
+	if got.AvgRemainingPct == nil || *got.AvgRemainingPct != 36 || got.AvgUsedPct == nil || *got.AvgUsedPct != 64 {
+		t.Fatalf("unexpected avg remaining/used from usage_groups: %v / %v", got.AvgRemainingPct, got.AvgUsedPct)
 	}
 	if len(got.Models) != 3 {
 		t.Fatalf("expected 3 models, got %d", len(got.Models))

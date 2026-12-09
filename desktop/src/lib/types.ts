@@ -84,6 +84,23 @@ export interface ModelQuotaDetail {
   reset_time?: string;
 }
 
+export interface QuotaBucket {
+  id: string;
+  name: string;
+  description?: string;
+  window: "weekly" | "5h" | string;
+  remaining_fraction: number;
+  remaining_pct: number;
+  used_pct: number;
+  reset_time?: string;
+}
+
+export interface QuotaGroup {
+  name: string;
+  description?: string;
+  buckets: QuotaBucket[];
+}
+
 export interface AccountSummary {
   id?: string;
   email: string;
@@ -101,6 +118,12 @@ export interface AccountSummary {
   claude_pct?: number | null;
   avg_remaining_pct?: number | null;
   avg_used_pct?: number | null;
+  five_hour_remaining_pct?: number | null;
+  five_hour_used_pct?: number | null;
+  weekly_remaining_pct?: number | null;
+  weekly_used_pct?: number | null;
+  usage_groups?: QuotaGroup[];
+  quota_updated_at?: string;
   models?: ModelQuotaDetail[];
 }
 

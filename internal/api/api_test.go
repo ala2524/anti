@@ -351,3 +351,54 @@ func TestRefreshAccountQuotaPersistsRotatedTokenOnQuotaFailure(t *testing.T) {
 		t.Fatalf("expected valid=true refreshed=false err=nil, got valid=%v refreshed=%v err=%v", valid, refreshed, err)
 	}
 }
+
+func TestParseCLIUsageJSON(t *testing.T) {
+	raw := []byte(`{
+		"status":"SUCCESS",
+		"command":{
+			"name":"usage",
+			"data":{
+				"groups":[
+					{
+						"name":"Gemini Models",
+						"description":"Models within this group: Gemini 4 Neon",
+						"buckets":[
+							{"id":"gemini-weekly","name":"Weekly Limit Remaining","description":"refreshes in 3 days","window":"weekly","remaining_fraction":0.1338,"reset_time":"2026-12-13T13:16:05Z"},
+							{"id":"gemini-5h","name":"Five Hour Limit Remaining","description":"refreshes in 3 hours","window":"5h","remaining_fraction":0.5865,"reset_time":"2026-12-09T16:56:23Z"}
+						]
+					},
+					{
+						"name":"Claude and GPT models",
+						"buckets":[
+							{"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.9474,"reset_time":"2026-12-15T17:12:41Z"},
+							{"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}
+						]
+					}
+				]
+			}
+		}
+	}`)
+
+	groups, err := ParseCLIUsageJSON(raw)
+	if err != nil {
+		t.Fatalf("ParseCLIUsageJSON failed: %v", err)
+	}
+	if len(groups) != 2 {
+		t.Fatalf("expected 2 groups, got %d", len(groups))
+	}
+	if len(groups[0].Buckets) != 2 {
+		t.Fatalf("expected 2 buckets in group 0, got %d", len(groups[0].Buckets))
+	}
+	w := groups[0].Buckets[0]
+	if w.Window != "weekly" || w.RemainingPct != 13 || w.UsedPct != 87 || w.ResetTime != "2026-12-13T13:16:05Z" {
+		t.Fatalf("unexpected weekly bucket: %+v", w)
+	}
+	h5 := groups[0].Buckets[1]
+	if h5.Window != "5h" || h5.RemainingPct != 59 || h5.UsedPct != 41 {
+		t.Fatalf("unexpected 5h bucket: %+v", h5)
+	}
+	c5 := groups[1].Buckets[1]
+	if c5.RemainingPct != 100 || c5.UsedPct != 0 || c5.ResetTime != "" {
+		t.Fatalf("expected epoch-0 reset_time stripped on 100%% bucket, got %+v", c5)
+	}
+}

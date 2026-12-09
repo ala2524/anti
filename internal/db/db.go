@@ -38,9 +38,30 @@ type ModelQuota struct {
 	ResetTime  string `json:"resetTime"`
 }
 
-// Quota holds model quotas.
+// QuotaBucket holds one quota window (e.g. 5h or weekly) inside a QuotaGroup.
+type QuotaBucket struct {
+	ID                string  `json:"id"`
+	Name              string  `json:"name"`
+	Description       string  `json:"description,omitempty"`
+	Window            string  `json:"window"` // "weekly" | "5h"
+	RemainingFraction float64 `json:"remaining_fraction"`
+	RemainingPct      int     `json:"remaining_pct"`
+	UsedPct           int     `json:"used_pct"`
+	ResetTime         string  `json:"reset_time,omitempty"`
+}
+
+// QuotaGroup holds shared quota buckets for a model group (e.g. Gemini Models, Claude and GPT models).
+type QuotaGroup struct {
+	Name        string        `json:"name"`
+	Description string        `json:"description,omitempty"`
+	Buckets     []QuotaBucket `json:"buckets"`
+}
+
+// Quota holds model quotas and grouped 5-hour / weekly usage limits.
 type Quota struct {
-	Models map[string]ModelQuota `json:"models"`
+	Models      map[string]ModelQuota `json:"models"`
+	UsageGroups []QuotaGroup          `json:"usage_groups,omitempty"`
+	UpdatedAt   string                `json:"updated_at,omitempty"`
 }
 
 // Account is a cloud account row with optional decrypted fields.

@@ -542,7 +542,10 @@ func FetchLiveQuota(accessToken string) (*db.Quota, error) {
 		return nil, err
 	}
 
-	q := &db.Quota{Models: map[string]db.ModelQuota{}}
+	q := &db.Quota{
+		Models:    map[string]db.ModelQuota{},
+		UpdatedAt: time.Now().UTC().Format(time.RFC3339),
+	}
 	for name, info := range parsed.Models {
 		if info.QuotaInfo == nil {
 			continue
@@ -637,6 +640,15 @@ func RefreshAccountQuota(account *db.Account) error {
 	quota, err := FetchLiveQuota(tr.AccessToken)
 	if err != nil {
 		return err
+	}
+	if account.Quota != nil && len(account.Quota.UsageGroups) > 0 {
+		quota.UsageGroups = account.Quota.UsageGroups
+	}
+	activeCLI := db.GetActiveForTarget("agy")
+	if (activeCLI != "" && account.ID == activeCLI) || (activeCLI == "" && account.IsActive) {
+		if groups, uErr := FetchCLIUsage(context.Background()); uErr == nil && len(groups) > 0 {
+			quota.UsageGroups = groups
+		}
 	}
 	return db.UpdateQuotaJSON(account.Email, quota)
 }
