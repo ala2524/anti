@@ -5,6 +5,7 @@ package process
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"syscall"
 )
 
@@ -30,4 +31,10 @@ func killProcessForce(pid int) error {
 		return err
 	}
 	return proc.Signal(syscall.SIGKILL)
+}
+
+func configureDetachedStart(cmd *exec.Cmd, exe string) {
+	if exe != "" {
+		cmd.Dir = filepath.Dir(exe)
+	}
 }

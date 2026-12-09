@@ -4,7 +4,9 @@ package process
 
 import (
 	"os/exec"
+	"path/filepath"
 	"strconv"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -30,11 +32,17 @@ func listAllProcesses() ([]procInfo, error) {
 		if full := queryProcessImagePath(entry.ProcessID); full != "" {
 			exe = full
 		}
+		cmdline := exe
+		if isIDEExecutable(exe, exe, "windows") {
+			if fullCmd := queryProcessCommandLine(entry.ProcessID); fullCmd != "" {
+				cmdline = fullCmd
+			}
+		}
 		out = append(out, procInfo{
 			pid:     pid,
 			ppid:    int(entry.ParentProcessID),
 			exePath: exe,
-			cmdline: exe,
+			cmdline: cmdline,
 		})
 		if err := windows.Process32Next(snap, &entry); err != nil {
 			break
@@ -61,10 +69,52 @@ func queryProcessImagePath(pid uint32) string {
 	return windows.UTF16ToString(buf[:size])
 }
 
+func queryProcessCommandLine(pid uint32) string {
+	if pid == 0 {
+		return ""
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return ""
+	}
+	defer windows.CloseHandle(h)
+
+	bufSize := uint32(2048)
+	buf := make([]byte, bufSize)
+	var retLen uint32
+	if err := windows.NtQueryInformationProcess(h, windows.ProcessCommandLineInformation, unsafe.Pointer(&buf[0]), bufSize, &retLen); err != nil {
+		if retLen <= bufSize || retLen > 65536 {
+			return ""
+		}
+		buf = make([]byte, retLen)
+		if err := windows.NtQueryInformationProcess(h, windows.ProcessCommandLineInformation, unsafe.Pointer(&buf[0]), retLen, &retLen); err != nil {
+			return ""
+		}
+	}
+	us := (*windows.NTUnicodeString)(unsafe.Pointer(&buf[0]))
+	if us.Length == 0 || us.Buffer == nil {
+		return ""
+	}
+	return us.String()
+}
+
 func terminateProcessGraceful(pid int) error {
-	return exec.Command("taskkill", "/PID", strconv.Itoa(pid)).Run()
+	cmd := exec.Command("taskkill", "/PID", strconv.Itoa(pid))
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	return cmd.Run()
 }
 
 func killProcessForce(pid int) error {
-	return exec.Command("taskkill", "/F", "/T", "/PID", strconv.Itoa(pid)).Run()
+	cmd := exec.Command("taskkill", "/F", "/PID", strconv.Itoa(pid))
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	return cmd.Run()
+}
+
+func configureDetachedStart(cmd *exec.Cmd, exe string) {
+	if exe != "" {
+		cmd.Dir = filepath.Dir(exe)
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		CreationFlags: windows.CREATE_NEW_PROCESS_GROUP,
+	}
 }

@@ -52,6 +52,10 @@ export default function App() {
 
   const [appStatus, setAppStatus] = React.useState<AppStatusResponse | null>(null);
   const [appBusy, setAppBusy] = React.useState(false);
+  const appBusyRef = React.useRef(false);
+  React.useEffect(() => {
+    appBusyRef.current = appBusy;
+  }, [appBusy]);
 
   const [commands, setCommands] = React.useState<CommandSpec[]>([]);
   const [loadingCommands, setLoadingCommands] = React.useState(true);
@@ -131,7 +135,18 @@ export default function App() {
   const loadAppStatus = React.useCallback(async () => {
     try {
       const st = await bridge.getAppStatus();
-      setAppStatus(st);
+      setAppStatus((prev) => {
+        if (
+          prev &&
+          prev.running === st.running &&
+          prev.process_count === st.process_count &&
+          prev.available === st.available &&
+          prev.exe_path === st.exe_path
+        ) {
+          return prev;
+        }
+        return st;
+      });
     } catch {
       // ignore if unsupported
     }
@@ -225,6 +240,22 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [accounts, toast]);
 
+  React.useEffect(() => {
+    const syncIfVisible = () => {
+      if (document.visibilityState === "visible" && !appBusyRef.current) {
+        void loadAppStatus();
+      }
+    };
+    const timer = window.setInterval(syncIfVisible, 2000);
+    window.addEventListener("focus", syncIfVisible);
+    document.addEventListener("visibilitychange", syncIfVisible);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", syncIfVisible);
+      document.removeEventListener("visibilitychange", syncIfVisible);
+    };
+  }, [loadAppStatus]);
+
   const sortedAccounts = React.useMemo(
     () => sortAccounts(accounts, sortMode),
     [accounts, sortMode],
@@ -240,6 +271,9 @@ export default function App() {
           title: res.message || "Antigravity durumu güncellendi",
           variant: "success",
         });
+        window.setTimeout(() => {
+          void loadAppStatus();
+        }, 1200);
       } catch (err) {
         toast({
           title: "Antigravity işlemi başarısız",
@@ -250,7 +284,7 @@ export default function App() {
         setAppBusy(false);
       }
     },
-    [toast],
+    [loadAppStatus, toast],
   );
 
   const handleSetAccountTier = React.useCallback(
@@ -397,6 +431,7 @@ export default function App() {
               });
             }
 
+            void loadAppStatus();
             opts.onDone?.(exitCode, collected);
           }
         });
@@ -418,7 +453,7 @@ export default function App() {
         });
       }
     },
-    [activeTab, toast],
+    [activeTab, loadAppStatus, toast],
   );
 
   const handleStopJob = React.useCallback(() => {

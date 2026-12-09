@@ -196,6 +196,10 @@ type App struct {
 	liveSyncTTL     time.Duration
 
 	runSimpleAntiFn func(ctx context.Context, args ...string) (string, error)
+	ideStatusFn     func() process.IDEAppStatus
+	ideStartFn      func() error
+	ideStopFn       func() error
+	ideWaitStartFn  func(time.Duration) process.IDEAppStatus
 }
 
 func NewApp(cfg AppConfig) *App {
@@ -1430,8 +1434,36 @@ func (a *App) handleUninstallPath(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (a *App) getIDEStatus() process.IDEAppStatus {
+	if a.ideStatusFn != nil {
+		return a.ideStatusFn()
+	}
+	return process.GetIDEStatus()
+}
+
+func (a *App) startIDE() error {
+	if a.ideStartFn != nil {
+		return a.ideStartFn()
+	}
+	return process.StartForTarget(target.IDE)
+}
+
+func (a *App) stopIDE() error {
+	if a.ideStopFn != nil {
+		return a.ideStopFn()
+	}
+	return process.KillForTarget(target.IDE)
+}
+
+func (a *App) waitForIDEStart(timeout time.Duration) process.IDEAppStatus {
+	if a.ideWaitStartFn != nil {
+		return a.ideWaitStartFn(timeout)
+	}
+	return process.WaitForIDEStart(timeout)
+}
+
 func (a *App) handleAppStatus(w http.ResponseWriter, r *http.Request) {
-	st := process.GetIDEStatus()
+	st := a.getIDEStatus()
 	writeJSON(w, http.StatusOK, AppStatusResponse{
 		Running:      st.Running,
 		ProcessCount: st.ProcessCount,
@@ -1450,37 +1482,56 @@ func (a *App) handleAppControl(w http.ResponseWriter, r *http.Request) {
 	}
 	action := strings.ToLower(strings.TrimSpace(req.Action))
 	var msg string
+	var st process.IDEAppStatus
+
 	switch action {
 	case "start":
-		if err := process.StartForTarget(target.IDE); err != nil {
-			writeError(w, http.StatusBadRequest, "Antigravity başlatılamadı: "+err.Error())
-			return
+		st = a.getIDEStatus()
+		if st.Running {
+			msg = "Antigravity IDE zaten açık."
+		} else {
+			if err := a.startIDE(); err != nil {
+				writeError(w, http.StatusBadRequest, "Antigravity başlatılamadı: "+err.Error())
+				return
+			}
+			st = a.waitForIDEStart(4 * time.Second)
+			if st.Running {
+				msg = "Antigravity IDE başlatıldı."
+			} else {
+				msg = "Antigravity IDE başlatma isteği gönderildi."
+			}
 		}
-		time.Sleep(450 * time.Millisecond)
-		msg = "Antigravity IDE başlatıldı."
 	case "stop":
-		if err := process.KillForTarget(target.IDE); err != nil {
-			writeError(w, http.StatusInternalServerError, "Antigravity kapatılamadı: "+err.Error())
-			return
+		st = a.getIDEStatus()
+		if !st.Running {
+			msg = "Antigravity IDE zaten kapalı."
+		} else {
+			if err := a.stopIDE(); err != nil {
+				writeError(w, http.StatusInternalServerError, "Antigravity kapatılamadı: "+err.Error())
+				return
+			}
+			st = a.getIDEStatus()
+			msg = "Antigravity IDE kapatıldı."
 		}
-		msg = "Antigravity IDE kapatıldı."
 	case "restart":
-		if err := process.KillForTarget(target.IDE); err != nil {
-			writeError(w, http.StatusInternalServerError, "Antigravity kapatılamadı: "+err.Error())
-			return
+		st = a.getIDEStatus()
+		if st.Running {
+			if err := a.stopIDE(); err != nil {
+				writeError(w, http.StatusInternalServerError, "Antigravity kapatılamadı: "+err.Error())
+				return
+			}
 		}
-		if err := process.StartForTarget(target.IDE); err != nil {
+		if err := a.startIDE(); err != nil {
 			writeError(w, http.StatusBadRequest, "Antigravity yeniden başlatılamadı: "+err.Error())
 			return
 		}
-		time.Sleep(450 * time.Millisecond)
+		st = a.waitForIDEStart(4 * time.Second)
 		msg = "Antigravity IDE yeniden başlatıldı."
 	default:
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("geçersiz işlem %q (start, stop veya restart olmalı)", req.Action))
 		return
 	}
 
-	st := process.GetIDEStatus()
 	writeJSON(w, http.StatusOK, AppStatusResponse{
 		Running:      st.Running,
 		ProcessCount: st.ProcessCount,

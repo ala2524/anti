@@ -4,6 +4,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/ala2524/anti/internal/target"
@@ -153,6 +155,39 @@ func TestIsIDEProcessSafety(t *testing.T) {
 			goos: "windows",
 			want: true,
 		},
+		{
+			name: "windows sidecar_sdk register_loader excluded",
+			proc: procInfo{
+				pid:     305,
+				ppid:    144,
+				exePath: `C:\Users\u\AppData\Local\Programs\Antigravity\Antigravity.exe`,
+				cmdline: `"C:\Users\u\AppData\Local\Programs\Antigravity\Antigravity.exe" --import=file:///C:/Users/u/.gemini/antigravity/lib/node_modules/sidecar_sdk/register_loader.js main.mjs`,
+			},
+			goos: "windows",
+			want: false,
+		},
+		{
+			name: "windows --import= node loader excluded",
+			proc: procInfo{
+				pid:     306,
+				ppid:    144,
+				exePath: `C:\Users\u\AppData\Local\Programs\Antigravity\Antigravity.exe`,
+				cmdline: `Antigravity.exe --import=./loader.mjs`,
+			},
+			goos: "windows",
+			want: false,
+		},
+		{
+			name: "windows --ms-enable-electron-run-as-node excluded",
+			proc: procInfo{
+				pid:     307,
+				ppid:    144,
+				exePath: `C:\Users\u\AppData\Local\Programs\Antigravity\Antigravity.exe`,
+				cmdline: `"C:\Users\u\AppData\Local\Programs\Antigravity\Antigravity.exe" --ms-enable-electron-run-as-node worker.js`,
+			},
+			goos: "windows",
+			want: false,
+		},
 	}
 
 	for _, tc := range cases {
@@ -229,5 +264,47 @@ func TestGetIDEStatusSafe(t *testing.T) {
 	}
 	if (st.Running || st.ExePath != "") && !st.Available {
 		t.Fatalf("expected Available=true when running or ExePath non-empty: %+v", st)
+	}
+	if runtime.GOOS == "windows" {
+		procs, err := listIDEProcesses()
+		if err != nil {
+			t.Fatalf("listIDEProcesses failed on windows: %v", err)
+		}
+		for _, p := range procs {
+			if isIDERunAsNodeSidecar(p.cmdline) {
+				t.Fatalf("sidecar process leaked into IDE list: %+v", p)
+			}
+		}
+	}
+}
+
+func TestSelectRootIDEProcesses(t *testing.T) {
+	procs := []procInfo{
+		{pid: 16908, ppid: 7504, exePath: `C:\app\Antigravity.exe`, cmdline: `"C:\app\Antigravity.exe"`},
+		{pid: 16448, ppid: 16908, exePath: `C:\app\Antigravity.exe`, cmdline: `"C:\app\Antigravity.exe" --type=gpu-process`},
+		{pid: 15684, ppid: 16908, exePath: `C:\app\Antigravity.exe`, cmdline: `"C:\app\Antigravity.exe" --type=renderer`},
+		{pid: 15456, ppid: 16908, exePath: `C:\app\Antigravity.exe`, cmdline: `"C:\app\Antigravity.exe" --type=utility`},
+	}
+	roots := selectRootIDEProcesses(procs)
+	if len(roots) != 1 || roots[0].pid != 16908 {
+		t.Fatalf("expected only root pid 16908, got %+v", roots)
+	}
+}
+
+func TestFilteredEnvWithout(t *testing.T) {
+	t.Setenv("ELECTRON_RUN_AS_NODE", "1")
+	t.Setenv("ANTI_KEEP_TEST_ENV", "yes")
+	env := filteredEnvWithout("ELECTRON_RUN_AS_NODE")
+	foundKeep := false
+	for _, entry := range env {
+		if strings.HasPrefix(strings.ToUpper(entry), "ELECTRON_RUN_AS_NODE=") {
+			t.Fatalf("ELECTRON_RUN_AS_NODE should have been stripped, found %q", entry)
+		}
+		if entry == "ANTI_KEEP_TEST_ENV=yes" {
+			foundKeep = true
+		}
+	}
+	if !foundKeep {
+		t.Fatal("expected unrelated env var ANTI_KEEP_TEST_ENV to remain")
 	}
 }

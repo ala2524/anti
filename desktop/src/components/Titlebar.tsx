@@ -198,9 +198,9 @@ export function Titlebar({
             </TooltipTrigger>
             <TooltipContent side="bottom">
               {appStatus.running
-                ? `Antigravity IDE çalışıyor (${appStatus.process_count} süreç). Kapatmak için tıklayın.`
+                ? `Antigravity IDE çalışıyor (${appStatus.process_count} süreç). Kapatmak için tıklayın. Durum manuel açma/kapamada otomatik güncellenir.`
                 : appStatus.available
-                  ? `Antigravity IDE'yi başlat (${appStatus.exe_path})`
+                  ? `Antigravity IDE'yi başlat (${appStatus.exe_path}). Durum manuel açma/kapamada otomatik güncellenir.`
                   : "Antigravity IDE kurulumu bulunamadı"}
             </TooltipContent>
           </Tooltip>

@@ -109,11 +109,40 @@ func startExecutable(exe string, t target.Target) error {
 	cmd.Stdout = nil
 	cmd.Stderr = nil
 	cmd.Stdin = nil
+	cmd.Env = filteredEnvWithout("ELECTRON_RUN_AS_NODE")
+	configureDetachedStart(cmd, exe)
 	if err := cmd.Start(); err != nil {
 		return err
 	}
 	go func() { _ = cmd.Wait() }()
 	return nil
+}
+
+func filteredEnvWithout(stripKeys ...string) []string {
+	env := os.Environ()
+	if len(stripKeys) == 0 {
+		return env
+	}
+	out := make([]string, 0, len(env))
+	for _, item := range env {
+		drop := false
+		for _, k := range stripKeys {
+			prefix := k + "="
+			if runtime.GOOS == "windows" {
+				if len(item) >= len(prefix) && strings.EqualFold(item[:len(prefix)], prefix) {
+					drop = true
+					break
+				}
+			} else if strings.HasPrefix(item, prefix) {
+				drop = true
+				break
+			}
+		}
+		if !drop {
+			out = append(out, item)
+		}
+	}
+	return out
 }
 
 func macAppBundlePath(exe string) string {
@@ -202,36 +231,63 @@ func stopIDEProcesses() error {
 		return nil
 	}
 
-	// Step 1: Ask gracefully so Electron/IDE can flush and close state.vscdb cleanly.
-	sentGraceful := false
-	for _, p := range procs {
-		if isElectronHelper(p.exePath, p.cmdline) {
-			continue
-		}
-		sentGraceful = true
+	// Step 1: Ask gracefully on root IDE process(es) so Electron can flush state.vscdb and close its tree cleanly.
+	for _, p := range selectRootIDEProcesses(procs) {
 		_ = terminateProcessGraceful(p.pid)
 	}
-	if !sentGraceful {
-		for _, p := range procs {
-			_ = terminateProcessGraceful(p.pid)
-		}
-	}
-	if waitForIDEExit(3 * time.Second) {
+	if waitForIDEExit(3500 * time.Millisecond) {
 		return nil
 	}
 
-	// Step 2: Force-kill any stubborn remaining IDE processes.
+	// Step 2: Force-kill remaining IDE processes, terminating root processes first.
 	remaining, err := listIDEProcesses()
 	if err != nil {
 		return err
 	}
-	for _, p := range remaining {
+	roots := selectRootIDEProcesses(remaining)
+	rootSet := make(map[int]struct{}, len(roots))
+	for _, p := range roots {
+		rootSet[p.pid] = struct{}{}
 		_ = killProcessForce(p.pid)
 	}
-	if !waitForIDEExit(1500 * time.Millisecond) {
+	for _, p := range remaining {
+		if _, ok := rootSet[p.pid]; ok {
+			continue
+		}
+		_ = killProcessForce(p.pid)
+	}
+	if !waitForIDEExit(2500 * time.Millisecond) {
 		return fmt.Errorf("Antigravity IDE processes did not exit after termination")
 	}
 	return nil
+}
+
+func selectRootIDEProcesses(procs []procInfo) []procInfo {
+	if len(procs) == 0 {
+		return nil
+	}
+	pidSet := make(map[int]struct{}, len(procs))
+	for _, p := range procs {
+		pidSet[p.pid] = struct{}{}
+	}
+	var roots []procInfo
+	var nonHelpers []procInfo
+	for _, p := range procs {
+		if isElectronHelper(p.exePath, p.cmdline) {
+			continue
+		}
+		nonHelpers = append(nonHelpers, p)
+		if _, parentIsIDE := pidSet[p.ppid]; !parentIsIDE {
+			roots = append(roots, p)
+		}
+	}
+	if len(roots) > 0 {
+		return roots
+	}
+	if len(nonHelpers) > 0 {
+		return nonHelpers
+	}
+	return procs
 }
 
 func waitForIDEExit(timeout time.Duration) bool {
@@ -298,7 +354,18 @@ func isIDEProcess(p procInfo, selfPID, parentPID int, goos string) bool {
 	return isIDEExecutable(p.exePath, p.cmdline, goos)
 }
 
+func isIDERunAsNodeSidecar(cmdline string) bool {
+	lower := strings.ToLower(cmdline)
+	return strings.Contains(lower, "sidecar_sdk") ||
+		strings.Contains(lower, "register_loader.js") ||
+		strings.Contains(lower, "--import=") ||
+		strings.Contains(lower, "--ms-enable-electron-run-as-node")
+}
+
 func isIDEExecutable(exePath, cmdline, goos string) bool {
+	if isIDERunAsNodeSidecar(cmdline) {
+		return false
+	}
 	exe := strings.TrimSpace(exePath)
 	if exe == "" {
 		exe = extractCommandPath(cmdline, fileExists)
@@ -465,6 +532,18 @@ func GetIDEStatus() IDEAppStatus {
 		ProcessCount: len(procs),
 		ExePath:      exe,
 		Available:    exe != "" || running,
+	}
+}
+
+// WaitForIDEStart polls GetIDEStatus until Antigravity IDE processes appear or timeout expires.
+func WaitForIDEStart(timeout time.Duration) IDEAppStatus {
+	deadline := time.Now().Add(timeout)
+	for {
+		st := GetIDEStatus()
+		if st.Running || time.Now().After(deadline) {
+			return st
+		}
+		time.Sleep(150 * time.Millisecond)
 	}
 }
 

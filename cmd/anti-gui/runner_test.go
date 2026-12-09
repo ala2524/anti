@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ala2524/anti/internal/process"
 )
 
 func TestResolvePortableState(t *testing.T) {
@@ -249,8 +251,41 @@ func TestParseAccountsJSONAndDoctorOutput(t *testing.T) {
 }
 
 func TestAppStatusAndControlHandlers(t *testing.T) {
+	running := false
+	startCalls, stopCalls, waitCalls := 0, 0, 0
 	app := &App{
 		jobs: make(map[string]*Job),
+		ideStatusFn: func() process.IDEAppStatus {
+			cnt := 0
+			if running {
+				cnt = 4
+			}
+			return process.IDEAppStatus{
+				Running:      running,
+				ProcessCount: cnt,
+				ExePath:      `C:\app\Antigravity.exe`,
+				Available:    true,
+			}
+		},
+		ideStartFn: func() error {
+			startCalls++
+			running = true
+			return nil
+		},
+		ideStopFn: func() error {
+			stopCalls++
+			running = false
+			return nil
+		},
+		ideWaitStartFn: func(d time.Duration) process.IDEAppStatus {
+			waitCalls++
+			return process.IDEAppStatus{
+				Running:      running,
+				ProcessCount: 4,
+				ExePath:      `C:\app\Antigravity.exe`,
+				Available:    true,
+			}
+		},
 	}
 	mux := http.NewServeMux()
 	app.registerRoutes(mux)
@@ -264,6 +299,52 @@ func TestAppStatusAndControlHandlers(t *testing.T) {
 	var st AppStatusResponse
 	if err := json.Unmarshal(statusRec.Body.Bytes(), &st); err != nil {
 		t.Fatalf("invalid app-status json: %v", err)
+	}
+	if st.Running || !st.Available {
+		t.Fatalf("expected stopped & available initially, got %+v", st)
+	}
+
+	// Start when stopped
+	startRec := httptest.NewRecorder()
+	mux.ServeHTTP(startRec, httptest.NewRequest(http.MethodPost, "/api/app-control", strings.NewReader(`{"action":"start"}`)))
+	if startRec.Code != http.StatusOK {
+		t.Fatalf("start status=%d body=%s", startRec.Code, startRec.Body.String())
+	}
+	_ = json.Unmarshal(startRec.Body.Bytes(), &st)
+	if !st.Running || startCalls != 1 || waitCalls != 1 {
+		t.Fatalf("unexpected start result: st=%+v startCalls=%d waitCalls=%d", st, startCalls, waitCalls)
+	}
+
+	// Start idempotent when already running
+	startAgainRec := httptest.NewRecorder()
+	mux.ServeHTTP(startAgainRec, httptest.NewRequest(http.MethodPost, "/api/app-control", strings.NewReader(`{"action":"start"}`)))
+	_ = json.Unmarshal(startAgainRec.Body.Bytes(), &st)
+	if startCalls != 1 || !strings.Contains(st.Message, "zaten açık") {
+		t.Fatalf("expected idempotent start when running, got startCalls=%d st=%+v", startCalls, st)
+	}
+
+	// Stop when running
+	stopRec := httptest.NewRecorder()
+	mux.ServeHTTP(stopRec, httptest.NewRequest(http.MethodPost, "/api/app-control", strings.NewReader(`{"action":"stop"}`)))
+	_ = json.Unmarshal(stopRec.Body.Bytes(), &st)
+	if st.Running || stopCalls != 1 {
+		t.Fatalf("unexpected stop result: st=%+v stopCalls=%d", st, stopCalls)
+	}
+
+	// Stop idempotent when already stopped
+	stopAgainRec := httptest.NewRecorder()
+	mux.ServeHTTP(stopAgainRec, httptest.NewRequest(http.MethodPost, "/api/app-control", strings.NewReader(`{"action":"stop"}`)))
+	_ = json.Unmarshal(stopAgainRec.Body.Bytes(), &st)
+	if stopCalls != 1 || !strings.Contains(st.Message, "zaten kapalı") {
+		t.Fatalf("expected idempotent stop when closed, got stopCalls=%d st=%+v", stopCalls, st)
+	}
+
+	// Restart starts even when stopped
+	restartRec := httptest.NewRecorder()
+	mux.ServeHTTP(restartRec, httptest.NewRequest(http.MethodPost, "/api/app-control", strings.NewReader(`{"action":"restart"}`)))
+	_ = json.Unmarshal(restartRec.Body.Bytes(), &st)
+	if !st.Running || startCalls != 2 || waitCalls != 2 {
+		t.Fatalf("unexpected restart result: st=%+v startCalls=%d waitCalls=%d", st, startCalls, waitCalls)
 	}
 
 	badCtrl := httptest.NewRequest(http.MethodPost, "/api/app-control", strings.NewReader(`{"action":"invalid"}`))
