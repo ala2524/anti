@@ -48,7 +48,7 @@ func init() {
 	warmupCmd.Flags().StringVar(&warmupAccounts, "accounts", "", "Comma-separated account emails or aliases to include (default: all eligible unstarted accounts)")
 	warmupCmd.Flags().StringVar(&warmupGroup, "group", "gemini", "Model group to initialize weekly cycle for (gemini|claude|both)")
 	warmupCmd.Flags().IntVar(&warmupDelay, "delay", 60, "Cooldown seconds to wait between prompted accounts (min 30)")
-	warmupCmd.Flags().IntVar(&warmupMax, "max", 3, "Maximum accounts to process in a single run (1-10)")
+	warmupCmd.Flags().IntVar(&warmupMax, "max", 3, "Maximum accounts to process in a single run (1-50)")
 	warmupCmd.Flags().BoolVar(&warmupDryRun, "dry-run", false, "Preview eligible accounts without changing credentials or sending prompts")
 	warmupCmd.Flags().BoolVarP(&warmupYes, "yes", "y", false, "Skip confirmation prompt")
 	_ = warmupCmd.RegisterFlagCompletionFunc("group", func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
@@ -92,8 +92,8 @@ func runWarmup(cmd *cobra.Command, args []string) error {
 	if v, err := cmd.Flags().GetInt("max"); err == nil {
 		maxVal = v
 	}
-	if maxVal < 1 || maxVal > 10 {
-		return fmt.Errorf("--max must be between 1 and 10 (got %d)", maxVal)
+	if maxVal < 1 || maxVal > 50 {
+		return fmt.Errorf("--max must be between 1 and 50 (got %d)", maxVal)
 	}
 
 	dryRunVal := warmupDryRun

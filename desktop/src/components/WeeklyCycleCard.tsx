@@ -22,6 +22,7 @@ interface WeeklyCycleCardProps {
 }
 
 type WarmupGroupChoice = "gemini" | "claude" | "both";
+type WarmupBatchChoice = "3" | "5" | "all";
 
 function isCooldownOrReauth(acc: AccountSummary): boolean {
   if (getAccountAuthState(acc) !== "logged_in") {
@@ -46,6 +47,7 @@ export function WeeklyCycleCard({
   onConfirm,
 }: WeeklyCycleCardProps) {
   const [group, setGroup] = React.useState<WarmupGroupChoice>("gemini");
+  const [batch, setBatch] = React.useState<WarmupBatchChoice>("3");
   const userPickedGroupRef = React.useRef(false);
 
   const stats = React.useMemo(() => {
@@ -100,18 +102,24 @@ export function WeeklyCycleCard({
     return null;
   }
 
-  const targetCount = Math.min(3, stats.unstarted.length);
-  const previewEmails = stats.unstarted
-    .slice(0, targetCount)
-    .map((a) => a.email)
-    .join(", ");
+  const allTargetCount = Math.min(50, stats.unstarted.length);
+  const requestedMax = batch === "all" ? Math.max(1, allTargetCount) : Number(batch);
+  const targetCount = Math.min(requestedMax, stats.unstarted.length);
+  const selectedTargets = stats.unstarted.slice(0, targetCount);
+  const previewEmails =
+    selectedTargets.length <= 5
+      ? selectedTargets.map((a) => a.email).join(", ")
+      : `${selectedTargets
+          .slice(0, 4)
+          .map((a) => a.email)
+          .join(", ")} ve ${selectedTargets.length - 4} hesap daha`;
 
   const handleConfirmWarmup = () => {
     const waitMinutes = targetCount > 1 ? ` (yaklaşık ${targetCount - 1} dk bekleme)` : "";
     onConfirm({
       title: "Haftalık Kota Sayaçlarını Başlat (Kontrollü)",
-      description: `Seçili '${group}' grubu için haftalık sayacı henüz başlamamış en fazla ${targetCount} sağlıklı hesaba (${previewEmails}) sırayla resmi agy CLI üzerinden tek hafif kontrol isteği gönderilecek. Hesaplar arası 60 sn zorunlu bekleme uygulanır, hata/429 gelirse anında durur ve bitişte aktif CLI hesabınız otomatik geri yüklenir${waitMinutes}.`,
-      commandPreview: `anti warmup --group ${group} --delay 60 --max 3 --yes`,
+      description: `Seçili '${group}' grubu için haftalık sayacı henüz başlamamış ${targetCount} sağlıklı hesaba (${previewEmails}) sırayla resmi agy CLI üzerinden tek hafif kontrol isteği gönderilecek. Hesaplar arası 60 sn zorunlu bekleme uygulanır, hata/429 gelirse anında durur; istediğiniz an Durdur ile iptal edebilirsiniz ve bitişte aktif CLI hesabınız otomatik geri yüklenir${waitMinutes}.`,
+      commandPreview: `anti warmup --group ${group} --delay 60 --max ${targetCount} --yes`,
       confirmLabel: "Kontrollü Başlat",
       variant: "destructive",
       onConfirm: () =>
@@ -120,7 +128,7 @@ export function WeeklyCycleCard({
           flags: {
             group,
             delay: 60,
-            max: 3,
+            max: targetCount,
             yes: true,
           },
           confirm: true,
@@ -173,6 +181,17 @@ export function WeeklyCycleCard({
             <option value="both">İkisi (Gemini+Claude)</option>
           </select>
 
+          <select
+            aria-label="Başlatılacak hesap sayısı"
+            value={batch}
+            onChange={(e) => setBatch(e.target.value as WarmupBatchChoice)}
+            className="h-7 rounded border border-border bg-surface-sunken px-2 text-[11px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          >
+            <option value="3">Maks 3 hesap</option>
+            <option value="5">Maks 5 hesap</option>
+            <option value="all">Tümü ({allTargetCount} hesap)</option>
+          </select>
+
           <Button
             size="sm"
             variant="outline"
@@ -183,7 +202,9 @@ export function WeeklyCycleCard({
             <Flame className="h-3 w-3 text-destructive" />
             <span>
               {stats.unstarted.length > 0
-                ? `Haftalık Sayaçları Başlat (60sn · Maks ${targetCount})`
+                ? batch === "all"
+                  ? `Tümünü Başlat (${targetCount} · 60sn)`
+                  : `Haftalık Sayaçları Başlat (60sn · Maks ${targetCount})`
                 : `${group} Tümü Başlatıldı`}
             </span>
           </Button>

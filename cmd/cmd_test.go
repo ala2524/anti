@@ -896,9 +896,18 @@ func TestWarmupDryRunPacingFailFastAndRestore(t *testing.T) {
 
 	_, _ = db.AddPendingAccount("pending@example.com", "pro", "")
 
-	// 1. Rejects delay < 30s
+	// 1. Rejects delay < 30s and --max out of 1..50 bounds
 	if _, _, err := executeRootWithOutput(t, "", "warmup", "--delay", "15", "--dry-run"); err == nil {
 		t.Fatal("expected error for --delay < 30")
+	}
+	if _, _, err := executeRootWithOutput(t, "", "warmup", "--max", "0", "--dry-run"); err == nil {
+		t.Fatal("expected error for --max 0")
+	}
+	if _, _, err := executeRootWithOutput(t, "", "warmup", "--max", "51", "--dry-run"); err == nil {
+		t.Fatal("expected error for --max 51")
+	}
+	if _, _, err := executeRootWithOutput(t, "", "warmup", "--max", "25", "--dry-run"); err != nil {
+		t.Fatalf("expected --max 25 to succeed, got: %v", err)
 	}
 
 	// 2. --dry-run lists ultra-unstarted & student-unstarted in tier order, skipping cooled/pending/orig
