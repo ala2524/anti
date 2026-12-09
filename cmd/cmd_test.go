@@ -996,3 +996,63 @@ func TestWarmupDryRunPacingFailFastAndRestore(t *testing.T) {
 		t.Fatalf("expected original CLI credential restored after fail-fast, got %v", written)
 	}
 }
+
+func TestLoginPositionalEmailAndAlias(t *testing.T) {
+	isolateStoreEnv(t)
+	if err := db.EnsureStore(); err != nil {
+		t.Fatal(err)
+	}
+	if err := aliases.Set("work", "work-alias@example.com"); err != nil {
+		t.Fatal(err)
+	}
+
+	origLoginFn := loginAndSaveWithHintFn
+	t.Cleanup(func() {
+		loginAndSaveWithHintFn = origLoginFn
+		loginEmailHint = ""
+		loginTierTag = ""
+		if f := loginCmd.Flags().Lookup("email"); f != nil {
+			f.Changed = false
+			_ = f.Value.Set("")
+		}
+		if f := loginCmd.Flags().Lookup("tier"); f != nil {
+			f.Changed = false
+			_ = f.Value.Set("")
+		}
+	})
+
+	var gotHint string
+	loginAndSaveWithHintFn = func(loginHint string, onURL func(string)) (*db.Account, error) {
+		gotHint = loginHint
+		return &db.Account{Email: loginHint}, nil
+	}
+
+	// 1. Positional email argument: `anti login user@example.com`
+	if _, _, err := executeRootWithOutput(t, "", "login", "user@example.com"); err != nil {
+		t.Fatalf("positional login failed: %v", err)
+	}
+	if gotHint != "user@example.com" {
+		t.Fatalf("expected hint=user@example.com, got %q", gotHint)
+	}
+
+	// 2. Positional alias resolves: `anti login work`
+	if _, _, err := executeRootWithOutput(t, "", "login", "work"); err != nil {
+		t.Fatalf("positional alias login failed: %v", err)
+	}
+	if gotHint != "work-alias@example.com" {
+		t.Fatalf("expected resolved alias hint=work-alias@example.com, got %q", gotHint)
+	}
+
+	// 3. Explicit --email flag takes precedence over positional arg
+	if _, _, err := executeRootWithOutput(t, "", "login", "--email", "flag@example.com", "pos@example.com"); err != nil {
+		t.Fatalf("flag precedence login failed: %v", err)
+	}
+	if gotHint != "flag@example.com" {
+		t.Fatalf("expected flag hint=flag@example.com, got %q", gotHint)
+	}
+
+	// 4. Reject >1 positional args
+	if _, _, err := executeRootWithOutput(t, "", "login", "a@example.com", "b@example.com"); err == nil {
+		t.Fatal("expected error when passing 2 positional args to login")
+	}
+}

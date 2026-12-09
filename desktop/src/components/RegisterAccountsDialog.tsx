@@ -17,6 +17,7 @@ interface RegisterAccountsDialogProps {
   open: boolean;
   onClose: () => void;
   onSubmit: (entries: RegisterAccountEntry[]) => Promise<void>;
+  onSubmitAndLogin?: (entry: RegisterAccountEntry) => Promise<void>;
 }
 
 const VALID_TIERS = new Set<string>(["ultra", "pro", "student", "plus", "free"]);
@@ -47,7 +48,7 @@ export function parseBulkEntries(
   const lines = rawText.split(/\r?\n/);
 
   for (const rawLine of lines) {
-    const trimmed = rawLine.trim();
+    const trimmed = rawLine.trim().replace(/^\d+\s*[).:\-]\s*/, "").replace(/^[-*•]\s+/, "");
     if (!trimmed || trimmed.startsWith("#")) {
       continue;
     }
@@ -81,6 +82,7 @@ export function RegisterAccountsDialog({
   open,
   onClose,
   onSubmit,
+  onSubmitAndLogin,
 }: RegisterAccountsDialogProps) {
   const [mode, setMode] = React.useState<"single" | "bulk">("single");
   const [singleEmail, setSingleEmail] = React.useState("");
@@ -103,7 +105,7 @@ export function RegisterAccountsDialog({
     [bulkDefaultTier, bulkText],
   );
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent, loginNow = false) => {
     e.preventDefault();
     if (busy) {
       return;
@@ -134,7 +136,11 @@ export function RegisterAccountsDialog({
 
     setBusy(true);
     try {
-      await onSubmit(entries);
+      if (loginNow && mode === "single" && onSubmitAndLogin) {
+        await onSubmitAndLogin(entries[0]);
+      } else {
+        await onSubmit(entries);
+      }
       setSingleEmail("");
       setSingleName("");
       setBulkText("");
@@ -334,14 +340,33 @@ export function RegisterAccountsDialog({
             >
               İptal
             </Button>
-            <Button type="submit" size="sm" disabled={busy} className="gap-1.5">
-              {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <UserPlus className="h-3.5 w-3.5" />}
-              <span>
-                {mode === "single"
-                  ? "Havuzda Tanımla"
-                  : `Toplu Tanımla (${parsedBulk.length})`}
-              </span>
-            </Button>
+            {mode === "single" && onSubmitAndLogin ? (
+              <>
+                <Button type="submit" variant="outline" size="sm" disabled={busy} className="gap-1.5">
+                  {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <UserPlus className="h-3.5 w-3.5" />}
+                  <span>Sadece Havuza Ekle</span>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={busy}
+                  onClick={(e) => void handleSubmit(e, true)}
+                  className="gap-1.5"
+                >
+                  {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <UserPlus className="h-3.5 w-3.5" />}
+                  <span>Kaydet ve Giriş Yap (anti login)</span>
+                </Button>
+              </>
+            ) : (
+              <Button type="submit" size="sm" disabled={busy} className="gap-1.5">
+                {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <UserPlus className="h-3.5 w-3.5" />}
+                <span>
+                  {mode === "single"
+                    ? "Havuzda Tanımla"
+                    : `Toplu Tanımla (${parsedBulk.length})`}
+                </span>
+              </Button>
+            )}
           </DialogFooter>
         </form>
       </DialogContent>

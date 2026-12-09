@@ -424,6 +424,9 @@ export default function App() {
               });
               opts.onSuccess?.(collected);
             } else {
+              if (activeTab !== "commands") {
+                setDrawerOpen(true);
+              }
               toast({
                 title: "Komut başarısız oldu",
                 description: evt.error || `Çıkış kodu: ${exitCode}`,
@@ -497,8 +500,8 @@ export default function App() {
       setActiveTab("accounts");
       void runCliCommand({
         command: "login",
-        flags: { email },
-        showOutputDrawer: false,
+        args: [email],
+        showOutputDrawer: true,
         onDone: (code) => {
           if (code === 0) {
             void loadAccounts();
@@ -580,8 +583,8 @@ export default function App() {
         });
         void runCliCommand({
           command: "login",
-          flags: { email },
-          showOutputDrawer: false,
+          args: [email],
+          showOutputDrawer: true,
           onDone: (code) => {
             if (code === 0) {
               void loadAccounts();
@@ -899,7 +902,7 @@ export default function App() {
           setActiveTab("accounts");
           void runCliCommand({
             command: "login",
-            showOutputDrawer: false,
+            showOutputDrawer: true,
             onDone: (code) => {
               if (code === 0) {
                 void loadAccounts();

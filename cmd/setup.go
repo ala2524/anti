@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"github.com/ala2524/anti/internal/api"
@@ -14,6 +15,8 @@ import (
 var (
 	loginEmailHint string
 	loginTierTag   string
+
+	loginAndSaveWithHintFn = api.LoginAndSaveWithHint
 )
 
 func init() {
@@ -44,15 +47,28 @@ var initCmd = &cobra.Command{
 }
 
 var loginCmd = &cobra.Command{
-	Use:     "login",
+	Use:     "login [email]",
 	Aliases: []string{"add"},
 	Short:   "Add a Google account (browser OAuth)",
-	Args:    cobra.NoArgs,
+	Args:    cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		emailHint := loginEmailHint
-		if v, err := cmd.Flags().GetString("email"); err == nil {
-			emailHint = v
+		emailHint := ""
+		if f := cmd.Flags().Lookup("email"); f != nil && f.Changed {
+			if v, err := cmd.Flags().GetString("email"); err == nil {
+				emailHint = strings.TrimSpace(v)
+			}
+		} else if strings.TrimSpace(loginEmailHint) != "" {
+			emailHint = strings.TrimSpace(loginEmailHint)
 		}
+		if emailHint == "" && len(args) == 1 {
+			emailHint = strings.TrimSpace(args[0])
+		}
+		if emailHint != "" {
+			if resolved := strings.TrimSpace(resolve(emailHint)); resolved != "" {
+				emailHint = resolved
+			}
+		}
+
 		tierTag := loginTierTag
 		if v, err := cmd.Flags().GetString("tier"); err == nil {
 			tierTag = v
@@ -63,7 +79,7 @@ var loginCmd = &cobra.Command{
 		}
 
 		fmt.Println("Starting Google OAuth login…")
-		acc, err := api.LoginAndSaveWithHint(emailHint, func(u string) {
+		acc, err := loginAndSaveWithHintFn(emailHint, func(u string) {
 			fmt.Println("Open this URL if the browser does not open:")
 			fmt.Println(u)
 			fmt.Println()

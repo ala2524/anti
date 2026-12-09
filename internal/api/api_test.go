@@ -562,3 +562,12 @@ func TestRefreshAccountQuotaTokenReuseCooldownAndCircuitBreaker(t *testing.T) {
 		t.Fatalf("expected status=reauth_required after invalid_grant, got %q", revReloaded.Status)
 	}
 }
+
+func TestOpenBrowserRejectsNonHTTP(t *testing.T) {
+	if err := openBrowser("javascript:alert(1)"); err == nil || !strings.Contains(err.Error(), "refusing non-http URL") {
+		t.Fatalf("expected non-http URL rejection, got: %v", err)
+	}
+	if err := openBrowser("file:///C:/Windows/System32/calc.exe"); err == nil || !strings.Contains(err.Error(), "refusing non-http URL") {
+		t.Fatalf("expected file URL rejection, got: %v", err)
+	}
+}

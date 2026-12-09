@@ -390,6 +390,8 @@ var doctorCmd = &cobra.Command{
 
 		if p := paths.FindStateDB("ide"); p != "" {
 			checks = append(checks, check{"ide_db", true, false, p})
+		} else if p := paths.FindExecutableForProduct("ide"); p != "" {
+			checks = append(checks, check{"ide_db", true, false, "Antigravity 2.0 detected (uses agy credential store)"})
 		} else {
 			checks = append(checks, check{"ide_db", false, true, "not found (needed for --target ide)"})
 		}

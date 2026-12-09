@@ -610,6 +610,7 @@ func switchAccountToTargetWithOptions(acc *db.Account, tgt target.Target, noSync
 	var errs []string
 	succeeded := 0
 	for _, t := range targets {
+		usedV2DesktopFallback := t == target.IDE && paths.FindIDEStateDB() == "" && process.FindExecutable(target.IDE) != ""
 		if err := switchOne(acc, t); err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v", target.Label(t), err))
 			fmt.Printf("  ✗ %s: %v\n", target.Label(t), err)
@@ -619,6 +620,9 @@ func switchAccountToTargetWithOptions(acc *db.Account, tgt target.Target, noSync
 		succeeded++
 		if acc.ID != "" {
 			_ = db.SetActiveForTarget(string(t), acc.ID)
+			if usedV2DesktopFallback {
+				_ = db.SetActiveForTarget(string(target.Agy), acc.ID)
+			}
 		}
 	}
 	if succeeded > 0 {
@@ -681,6 +685,13 @@ func switchOne(acc *db.Account, t target.Target) error {
 				}
 			}
 			if target.UsesSQLiteInject(t) {
+				if paths.FindIDEStateDB() == "" && process.FindExecutable(target.IDE) != "" {
+					if err := credstore.WriteToken(acc.Token); err != nil {
+						return fmt.Errorf("credential store (Antigravity 2.0): %w", err)
+					}
+					fmt.Println("  ℹ Antigravity 2.0 detected (uses agy credential store); updated credentials and restarted desktop app.")
+					return nil
+				}
 				if err := db.InjectTokenIntoStateDB(acc, "ide"); err != nil {
 					return err
 				}

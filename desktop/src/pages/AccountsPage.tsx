@@ -363,6 +363,7 @@ export function AccountsPage({
       command: "switch",
       args: [email],
       flags,
+      showOutputDrawer: target !== "agy",
       onDone: (code) => {
         if (code === 0 && target === "agy") {
           window.setTimeout(() => onReloadAccounts(true), 900);
@@ -430,7 +431,9 @@ export function AccountsPage({
               <Button
                 size="sm"
                 disabled={runningCommand}
-                onClick={() => runAndRefresh({ command: "login" })}
+                onClick={() =>
+                  runAndRefresh({ command: "login", showOutputDrawer: true })
+                }
                 className="gap-1.5"
               >
                 <LogIn className="h-3.5 w-3.5" />
@@ -962,11 +965,13 @@ export function AccountsPage({
               <Button
                 size="sm"
                 disabled={runningCommand}
-                onClick={() => runAndRefresh({ command: "login" })}
+                onClick={() =>
+                  runAndRefresh({ command: "login", showOutputDrawer: true })
+                }
                 className="gap-1.5"
               >
                 <LogIn className="h-3.5 w-3.5" />
-                <span>Tarayıcı ile Giriş (login)</span>
+                <span>Tarayıcı ile Giriş (anti login)</span>
               </Button>
               <Button
                 variant="outline"
@@ -1133,7 +1138,7 @@ export function AccountsPage({
                       </Button>
                     </TooltipTrigger>
                     <TooltipContent>
-                      [Düşük Risk] Credential Manager&apos;a hızlı CLI geçişi yapar (--no-sync); IDE&apos;yi kapatmaz
+                      [Düşük Risk] anti switch {selectedAcc.email} --target cli (--no-sync · IDE&apos;yi kapatmaz)
                     </TooltipContent>
                   </Tooltip>
 
@@ -1151,7 +1156,7 @@ export function AccountsPage({
                       </Button>
                     </TooltipTrigger>
                     <TooltipContent>
-                      [Orta Risk] Antigravity IDE&apos;yi kapatır, state.vscdb&apos;ye yazar ve PRAGMA quick_check doğrulaması yapar
+                      [Orta Risk] anti switch {selectedAcc.email} --target ide (Antigravity&apos;yi günceller ve yeniden başlatır)
                     </TooltipContent>
                   </Tooltip>
 
@@ -1169,7 +1174,7 @@ export function AccountsPage({
                       </Button>
                     </TooltipTrigger>
                     <TooltipContent>
-                      [Orta Risk] Hem agy CLI hem Antigravity IDE hesabını aynı anda değiştirir
+                      [Orta Risk] anti switch {selectedAcc.email} --target all (CLI ve IDE birlikte değiştirir)
                     </TooltipContent>
                   </Tooltip>
 
@@ -1644,6 +1649,10 @@ export function AccountsPage({
         open={registerOpen}
         onClose={() => setRegisterOpen(false)}
         onSubmit={onRegisterAccounts}
+        onSubmitAndLogin={async (entry) => {
+          await onRegisterAccounts([entry]);
+          onQuickLoginEmail(entry.email);
+        }}
       />
     </div>
   );
