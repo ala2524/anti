@@ -14,12 +14,17 @@ const (
 	All Target = "all" // apply to every relevant surface
 )
 
+// Valid reports whether t is a recognized Target value.
+func Valid(t Target) bool {
+	return t == IDE || t == Agy || t == All
+}
+
 // Parse normalizes a user-supplied target name.
 func Parse(s string) (Target, error) {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "", "all", "both", "*":
 		return All, nil
-	case "ide":
+	case "ide", "antigravity-ide", "antigravity_ide", "antigravity ide", "desktop":
 		return IDE, nil
 	case "agy", "cli", "antigravity-cli", "antigravity_cli":
 		return Agy, nil
@@ -30,11 +35,15 @@ func Parse(s string) (Target, error) {
 
 // Expand turns All into concrete targets for injection order.
 func Expand(t Target) []Target {
-	if t == All {
+	switch t {
+	case All:
 		// CLI first (no process restart), then IDE
 		return []Target{Agy, IDE}
+	case IDE, Agy:
+		return []Target{t}
+	default:
+		return nil
 	}
-	return []Target{t}
 }
 
 // UsesCredentialStore reports whether this target writes the OS credential store

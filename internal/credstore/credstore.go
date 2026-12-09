@@ -1,22 +1,26 @@
 package credstore
 
 import (
+	"bytes"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os/exec"
 	"runtime"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"github.com/ala2524/agyred/internal/db"
 )
 
 const (
-	serviceName  = "gemini"
-	accountName  = "antigravity"
-	macPrefix    = "go-keyring-base64:"
-	nativeTarget = "gemini:antigravity" // @napi-rs/keyring target on Linux/Windows
+	serviceName        = "gemini"
+	accountName        = "antigravity"
+	macPrefix          = "go-keyring-base64:"
+	nativeTarget       = "gemini:antigravity" // @napi-rs/keyring target on Linux/Windows
+	legacyNativeTarget = "gemini/antigravity" // legacy keytar target on Windows
 )
 
 // WriteToken writes the Antigravity credential-store payload used by the agy CLI.
@@ -33,10 +37,7 @@ func WriteToken(token *db.Token) error {
 	case "darwin":
 		return writeMacOSKeychain(payload)
 	case "linux":
-		if err := writeLinuxSecretTool(payload); err == nil {
-			return nil
-		}
-		return writeLinuxNativeFile(payload)
+		return writeLinuxSecretTool(payload)
 	case "windows":
 		return writeWindowsCredential(payload)
 	default:
@@ -70,6 +71,9 @@ func Status() (present bool, detail string) {
 }
 
 func buildPayload(token *db.Token) (string, error) {
+	if token.AccessToken == "" || token.RefreshToken == "" {
+		return "", fmt.Errorf("credential payload missing tokens")
+	}
 	// Match antigravityCredentialStore.ts:
 	// new Date(ts*1000).toISOString().replace(/\.(\d{3})Z$/, '.$1000Z')
 	expiry := time.Unix(token.ExpiryTimestamp, 0).UTC().Format("2006-01-02T15:04:05.000") + "000Z"
@@ -91,22 +95,26 @@ func buildPayload(token *db.Token) (string, error) {
 }
 
 func parsePayload(raw string) (*db.Token, error) {
+	cleaned := strings.TrimSpace(strings.TrimPrefix(raw, "\uFEFF"))
 	var body struct {
 		Token struct {
 			AccessToken  string `json:"access_token"`
 			RefreshToken string `json:"refresh_token"`
 			TokenType    string `json:"token_type"`
 			Expiry       string `json:"expiry"`
+			Email        string `json:"email"`
 		} `json:"token"`
 		AuthMethod string `json:"auth_method"`
+		Email      string `json:"email"`
 	}
-	if err := json.Unmarshal([]byte(raw), &body); err != nil {
+	if err := json.Unmarshal([]byte(cleaned), &body); err != nil {
 		return nil, fmt.Errorf("parse credential payload: %w", err)
 	}
 	if body.Token.AccessToken == "" || body.Token.RefreshToken == "" {
 		return nil, fmt.Errorf("credential payload missing tokens")
 	}
 	var expiry int64
+	hasExpiry := false
 	if body.Token.Expiry != "" {
 		// Accept both ...000Z and standard RFC3339
 		for _, layout := range []string{
@@ -116,11 +124,12 @@ func parsePayload(raw string) (*db.Token, error) {
 		} {
 			if t, err := time.Parse(layout, body.Token.Expiry); err == nil {
 				expiry = t.Unix()
+				hasExpiry = true
 				break
 			}
 		}
 	}
-	if expiry == 0 {
+	if !hasExpiry {
 		expiry = time.Now().Unix() + 3600
 	}
 	return &db.Token{
@@ -128,7 +137,67 @@ func parsePayload(raw string) (*db.Token, error) {
 		RefreshToken:    body.Token.RefreshToken,
 		TokenType:       firstNonEmpty(body.Token.TokenType, "Bearer"),
 		ExpiryTimestamp: expiry,
+		Email:           firstNonEmpty(body.Email, body.Token.Email),
 	}, nil
+}
+
+// decodeCredentialBlob normalizes raw credential bytes (handling UTF-8 BOM,
+// UTF-16LE with or without BOM, trailing NULs, go-keyring-base64, raw base64, and hex JSON).
+func decodeCredentialBlob(raw []byte) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var text string
+	switch {
+	case len(raw) >= 2 && raw[0] == 0xFF && raw[1] == 0xFE:
+		text = decodeUTF16LE(raw[2:])
+	case len(raw) >= 4 && len(raw)%2 == 0 && raw[0] != 0 && raw[1] == 0 && raw[3] == 0:
+		text = decodeUTF16LE(raw)
+	default:
+		text = string(bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF}))
+	}
+	text = strings.TrimRight(strings.TrimSpace(text), "\x00")
+	return decodeCredentialText(text)
+}
+
+func decodeUTF16LE(b []byte) string {
+	n := len(b) / 2
+	u16 := make([]uint16, n)
+	for i := 0; i < n; i++ {
+		u16[i] = uint16(b[2*i]) | uint16(b[2*i+1])<<8
+	}
+	return string(utf16.Decode(u16))
+}
+
+func decodeCredentialText(raw string) string {
+	value := strings.TrimSpace(strings.TrimPrefix(strings.Trim(raw, "\x00"), "\uFEFF"))
+	if value == "" {
+		return ""
+	}
+	if strings.HasPrefix(value, macPrefix) {
+		if decoded, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(value, macPrefix)); err == nil {
+			return strings.TrimSpace(strings.TrimPrefix(string(decoded), "\uFEFF"))
+		}
+		return value
+	}
+	if strings.HasPrefix(value, "{") {
+		return value
+	}
+	if decoded, err := base64.StdEncoding.DecodeString(value); err == nil {
+		s := strings.TrimSpace(strings.TrimPrefix(string(decoded), "\uFEFF"))
+		if strings.HasPrefix(s, "{") {
+			return s
+		}
+	}
+	if len(value)%2 == 0 {
+		if decoded, err := hex.DecodeString(value); err == nil {
+			s := strings.TrimSpace(strings.TrimPrefix(string(decoded), "\uFEFF"))
+			if strings.HasPrefix(s, "{") {
+				return s
+			}
+		}
+	}
+	return value
 }
 
 func readRawPayload() (string, error) {
@@ -136,34 +205,28 @@ func readRawPayload() (string, error) {
 	case "darwin":
 		return readMacOSKeychain()
 	case "linux":
-		if s, err := readLinuxSecretTool(); err == nil {
-			return s, nil
-		}
-		return "", fmt.Errorf("no gemini/antigravity secret in secret-tool")
+		return readLinuxSecretTool()
 	case "windows":
 		return readWindowsCredential()
 	default:
-		return "", fmt.Errorf("unsupported OS")
+		return "", fmt.Errorf("unsupported OS %s", runtime.GOOS)
 	}
 }
 
 func writeMacOSKeychain(payload string) error {
 	value := macPrefix + base64.StdEncoding.EncodeToString([]byte(payload))
 	// Delete all matching items (there can be more than one)
-	for i := 0; i < 5; i++ {
+	for i := 0; i < 10; i++ {
 		if err := exec.Command("security", "delete-generic-password", "-s", serviceName, "-a", accountName).Run(); err != nil {
 			break
 		}
 	}
-	// -U updates if present; -A allows all apps to access (agy must read it)
+	// -U updates if present; -A allows any application to access (agy must read it)
 	cmd := exec.Command("security", "add-generic-password",
 		"-U",
 		"-s", serviceName,
 		"-a", accountName,
 		"-w", value,
-		"-T", "/usr/bin/security",
-		"-T", "/usr/bin/codesign",
-		"-T", "",
 		"-A",
 	)
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -174,164 +237,67 @@ func writeMacOSKeychain(payload string) error {
 	if err != nil {
 		return fmt.Errorf("keychain write verify read: %w", err)
 	}
-	if !strings.Contains(got, `"refresh_token"`) && !strings.Contains(got, "refresh_token") {
-		return fmt.Errorf("keychain write verify: unexpected payload")
+	if _, err := parsePayload(got); err != nil {
+		return fmt.Errorf("keychain write verify: %w", err)
 	}
 	return nil
 }
 
 func readMacOSKeychain() (string, error) {
-	out, err := exec.Command("security", "find-generic-password",
+	cmd := exec.Command("security", "find-generic-password",
 		"-s", serviceName,
 		"-a", accountName,
 		"-w",
-	).Output()
-	if err != nil {
+	)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg != "" {
+			return "", fmt.Errorf("keychain read: %w (%s)", err, msg)
+		}
 		return "", fmt.Errorf("keychain read: %w", err)
 	}
-	value := strings.TrimSpace(string(out))
-	if strings.HasPrefix(value, macPrefix) {
-		decoded, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(value, macPrefix))
-		if err != nil {
-			return "", err
-		}
-		return string(decoded), nil
+	decoded := decodeCredentialBlob(stdout.Bytes())
+	if decoded == "" {
+		return "", fmt.Errorf("keychain read: empty credential payload")
 	}
-	// Plain JSON secret
-	if strings.HasPrefix(value, "{") {
-		return value, nil
-	}
-	// Maybe raw base64
-	if decoded, err := base64.StdEncoding.DecodeString(value); err == nil && strings.HasPrefix(string(decoded), "{") {
-		return string(decoded), nil
-	}
-	return value, nil
+	return decoded, nil
 }
 
 func writeLinuxSecretTool(payload string) error {
 	if _, err := exec.LookPath("secret-tool"); err != nil {
-		return err
+		return fmt.Errorf("install secret-tool (libsecret) to write Antigravity CLI credentials: %w", err)
 	}
 	cmd := exec.Command("secret-tool", "store", "--label=gemini", "service", serviceName, "username", accountName)
 	cmd.Stdin = strings.NewReader(payload)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("secret-tool: %w (%s)", err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("secret-tool store: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
 
 func readLinuxSecretTool() (string, error) {
 	if _, err := exec.LookPath("secret-tool"); err != nil {
-		return "", err
+		return "", fmt.Errorf("install secret-tool (libsecret) to read Antigravity CLI credentials: %w", err)
 	}
-	out, err := exec.Command("secret-tool", "lookup", "service", serviceName, "username", accountName).Output()
-	if err != nil {
-		return "", err
+	cmd := exec.Command("secret-tool", "lookup", "service", serviceName, "username", accountName)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg != "" {
+			return "", fmt.Errorf("secret-tool lookup: %w (%s)", err, msg)
+		}
+		return "", fmt.Errorf("no gemini/antigravity secret in secret-tool: %w", err)
 	}
-	return strings.TrimSpace(string(out)), nil
-}
-
-func writeLinuxNativeFile(payload string) error {
-	// Fallback: try secret-tool already failed; surface clear error
-	return fmt.Errorf("install secret-tool (libsecret) to write Antigravity CLI credentials")
-}
-
-func writeWindowsCredential(payload string) error {
-	return writeWindowsKeytarStyle(payload)
-}
-
-func writeWindowsKeytarStyle(payload string) error {
-	// keytar / napi-rs on Windows: CredWrite with TargetName "gemini:antigravity" or similar
-	ps := fmt.Sprintf(`
-$ErrorActionPreference = 'Stop'
-$code = @'
-using System;
-using System.Runtime.InteropServices;
-using System.Text;
-public class Cred {
-  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-  public struct CREDENTIAL {
-    public uint Flags; public uint Type; public string TargetName; public string Comment;
-    public System.Runtime.InteropServices.ComTypes.FILETIME LastWritten;
-    public uint CredentialBlobSize; public IntPtr CredentialBlob; public uint Persist;
-    public uint AttributeCount; public IntPtr Attributes; public string TargetAlias; public string UserName;
-  }
-  [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-  public static extern bool CredWrite([In] ref CREDENTIAL userCredential, uint flags);
-  [DllImport("advapi32.dll", SetLastError = true)]
-  public static extern bool CredDelete(string target, uint type, uint flags);
-  public static void Write(string target, string user, string secret) {
-    byte[] b = Encoding.UTF8.GetBytes(secret);
-    IntPtr p = Marshal.AllocHGlobal(b.Length);
-    try {
-      Marshal.Copy(b, 0, p, b.Length);
-      try { CredDelete(target, 1, 0); } catch {}
-      CREDENTIAL c = new CREDENTIAL();
-      c.Type = 1; // GENERIC
-      c.TargetName = target;
-      c.UserName = user;
-      c.CredentialBlobSize = (uint)b.Length;
-      c.CredentialBlob = p;
-      c.Persist = 2; // LOCAL_MACHINE -> use 3 ENTERPRISE or 2 LOCAL_MACHINE; keytar uses 2/3
-      c.Persist = 1; // SESSION? Actually CRED_PERSIST_LOCAL_MACHINE = 2
-      c.Persist = 2;
-      if (!CredWrite(ref c, 0)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
-    } finally { Marshal.FreeHGlobal(p); }
-  }
-}
-'@
-Add-Type -TypeDefinition $code -Language CSharp
-[Cred]::Write('%s', '%s', @'
-%s
-'@)
-`, nativeTarget, accountName, strings.ReplaceAll(payload, "'", "''"))
-	cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", ps)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("CredWrite: %w (%s)", err, strings.TrimSpace(string(out)))
+	decoded := decodeCredentialBlob(stdout.Bytes())
+	if decoded == "" {
+		return "", fmt.Errorf("empty gemini/antigravity secret in secret-tool")
 	}
-	return nil
-}
-
-func readWindowsCredential() (string, error) {
-	ps := fmt.Sprintf(`
-$ErrorActionPreference = 'Stop'
-$code = @'
-using System;
-using System.Runtime.InteropServices;
-using System.Text;
-public class CredR {
-  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-  public struct CREDENTIAL {
-    public uint Flags; public uint Type; public string TargetName; public string Comment;
-    public System.Runtime.InteropServices.ComTypes.FILETIME LastWritten;
-    public uint CredentialBlobSize; public IntPtr CredentialBlob; public uint Persist;
-    public uint AttributeCount; public IntPtr Attributes; public string TargetAlias; public string UserName;
-  }
-  [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-  public static extern bool CredRead(string target, uint type, uint reservedFlag, out IntPtr credentialPtr);
-  [DllImport("advapi32.dll", SetLastError = true)]
-  public static extern void CredFree(IntPtr buffer);
-  public static string Read(string target) {
-    IntPtr p;
-    if (!CredRead(target, 1, 0, out p)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
-    try {
-      CREDENTIAL c = (CREDENTIAL)Marshal.PtrToStructure(p, typeof(CREDENTIAL));
-      byte[] b = new byte[c.CredentialBlobSize];
-      Marshal.Copy(c.CredentialBlob, b, 0, (int)c.CredentialBlobSize);
-      return Encoding.UTF8.GetString(b);
-    } finally { CredFree(p); }
-  }
-}
-'@
-Add-Type -TypeDefinition $code -Language CSharp
-[CredR]::Read('%s')
-`, nativeTarget)
-	cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", ps)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("CredRead: %w (%s)", err, strings.TrimSpace(string(out)))
-	}
-	return strings.TrimSpace(string(out)), nil
+	return decoded, nil
 }
 
 func firstNonEmpty(a, b string) string {
