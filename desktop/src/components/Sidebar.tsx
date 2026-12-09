@@ -181,7 +181,10 @@ export function Sidebar({
 
         {info && !info.anti_found ? (
           <div className="rounded-md border border-destructive/30 bg-destructive/10 px-2 py-1.5 text-[11px] leading-snug text-destructive">
-            `anti` CLI ikili dosyası bulunamadı.
+            <code className="rounded bg-destructive/15 px-1 py-0.5 font-semibold">
+              anti
+            </code>{" "}
+            CLI ikili dosyası bulunamadı.
           </div>
         ) : null}
       </div>

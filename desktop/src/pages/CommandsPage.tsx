@@ -41,6 +41,7 @@ import { cn } from "@/lib/utils";
 interface CommandsPageProps {
   commands: CommandSpec[];
   loadingCommands: boolean;
+  commandsError?: string | null;
   accounts: AccountSummary[];
   selectedCommandName: string | null;
   onClearSelectedCommand: () => void;
@@ -66,6 +67,7 @@ function isAccountArgName(name: string): boolean {
 export function CommandsPage({
   commands,
   loadingCommands,
+  commandsError = null,
   accounts,
   selectedCommandName,
   onClearSelectedCommand,
@@ -378,7 +380,10 @@ export function CommandsPage({
             Komut Merkezi
           </h1>
           <p className="text-xs text-muted-foreground">
-            `anti --help` üzerinden dinamik yüklenen CLI komutlarını doğrudan çalıştırın veya yapılandırın.
+            <code className="rounded bg-surface-sunken px-1 py-0.5 text-[11px] font-medium text-foreground">
+              anti --help
+            </code>{" "}
+            üzerinden dinamik yüklenen CLI komutlarını doğrudan çalıştırın veya yapılandırın.
           </p>
         </div>
 
@@ -443,6 +448,28 @@ export function CommandsPage({
           <Skeleton className="h-20 w-full" />
           <Skeleton className="h-20 w-full" />
           <Skeleton className="h-20 w-full" />
+        </div>
+      ) : commandsError && commands.length === 0 ? (
+        <div className="flex flex-col items-center justify-center gap-3 rounded-lg border border-destructive/35 bg-destructive/10 px-4 py-8 text-center text-xs">
+          <div className="flex items-center gap-2 font-medium text-destructive">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>Komut listesi yüklenemedi</span>
+          </div>
+          <p className="selectable max-w-md text-[11px] text-muted-foreground">
+            {commandsError}
+          </p>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void onRefreshCommands(true)}
+            disabled={loadingCommands}
+            className="gap-1.5"
+          >
+            <RefreshCw
+              className={cn("h-3.5 w-3.5", loadingCommands && "animate-spin")}
+            />
+            <span>Tekrar Dene</span>
+          </Button>
         </div>
       ) : filteredCommands.length === 0 ? (
         <div className="rounded-lg border border-dashed border-border bg-surface/60 px-4 py-8 text-center text-xs text-muted-foreground">

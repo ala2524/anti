@@ -1,5 +1,6 @@
 import * as React from "react";
 import {
+  AlertCircle,
   Check,
   CheckCircle2,
   Copy,
@@ -7,6 +8,7 @@ import {
   FolderOpen,
   HardDrive,
   Loader2,
+  RefreshCw,
   Save,
   Stethoscope,
   TerminalSquare,
@@ -39,6 +41,7 @@ import {
 } from "@/components/shared";
 import { bridge } from "@/lib/bridge";
 import type { InfoResponse, OpenFolderTarget } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 interface PortablePageProps {
   info: InfoResponse | null;
@@ -338,13 +341,34 @@ export function PortablePage({
               ) : null}
             </div>
             <CardDescription>
-              Her terminal penceresinden doğrudan `anti` komutunu kullanmak için kullanıcı PATH kaydı
+              Her terminal penceresinden doğrudan{" "}
+              <code className="rounded bg-surface-sunken px-1 py-0.5 text-[11px] font-medium text-foreground">
+                anti
+              </code>{" "}
+              komutunu kullanmak için kullanıcı PATH kaydı
             </CardDescription>
           </CardHeader>
 
           <CardContent className="space-y-3">
             {loadingInfo && !info ? (
               <Skeleton className="h-24 w-full" />
+            ) : !info ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/35 bg-destructive/10 px-3 py-2.5 text-xs">
+                <div className="flex items-center gap-2 text-destructive">
+                  <AlertCircle className="h-4 w-4 shrink-0" />
+                  <span>Sistem bilgisi alınamadı. PATH durumu görüntülenemiyor.</span>
+                </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void onRefreshInfo()}
+                  disabled={loadingInfo}
+                  className="h-7 gap-1.5 px-2.5 text-xs"
+                >
+                  <RefreshCw className={cn("h-3 w-3", loadingInfo && "animate-spin")} />
+                  <span>Tekrar Dene</span>
+                </Button>
+              </div>
             ) : (
               <>
                 <div className="space-y-1 rounded-md border border-border/80 bg-surface-sunken/70 p-2.5">
@@ -358,7 +382,7 @@ export function PortablePage({
                           variant="ghost"
                           size="icon"
                           onClick={() =>
-                            void handleCopy("path_target", info?.path_target_dir)
+                            void handleCopy("path_target", info.path_target_dir)
                           }
                           aria-label="PATH klasörünü kopyala"
                           className="h-6 w-6"
@@ -374,11 +398,11 @@ export function PortablePage({
                     </Tooltip>
                   </div>
                   <p className="selectable break-all font-mono text-[11px] text-foreground">
-                    {info?.path_target_dir || "—"}
+                    {info.path_target_dir || "—"}
                   </p>
                 </div>
 
-                {info?.path_supported ? (
+                {info.path_supported ? (
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                     <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                       {info.path_installed ? (
@@ -436,7 +460,17 @@ export function PortablePage({
       {/* Config Form */}
       <Card className="border-border bg-surface">
         <CardHeader className="pb-3">
-          <CardTitle>Taşınabilir Yapılandırma (`anti-config.json` &amp; `anti.portable`)</CardTitle>
+          <CardTitle>
+            Taşınabilir Yapılandırma (
+            <code className="rounded bg-surface-sunken px-1 py-0.5 text-xs font-medium text-foreground">
+              anti-config.json
+            </code>{" "}
+            &amp;{" "}
+            <code className="rounded bg-surface-sunken px-1 py-0.5 text-xs font-medium text-foreground">
+              anti.portable
+            </code>
+            )
+          </CardTitle>
           <CardDescription>
             Taşınabilir modu açıp kapatın, veri klasörünü belirleyin ve işaretçi dosyasını yönetin.
           </CardDescription>
@@ -462,7 +496,10 @@ export function PortablePage({
               <div className="flex items-center justify-between gap-3 rounded-md border border-border/80 bg-surface-sunken/60 px-3 py-2.5">
                 <div>
                   <div className="text-xs font-medium text-foreground">
-                    `anti.portable` İşaretçisi
+                    <code className="rounded bg-surface-sunken px-1 py-0.5 text-[11px] font-medium text-foreground">
+                      anti.portable
+                    </code>{" "}
+                    İşaretçisi
                   </div>
                   <div className="text-[11px] text-muted-foreground">
                     Kök dizinde işaretçi dosyası tutar
@@ -476,7 +513,11 @@ export function PortablePage({
 
               <div className="space-y-1">
                 <label className="text-xs font-medium text-foreground">
-                  Veri Klasörü (`data_dir`)
+                  Veri Klasörü (
+                  <code className="rounded bg-surface-sunken px-1 py-0.5 text-[11px] font-medium text-foreground">
+                    data_dir
+                  </code>
+                  )
                 </label>
                 <Input
                   value={dataDirInput}
@@ -526,6 +567,23 @@ export function PortablePage({
               <Skeleton className="h-10 w-full" />
               <Skeleton className="h-10 w-full" />
             </div>
+          ) : !info ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/35 bg-destructive/10 px-3 py-3 text-xs">
+              <div className="flex items-center gap-2 text-destructive">
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                <span>Sistem bilgisi alınamadı. Durum dosyaları görüntülenemiyor.</span>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void onRefreshInfo()}
+                disabled={loadingInfo}
+                className="h-7 gap-1.5 px-2.5 text-xs"
+              >
+                <RefreshCw className={cn("h-3 w-3", loadingInfo && "animate-spin")} />
+                <span>Tekrar Dene</span>
+              </Button>
+            </div>
           ) : (
             <div className="overflow-x-auto rounded-md border border-border">
               <table className="w-full border-collapse text-left text-xs">
@@ -539,7 +597,17 @@ export function PortablePage({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/70">
-                  {(info?.files ?? []).map((file) => (
+                  {info.files.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={5}
+                        className="px-3 py-6 text-center text-xs text-muted-foreground"
+                      >
+                        Durum dosyası bulunamadı.
+                      </td>
+                    </tr>
+                  ) : (
+                    info.files.map((file) => (
                     <tr
                       key={file.name}
                       className="transition-colors hover:bg-surface-elevated/30"
@@ -592,7 +660,8 @@ export function PortablePage({
                         </div>
                       </td>
                     </tr>
-                  ))}
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>

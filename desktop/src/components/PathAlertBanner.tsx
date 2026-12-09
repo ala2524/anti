@@ -53,7 +53,10 @@ export function PathAlertBanner({
               </div>
               <div className="min-w-0">
                 <p className="text-xs font-semibold text-foreground">
-                  `anti` henüz Windows kullanıcı PATH ortam değişkenine ekli değil
+                  <code className="rounded bg-warning/20 px-1 py-0.5 text-foreground">
+                    anti
+                  </code>{" "}
+                  henüz Windows kullanıcı PATH ortam değişkenine ekli değil
                 </p>
                 <p className="selectable truncate text-[11px] text-muted-foreground">
                   Herhangi bir terminalden doğrudan <code className="text-foreground">anti</code>{" "}

@@ -45,6 +45,7 @@ function ToastIcon({ variant }: { variant: ToastVariant }) {
 
 export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = React.useState<ToastItem[]>([]);
+  const toastsRef = React.useRef<ToastItem[]>([]);
   const timersRef = React.useRef<Map<string, number>>(new Map());
 
   const dismiss = React.useCallback((id: string) => {
@@ -53,22 +54,61 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
       window.clearTimeout(timer);
       timersRef.current.delete(id);
     }
-    setToasts((prev) => prev.filter((item) => item.id !== id));
+    const next = toastsRef.current.filter((item) => item.id !== id);
+    toastsRef.current = next;
+    setToasts(next);
   }, []);
 
-  const toast = React.useCallback(
-    ({ durationMs = 3600, variant = "default", ...rest }: ToastInput) => {
-      const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      setToasts((prev) => [...prev.slice(-4), { id, variant, ...rest }]);
+  const scheduleDismiss = React.useCallback(
+    (id: string, durationMs: number) => {
+      const prevTimer = timersRef.current.get(id);
+      if (prevTimer !== undefined) {
+        window.clearTimeout(prevTimer);
+        timersRef.current.delete(id);
+      }
       if (durationMs > 0) {
         const timer = window.setTimeout(() => {
           dismiss(id);
         }, durationMs);
         timersRef.current.set(id, timer);
       }
-      return id;
     },
     [dismiss],
+  );
+
+  const toast = React.useCallback(
+    ({ durationMs = 3600, variant = "default", title, description }: ToastInput) => {
+      const existing = toastsRef.current.find(
+        (item) =>
+          item.title === title &&
+          (item.description ?? undefined) === (description ?? undefined) &&
+          (item.variant ?? "default") === variant,
+      );
+
+      if (existing) {
+        scheduleDismiss(existing.id, durationMs);
+        return existing.id;
+      }
+
+      const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const nextItem: ToastItem = { id, title, description, variant, durationMs };
+      const combined = [...toastsRef.current, nextItem];
+      if (combined.length > 5) {
+        for (const evicted of combined.slice(0, combined.length - 5)) {
+          const evictedTimer = timersRef.current.get(evicted.id);
+          if (evictedTimer !== undefined) {
+            window.clearTimeout(evictedTimer);
+            timersRef.current.delete(evicted.id);
+          }
+        }
+      }
+      const next = combined.slice(-5);
+      toastsRef.current = next;
+      setToasts(next);
+      scheduleDismiss(id, durationMs);
+      return id;
+    },
+    [scheduleDismiss],
   );
 
   React.useEffect(() => {

@@ -42,6 +42,7 @@ export default function App() {
 
   const [commands, setCommands] = React.useState<CommandSpec[]>([]);
   const [loadingCommands, setLoadingCommands] = React.useState(true);
+  const [commandsError, setCommandsError] = React.useState<string | null>(null);
   const [selectedCommandName, setSelectedCommandName] = React.useState<
     string | null
   >(null);
@@ -92,10 +93,13 @@ export default function App() {
       try {
         const res = await bridge.getCommands(force);
         setCommands(res.commands ?? []);
+        setCommandsError(null);
       } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        setCommandsError(message);
         toast({
           title: "Komut listesi yüklenemedi",
-          description: err instanceof Error ? err.message : String(err),
+          description: message,
           variant: "destructive",
         });
       } finally {
@@ -431,6 +435,7 @@ export default function App() {
               <CommandsPage
                 commands={commands}
                 loadingCommands={loadingCommands}
+                commandsError={commandsError}
                 accounts={accounts}
                 selectedCommandName={selectedCommandName}
                 onClearSelectedCommand={() => setSelectedCommandName(null)}

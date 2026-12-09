@@ -228,7 +228,11 @@ export function AliasesPage({
             Kısayollar &amp; Yedek
           </h1>
           <p className="text-xs text-muted-foreground">
-            Hesap takma adlarını (`alias`), şifreli yedeklemeyi ve uygulama klavye kısayollarını yönetin.
+            Hesap takma adlarını (
+            <code className="rounded bg-surface-sunken px-1 py-0.5 text-[11px] font-medium text-foreground">
+              alias
+            </code>
+            ), şifreli yedeklemeyi ve uygulama klavye kısayollarını yönetin.
           </p>
         </div>
 
@@ -247,7 +251,12 @@ export function AliasesPage({
               <span>Takma Adları Yenile</span>
             </Button>
           </TooltipTrigger>
-          <TooltipContent>`anti alias` çıktısını yeniden yükler</TooltipContent>
+          <TooltipContent>
+            <code className="rounded bg-surface-sunken px-1 py-0.5 text-[11px] font-medium text-foreground">
+              anti alias
+            </code>{" "}
+            çıktısını yeniden yükler
+          </TooltipContent>
         </Tooltip>
       </div>
 
@@ -256,10 +265,28 @@ export function AliasesPage({
         <CardHeader className="pb-3">
           <div className="flex items-center gap-2">
             <Bookmark className="h-4 w-4 text-primary" />
-            <CardTitle>Hesap Takma Adları (`alias` / `unalias`)</CardTitle>
+            <CardTitle>
+              Hesap Takma Adları (
+              <code className="rounded bg-surface-sunken px-1 py-0.5 text-xs font-medium text-foreground">
+                alias
+              </code>{" "}
+              /{" "}
+              <code className="rounded bg-surface-sunken px-1 py-0.5 text-xs font-medium text-foreground">
+                unalias
+              </code>
+              )
+            </CardTitle>
           </div>
           <CardDescription>
-            Uzun e-posta adresleri yerine `work`, `personal` gibi kısa adlar tanımlayın.
+            Uzun e-posta adresleri yerine{" "}
+            <code className="rounded bg-surface-sunken px-1 py-0.5 text-[11px] font-medium text-foreground">
+              work
+            </code>
+            ,{" "}
+            <code className="rounded bg-surface-sunken px-1 py-0.5 text-[11px] font-medium text-foreground">
+              personal
+            </code>{" "}
+            gibi kısa adlar tanımlayın.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -355,7 +382,17 @@ export function AliasesPage({
         <CardHeader className="pb-3">
           <div className="flex items-center gap-2">
             <ArchiveRestore className="h-4 w-4 text-primary" />
-            <CardTitle>Şifreli Yedekleme (`export` / `import-backup`)</CardTitle>
+            <CardTitle>
+              Şifreli Yedekleme (
+              <code className="rounded bg-surface-sunken px-1 py-0.5 text-xs font-medium text-foreground">
+                export
+              </code>{" "}
+              /{" "}
+              <code className="rounded bg-surface-sunken px-1 py-0.5 text-xs font-medium text-foreground">
+                import-backup
+              </code>
+              )
+            </CardTitle>
           </div>
           <CardDescription>
             Hesap veritabanını JSON dosyasına dışa aktarın veya mevcut bir yedekten geri yükleyin.
@@ -367,7 +404,11 @@ export function AliasesPage({
             className="space-y-2 rounded-md border border-border/80 bg-surface-sunken/50 p-3"
           >
             <div className="text-xs font-medium text-foreground">
-              Dışa Aktar (`export`)
+              Dışa Aktar (
+              <code className="rounded bg-surface-sunken px-1 py-0.5 text-[11px] font-medium text-foreground">
+                export
+              </code>
+              )
             </div>
             <Input
               value={exportPath}
@@ -392,7 +433,11 @@ export function AliasesPage({
             className="space-y-2 rounded-md border border-border/80 bg-surface-sunken/50 p-3"
           >
             <div className="text-xs font-medium text-foreground">
-              Yedekten İçe Aktar (`import-backup`)
+              Yedekten İçe Aktar (
+              <code className="rounded bg-surface-sunken px-1 py-0.5 text-[11px] font-medium text-foreground">
+                import-backup
+              </code>
+              )
             </div>
             <Input
               value={importPath}
