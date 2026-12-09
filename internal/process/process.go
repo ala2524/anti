@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -305,8 +306,8 @@ func isIDEExecutable(exePath, cmdline, goos string) bool {
 	if exe == "" {
 		return false
 	}
-	slash := strings.ToLower(filepath.ToSlash(exe))
-	base := strings.ToLower(filepath.Base(slash))
+	slash := strings.ToLower(strings.ReplaceAll(exe, "\\", "/"))
+	base := strings.ToLower(path.Base(slash))
 	baseNoExt := strings.TrimSuffix(base, ".exe")
 
 	// Exclude manager, anti (and legacy agyred/agm) itself, and agy CLI.

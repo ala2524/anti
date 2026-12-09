@@ -9,7 +9,7 @@ Multi-account CLI for [Antigravity](https://antigravity.google/) products:
 Manage Google accounts, quotas, and session switching from a single static binary. Own encrypted local store — no other apps required for login or account management.
 
 **Module:** [`github.com/ala2524/anti`](https://github.com/ala2524/anti)  
-*(Maintained by [@ala2524](https://github.com/ala2524), previously `agyred` / `agm`)*
+*(Maintained by [@ala2524](https://github.com/ala2524))*
 
 ---
 
@@ -44,16 +44,12 @@ anti help
 anti version
 ```
 
-*(Note: `agyred` and `agm` are registered as command aliases for complete backward compatibility)*
-
 ### Environment
 
 | Variable | Purpose |
 |----------|---------|
 | `ANTI_DATA_DIR` | Data directory (default `~/.antigravity-agent`) |
 | `ANTI_DB_PATH` | Full path to `cloud_accounts.db` |
-| `AGYRED_DATA_DIR` | Backward-compatible alias for `ANTI_DATA_DIR` |
-| `AGYRED_DB_PATH` | Backward-compatible alias for `ANTI_DB_PATH` |
 | `AGM_DATA_DIR` | Legacy alias for `ANTI_DATA_DIR` |
 | `AGM_DB_PATH` | Legacy alias for `ANTI_DB_PATH` |
 | `ANTIGRAVITY_AGENT_DIR` | Legacy alias for agent data directory |
@@ -188,7 +184,7 @@ anti-v1.0.0-windows-amd64/
 Data directory resolution precedence (highest to lowest):
 
 1. `--data-dir <path>` — explicit directory override on any command
-2. Environment variables (`ANTI_DATA_DIR`, `AGYRED_DATA_DIR`, `AGM_DATA_DIR`, `ANTIGRAVITY_AGENT_DIR`)
+2. Environment variables (`ANTI_DATA_DIR`, `AGM_DATA_DIR`, `ANTIGRAVITY_AGENT_DIR`)
 3. `--portable` — forces `<exe_dir>/data/` (or `data_dir` from `anti-config.json` if configured)
 4. Auto-detection next to the executable:
    - `anti-config.json`: uses `data_dir` (default `"data"`) relative to `<exe_dir>`, or skips portable mode if `"portable": false`
@@ -254,7 +250,7 @@ Restarting IDE/desktop after `switch` is best-effort. Token injection still appl
 
 ## Security
 
-- Tokens encrypted at rest with **AES-256-GCM** (`anti_enc_v1:…`, also transparently decrypts legacy `agyred_enc_v1:…` and `agm_enc_v1:…`)
+- Tokens encrypted at rest with **AES-256-GCM** (`anti_enc_v1:…`, also transparently decrypts legacy `agm_enc_v1:…`)
 - Master key in `.mk` — keep `~/.antigravity-agent` private (`0700` / `0600`)
 - Do not commit `.mk`, databases, or export files
 - Uses the public Antigravity OAuth client (same as the official apps)
