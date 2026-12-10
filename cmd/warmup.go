@@ -136,7 +136,7 @@ func runWarmup(cmd *cobra.Command, args []string) error {
 		if explicitFilter != nil && !explicitFilter[strings.ToLower(a.Email)] {
 			continue
 		}
-		if a.IsPending() || a.IsInCooldown() || a.Status == "reauth_required" {
+		if a.IsPending() || a.IsInCooldown() || a.Status == "reauth_required" || a.Status == "blocked" || a.Status == "paid_disabled" {
 			continue
 		}
 		if a.Quota != nil && len(a.Quota.UsageGroups) > 0 && api.GroupWeeklyStarted(a.Quota.UsageGroups, groupVal) {

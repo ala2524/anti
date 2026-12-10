@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { RiskBadge } from "@/components/RiskBadge";
 import {
-  accountTierRank,
+  computeAccountEfficiency,
   getAccountAuthState,
   getTierMeta,
   parseAccountStatusTags,
@@ -61,16 +61,12 @@ function isAccountHealthy(acc: AccountSummary): boolean {
     }
   }
   const tags = parseAccountStatusTags(acc.status);
-  return !tags.includes("cooldown") && !tags.includes("reauth");
-}
-
-function accountCombinedScore(acc: AccountSummary): number {
-  const wk = typeof acc.weekly_remaining_pct === "number" ? acc.weekly_remaining_pct : null;
-  const h5 = typeof acc.five_hour_remaining_pct === "number" ? acc.five_hour_remaining_pct : null;
-  if (wk !== null && h5 !== null) {
-    return wk * 0.6 + h5 * 0.4;
-  }
-  return wk ?? h5 ?? acc.avg_remaining_pct ?? -1;
+  return (
+    !tags.includes("cooldown") &&
+    !tags.includes("reauth") &&
+    !tags.includes("blocked") &&
+    !tags.includes("paid-off")
+  );
 }
 
 export function SmartRecommendationCard({
@@ -111,33 +107,41 @@ export function SmartRecommendationCard({
       }
     }
 
-    // Find best healthy candidate different from activeCli (or best overall if none active).
-    const activeScore = activeCli ? accountCombinedScore(activeCli) : -1;
+    // Find best Band 1..2 candidate using the 6-band bottleneck + expiry-urgency model.
+    const activeEff = activeCli ? computeAccountEfficiency(activeCli, "all") : null;
     const candidates = accounts
       .filter((a) => isAccountHealthy(a) && (!activeCli || a.email !== activeCli.email))
+      .map((a) => ({ acc: a, eff: computeAccountEfficiency(a, "all") }))
+      .filter((item) => item.eff.band <= 2)
       .sort((a, b) => {
-        const tierDiff = accountTierRank(a.tier) - accountTierRank(b.tier);
-        const sA = accountCombinedScore(a);
-        const sB = accountCombinedScore(b);
-        if (tierDiff !== 0 && sA >= 50 && sB >= 50) {
-          return tierDiff;
+        if (a.eff.band !== b.eff.band) {
+          return a.eff.band - b.eff.band;
         }
-        return sB - sA;
+        return b.eff.score - a.eff.score;
       });
 
-    const best = candidates[0];
+    const bestItem = candidates[0];
     const activeNeedsSwitch =
       !activeCli ||
       !isAccountHealthy(activeCli) ||
-      (activeScore >= 0 && activeScore <= 25);
+      (activeEff !== null && (activeEff.band >= 2 || (activeEff.usableNow !== null && activeEff.usableNow <= 20)));
 
-    if (best && activeNeedsSwitch && accountCombinedScore(best) > activeScore + 15) {
+    if (
+      bestItem &&
+      activeNeedsSwitch &&
+      (activeEff === null || bestItem.eff.band < activeEff.band || bestItem.eff.score > activeEff.score + 10)
+    ) {
+      const reasonSuffix = bestItem.eff.reason ? ` — ${bestItem.eff.reason}` : "";
       return {
         kind: "account_switch" as const,
         tone: "warning" as const,
-        candidate: best,
-        title: `Önerilen Sonraki Hesap: ${best.email}`,
-        description: `${activeCli ? `${activeCli.email} kotası düşük veya kısıtlı.` : "Aktif CLI hesabı seçili değil."} Sağlıklı durumdaki bu hesaba IDE'yi kapatmadan hızlı CLI geçişi yapabilirsiniz.`,
+        candidate: bestItem.acc,
+        title: `Önerilen Sonraki Hesap: ${bestItem.acc.email}`,
+        description: `${
+          activeCli
+            ? `${activeCli.email} kotası düşük, molada veya kısıtlı.`
+            : "Aktif CLI hesabı seçili değil."
+        }${reasonSuffix}. IDE'yi kapatmadan hızlı CLI geçişi yapabilirsiniz.`,
       };
     }
 

@@ -22,6 +22,7 @@ import {
 } from "@/components/ui/tooltip";
 import {
   NAV_ITEMS,
+  computeAccountEfficiency,
   formatRelativeReset,
   formatShortDate,
   getAccountAuthState,
@@ -191,10 +192,12 @@ export function Sidebar({
             aria-label="Hesap sıralama ölçütü"
             value={sortMode}
             onChange={(e) => onSortModeChange(e.target.value as AccountSortMode)}
-            className="h-6 rounded border border-border bg-surface-sunken px-1.5 text-[10.5px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            className="h-6 max-w-[140px] truncate rounded border border-border bg-surface-sunken px-1.5 text-[10.5px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
+            <option value="recommended">Akıllı (Genel)</option>
+            <option value="smart_gemini">Akıllı (Gemini)</option>
+            <option value="smart_claude">Akıllı (Claude/GPT)</option>
             <option value="tier">Plan (Ultra→Plus)</option>
-            <option value="recommended">Önerilen</option>
             <option value="weekly_reset">Haftalık Sıfırlama</option>
             <option value="weekly">Haftalık ↓</option>
             <option value="five_hour">5 Saatlik ↓</option>
@@ -208,16 +211,31 @@ export function Sidebar({
               Henüz hesap yok.
             </div>
           ) : (
-            accounts.map((acc) => {
+            accounts.map((acc, idx) => {
               const tags = parseAccountStatusTags(acc.status);
               const isCli = Boolean(acc.active_cli || tags.includes("cli"));
               const isIde = Boolean(acc.active_ide || tags.includes("ide"));
               const authState = getAccountAuthState(acc);
               const isPending = authState === "pending_login";
+              const isBlocked = authState === "blocked";
+              const isPaidOff = authState === "paid_disabled";
               const isReauth = authState === "reauth_required";
               const isExpired = Boolean(
                 !isPending && (acc.token_expired || tags.includes("token-exp")),
               );
+              const focus =
+                sortMode === "smart_gemini"
+                  ? "gemini"
+                  : sortMode === "smart_claude"
+                    ? "claude"
+                    : "all";
+              const eff = computeAccountEfficiency(acc, focus);
+              const isTopPick =
+                (sortMode === "recommended" ||
+                  sortMode === "smart_gemini" ||
+                  sortMode === "smart_claude") &&
+                idx === 0 &&
+                eff.band === 1;
               const isSelected = selectedEmail === acc.email;
               const h5 = acc.five_hour_remaining_pct;
               const wk = acc.weekly_remaining_pct;
@@ -297,6 +315,24 @@ export function Sidebar({
                             IDE
                           </Badge>
                         ) : null}
+                        {isBlocked ? (
+                          <Badge
+                            variant="destructive"
+                            title={acc.status_reason || eff.reason}
+                            className="h-4 px-1 text-[9px] uppercase"
+                          >
+                            Bloke
+                          </Badge>
+                        ) : null}
+                        {isPaidOff ? (
+                          <Badge
+                            variant="warning"
+                            title={acc.status_reason || eff.reason}
+                            className="h-4 px-1 text-[9px] uppercase"
+                          >
+                            Paid Kapandı
+                          </Badge>
+                        ) : null}
                         {isPending ? (
                           <Badge
                             variant="warning"
@@ -313,7 +349,16 @@ export function Sidebar({
                             Tekrar Giriş
                           </Badge>
                         ) : null}
-                        {!isPending && !isReauth && isExpired ? (
+                        {!isPending && !isBlocked && !isPaidOff && !isReauth && isTopPick ? (
+                          <Badge
+                            variant="success"
+                            title={eff.reason}
+                            className="h-4 px-1 text-[9px]"
+                          >
+                            #1 Önerilen
+                          </Badge>
+                        ) : null}
+                        {!isPending && !isBlocked && !isPaidOff && !isReauth && isExpired ? (
                           <Badge
                             variant="destructive"
                             className="h-4 px-1 text-[9px]"
@@ -375,6 +420,21 @@ export function Sidebar({
                             <span className="text-muted-foreground">Hf: Veri yok</span>
                           )}
                         </div>
+                      ) : null}
+                      {eff.band === 2 || eff.band === 4 || eff.groupHint ? (
+                        <p
+                          title={eff.reason}
+                          className={cn(
+                            "mt-1 truncate text-[9.5px] font-medium",
+                            eff.band === 4
+                              ? "text-destructive"
+                              : eff.band === 2
+                                ? "text-warning"
+                                : "text-primary",
+                          )}
+                        >
+                          {eff.groupHint ?? eff.shortBadge}
+                        </p>
                       ) : null}
                     </div>
 

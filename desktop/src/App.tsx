@@ -48,7 +48,7 @@ export default function App() {
   const [loadingAccounts, setLoadingAccounts] = React.useState(true);
   const [accountsError, setAccountsError] = React.useState<string | null>(null);
   const [selectedEmail, setSelectedEmail] = React.useState<string | null>(null);
-  const [sortMode, setSortMode] = React.useState<AccountSortMode>("tier");
+  const [sortMode, setSortMode] = React.useState<AccountSortMode>("recommended");
 
   const [appStatus, setAppStatus] = React.useState<AppStatusResponse | null>(null);
   const [appBusy, setAppBusy] = React.useState(false);

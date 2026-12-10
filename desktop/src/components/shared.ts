@@ -378,6 +378,12 @@ export function getAccountAuthState(acc: AccountSummary): AccountAuthState {
   if (acc.logged_in === false || tags.includes("pending")) {
     return "pending_login";
   }
+  if (acc.health_status === "blocked" || tags.includes("blocked")) {
+    return "blocked";
+  }
+  if (acc.health_status === "paid_disabled" || tags.includes("paid-off")) {
+    return "paid_disabled";
+  }
   if (tags.includes("reauth")) {
     return "reauth_required";
   }
@@ -392,10 +398,16 @@ function accountAuthRank(acc: AccountSummary): number {
       parseAccountStatusTags(acc.status).includes("token-exp");
     return expired ? 1 : 0;
   }
-  if (st === "reauth_required") {
+  if (st === "paid_disabled") {
     return 2;
   }
-  return 3;
+  if (st === "reauth_required") {
+    return 3;
+  }
+  if (st === "blocked") {
+    return 4;
+  }
+  return 5;
 }
 
 export function findActiveTargetAccounts(accounts: AccountSummary[]): {
@@ -609,22 +621,331 @@ function accountFiveHourScore(acc: AccountSummary): number {
   return -1;
 }
 
-function accountRecommendedScore(acc: AccountSummary): number {
-  const wk = typeof acc.weekly_remaining_pct === "number" ? acc.weekly_remaining_pct : null;
-  const h5 = typeof acc.five_hour_remaining_pct === "number" ? acc.five_hour_remaining_pct : null;
-  if (wk !== null && h5 !== null) {
-    return wk * 0.6 + h5 * 0.4;
+export interface AccountEfficiencyResult {
+  band: 1 | 2 | 3 | 4 | 5 | 6;
+  score: number;
+  usableNow: number | null;
+  weeklyPct: number | null;
+  fiveHourPct: number | null;
+  weeklyResetMs: number;
+  fiveHourResetMs: number;
+  shortBadge: string;
+  reason: string;
+  tone: "success" | "warning" | "destructive" | "muted";
+  groupHint?: string;
+}
+
+function isAccountInActiveCooldown(acc: AccountSummary): boolean {
+  if (acc.cooldown_until) {
+    const ms = Date.parse(acc.cooldown_until);
+    if (!Number.isNaN(ms) && ms > Date.now()) {
+      return true;
+    }
   }
-  if (wk !== null) {
-    return wk;
+  return parseAccountStatusTags(acc.status).includes("cooldown");
+}
+
+function extractGroupStats(
+  acc: AccountSummary,
+  focus: "all" | "gemini" | "claude",
+): {
+  weeklyPct: number | null;
+  fiveHourPct: number | null;
+  weeklyResetIso: string | null;
+  fiveHourResetIso: string | null;
+  avgPct: number | null;
+} {
+  const groups = acc.usage_groups ?? [];
+  const wkVals: number[] = [];
+  const h5Vals: number[] = [];
+  let weeklyResetIso: string | null = null;
+  let fiveHourResetIso: string | null = null;
+
+  for (const g of groups) {
+    const low = g.name.toLowerCase();
+    if (focus === "gemini" && !low.includes("gemini")) {
+      continue;
+    }
+    if (focus === "claude" && !low.includes("claude") && !low.includes("gpt")) {
+      continue;
+    }
+    for (const b of g.buckets) {
+      const win = (b.window || "").toLowerCase();
+      if (win === "weekly") {
+        wkVals.push(b.remaining_pct);
+        if (b.reset_time) {
+          weeklyResetIso = earlierFutureISO(weeklyResetIso, b.reset_time);
+        }
+      } else if (win === "5h") {
+        h5Vals.push(b.remaining_pct);
+        if (b.reset_time) {
+          fiveHourResetIso = earlierFutureISO(fiveHourResetIso, b.reset_time);
+        }
+      }
+    }
   }
-  if (h5 !== null) {
-    return h5;
+
+  let weeklyPct: number | null =
+    wkVals.length > 0 ? Math.min(...wkVals) : null;
+  let fiveHourPct: number | null =
+    h5Vals.length > 0 ? Math.min(...h5Vals) : null;
+
+  if (focus === "all") {
+    if (weeklyPct === null && typeof acc.weekly_remaining_pct === "number") {
+      weeklyPct = acc.weekly_remaining_pct;
+    }
+    if (fiveHourPct === null && typeof acc.five_hour_remaining_pct === "number") {
+      fiveHourPct = acc.five_hour_remaining_pct;
+    }
+    if (!weeklyResetIso && acc.weekly_reset_time) {
+      weeklyResetIso = earlierFutureISO(null, acc.weekly_reset_time);
+    }
+    if (!fiveHourResetIso && acc.five_hour_reset_time) {
+      fiveHourResetIso = earlierFutureISO(null, acc.five_hour_reset_time);
+    }
   }
-  if (typeof acc.avg_remaining_pct === "number") {
-    return acc.avg_remaining_pct;
+
+  const avgPct =
+    typeof acc.avg_remaining_pct === "number" ? acc.avg_remaining_pct : null;
+  return { weeklyPct, fiveHourPct, weeklyResetIso, fiveHourResetIso, avgPct };
+}
+
+function getGroupBottleneck(
+  acc: AccountSummary,
+  group: "gemini" | "claude",
+): number | null {
+  if (group === "gemini" && typeof acc.gemini_usable_pct === "number") {
+    return acc.gemini_usable_pct;
   }
-  return -1;
+  if (group === "claude" && typeof acc.claude_usable_pct === "number") {
+    return acc.claude_usable_pct;
+  }
+  const st = extractGroupStats(acc, group);
+  if (st.weeklyPct !== null && st.fiveHourPct !== null) {
+    return Math.min(st.weeklyPct, st.fiveHourPct);
+  }
+  return st.weeklyPct ?? st.fiveHourPct;
+}
+
+export function computeAccountEfficiency(
+  acc: AccountSummary,
+  focus: "all" | "gemini" | "claude" = "all",
+): AccountEfficiencyResult {
+  const authState = getAccountAuthState(acc);
+  const { weeklyPct, fiveHourPct, weeklyResetIso, fiveHourResetIso, avgPct } =
+    extractGroupStats(acc, focus);
+  const weeklyResetMs = weeklyResetIso
+    ? Date.parse(weeklyResetIso)
+    : Number.MAX_SAFE_INTEGER;
+  const fiveHourResetMs = fiveHourResetIso
+    ? Date.parse(fiveHourResetIso)
+    : Number.MAX_SAFE_INTEGER;
+
+  const gemBot = getGroupBottleneck(acc, "gemini");
+  const claudeBot = getGroupBottleneck(acc, "claude");
+  let groupHint: string | undefined;
+  if (gemBot !== null && claudeBot !== null) {
+    if (gemBot <= 5 && claudeBot >= 40) {
+      groupHint = `Gemini Bitti · Claude %${claudeBot}`;
+    } else if (claudeBot <= 5 && gemBot >= 40) {
+      groupHint = `Claude Bitti · Gemini %${gemBot}`;
+    }
+  }
+
+  if (authState === "blocked") {
+    return {
+      band: 6,
+      score: -1000,
+      usableNow: 0,
+      weeklyPct,
+      fiveHourPct,
+      weeklyResetMs,
+      fiveHourResetMs,
+      shortBadge: "Bloke",
+      reason: acc.status_reason || "Antigravity tarafından bloke edildi",
+      tone: "destructive",
+      groupHint,
+    };
+  }
+  if (authState === "paid_disabled") {
+    return {
+      band: 6,
+      score: -950,
+      usableNow: weeklyPct !== null && fiveHourPct !== null ? Math.min(weeklyPct, fiveHourPct) : weeklyPct,
+      weeklyPct,
+      fiveHourPct,
+      weeklyResetMs,
+      fiveHourResetMs,
+      shortBadge: "Paid Kapandı",
+      reason: acc.status_reason || "Ücretli özellikler kapanmış (Free)",
+      tone: "warning",
+      groupHint,
+    };
+  }
+  if (authState === "reauth_required") {
+    return {
+      band: 6,
+      score: -900,
+      usableNow: 0,
+      weeklyPct,
+      fiveHourPct,
+      weeklyResetMs,
+      fiveHourResetMs,
+      shortBadge: "Tekrar Giriş",
+      reason: acc.status_reason || "OAuth oturumu geçersiz",
+      tone: "destructive",
+      groupHint,
+    };
+  }
+  if (authState === "pending_login") {
+    return {
+      band: 5,
+      score: -850,
+      usableNow: null,
+      weeklyPct,
+      fiveHourPct,
+      weeklyResetMs,
+      fiveHourResetMs,
+      shortBadge: "Giriş Bekliyor",
+      reason: "OAuth girişi henüz yapılmadı",
+      tone: "warning",
+      groupHint,
+    };
+  }
+  if (isAccountInActiveCooldown(acc)) {
+    const rem = formatRelativeReset(acc.cooldown_until);
+    return {
+      band: 5,
+      score: -800,
+      usableNow: 0,
+      weeklyPct,
+      fiveHourPct,
+      weeklyResetMs,
+      fiveHourResetMs,
+      shortBadge: rem ? `Soğuma · ${rem}` : "429 Soğuma",
+      reason: "429 hız sınırı nedeniyle geçici beklemede",
+      tone: "warning",
+      groupHint,
+    };
+  }
+
+  if (weeklyPct !== null && weeklyPct <= 0) {
+    const rel = formatRelativeReset(weeklyResetIso);
+    return {
+      band: 4,
+      score: 0,
+      usableNow: 0,
+      weeklyPct,
+      fiveHourPct,
+      weeklyResetMs,
+      fiveHourResetMs,
+      shortBadge: rel ? `Haftalık Bitti · ${rel}` : "Haftalık Bitti",
+      reason: rel
+        ? `Haftalık limit %0 (${rel} sonra sıfırlanır)`
+        : "Haftalık limit tükendi",
+      tone: "destructive",
+      groupHint,
+    };
+  }
+
+  if (weeklyPct !== null && weeklyPct <= 3) {
+    return {
+      band: 3,
+      score: weeklyPct,
+      usableNow: fiveHourPct !== null ? Math.min(weeklyPct, fiveHourPct) : weeklyPct,
+      weeklyPct,
+      fiveHourPct,
+      weeklyResetMs,
+      fiveHourResetMs,
+      shortBadge: `Haftalık %${weeklyPct}`,
+      reason: `Haftalık kota %${weeklyPct} ile bitmek üzere (5s limit önemsiz)`,
+      tone: "warning",
+      groupHint,
+    };
+  }
+
+  if (fiveHourPct !== null && fiveHourPct < 15) {
+    const rel = formatRelativeReset(fiveHourResetIso);
+    const usableNow = weeklyPct !== null ? Math.min(weeklyPct, fiveHourPct) : fiveHourPct;
+    return {
+      band: 2,
+      score: (weeklyPct ?? 0) * 0.25 + usableNow,
+      usableNow,
+      weeklyPct,
+      fiveHourPct,
+      weeklyResetMs,
+      fiveHourResetMs,
+      shortBadge: rel ? `5s Mola · ${rel}` : "5s Mola",
+      reason: rel
+        ? `5 saatlik mola (${rel} sonra devam, Haftalık %${weeklyPct ?? "?"})`
+        : "5 saatlik pencere doldu, kısa mola bekleniyor",
+      tone: "warning",
+      groupHint,
+    };
+  }
+
+  const usableNow =
+    weeklyPct !== null && fiveHourPct !== null
+      ? Math.min(weeklyPct, fiveHourPct)
+      : weeklyPct ?? fiveHourPct ?? avgPct;
+  const effWeekly = weeklyPct ?? usableNow;
+
+  if (usableNow === null || effWeekly === null) {
+    return {
+      band: 1,
+      score: 50 - accountTierRank(acc.tier),
+      usableNow: null,
+      weeklyPct,
+      fiveHourPct,
+      weeklyResetMs,
+      fiveHourResetMs,
+      shortBadge: "Hazır · Veri Yok",
+      reason: "Sağlıklı hesap (canlı kota verisi bekleniyor)",
+      tone: "muted",
+      groupHint,
+    };
+  }
+
+  const now = Date.now();
+  let burnUrgency = 0;
+  let urgencyNote = "";
+  if (weeklyResetIso && weeklyResetMs > now && weeklyResetMs < Number.MAX_SAFE_INTEGER) {
+    const daysLeft = Math.max(0.35, (weeklyResetMs - now) / (1000 * 60 * 60 * 24));
+    burnUrgency = Math.min(25, (effWeekly / daysLeft) * 0.35);
+    const rel = formatRelativeReset(weeklyResetIso);
+    if (daysLeft <= 2.5 && rel) {
+      urgencyNote = ` · ${rel} içinde sıfırlanacak (önce tüket)`;
+    }
+  }
+
+  const tierBonusMap: Record<string, number> = {
+    ultra: 10,
+    pro: 7,
+    student: 5,
+    plus: 3,
+    free: 0,
+  };
+  const tierBonus = tierBonusMap[(acc.tier ?? "").toLowerCase()] ?? 0;
+  const activeBonus = acc.active_cli ? 4 : 0;
+  const score =
+    Math.round(
+      (usableNow * 0.65 + effWeekly * 0.2 + burnUrgency + tierBonus + activeBonus) *
+        10,
+    ) / 10;
+
+  return {
+    band: 1,
+    score,
+    usableNow,
+    weeklyPct,
+    fiveHourPct,
+    weeklyResetMs,
+    fiveHourResetMs,
+    shortBadge: `Efektif %${usableNow}`,
+    reason: `Anlık kullanılabilir %${usableNow} (Hf %${effWeekly}${fiveHourPct !== null ? ` / 5s %${fiveHourPct}` : ""})${urgencyNote}`,
+    tone: usableNow >= 50 ? "success" : "warning",
+    groupHint,
+  };
 }
 
 function accountExpiryRank(acc: AccountSummary): number {
@@ -692,21 +1013,37 @@ export function sortAccounts(
         if (rankDiff !== 0) return rankDiff;
         const authDiff = accountAuthRank(a) - accountAuthRank(b);
         if (authDiff !== 0) return authDiff;
-        const aHasLive = (a.usage_groups?.length ?? 0) > 0 ? 1 : 0;
-        const bHasLive = (b.usage_groups?.length ?? 0) > 0 ? 1 : 0;
-        if (aHasLive !== bHasLive) return bHasLive - aHasLive;
-        const diff = accountRecommendedScore(b) - accountRecommendedScore(a);
-        if (diff !== 0) return diff;
+        const ea = computeAccountEfficiency(a, "all");
+        const eb = computeAccountEfficiency(b, "all");
+        if (ea.band !== eb.band) return ea.band - eb.band;
+        if (eb.score !== ea.score) return eb.score - ea.score;
         return a.email.localeCompare(b.email);
       }
+      case "smart_gemini":
+      case "smart_claude":
       case "recommended":
       default: {
-        if (aExp !== bExp) return aExp ? 1 : -1;
-        const aHasLive = (a.usage_groups?.length ?? 0) > 0 ? 1 : 0;
-        const bHasLive = (b.usage_groups?.length ?? 0) > 0 ? 1 : 0;
-        if (aHasLive !== bHasLive) return bHasLive - aHasLive;
-        const diff = accountRecommendedScore(b) - accountRecommendedScore(a);
-        if (diff !== 0) return diff;
+        const focus =
+          mode === "smart_gemini"
+            ? "gemini"
+            : mode === "smart_claude"
+              ? "claude"
+              : "all";
+        const ea = computeAccountEfficiency(a, focus);
+        const eb = computeAccountEfficiency(b, focus);
+        if (ea.band !== eb.band) return ea.band - eb.band;
+        if (ea.band === 2) {
+          if (ea.fiveHourResetMs !== eb.fiveHourResetMs) {
+            return ea.fiveHourResetMs - eb.fiveHourResetMs;
+          }
+          return (eb.weeklyPct ?? -1) - (ea.weeklyPct ?? -1);
+        }
+        if (ea.band === 4) {
+          if (ea.weeklyResetMs !== eb.weeklyResetMs) {
+            return ea.weeklyResetMs - eb.weeklyResetMs;
+          }
+        }
+        if (eb.score !== ea.score) return eb.score - ea.score;
         return a.email.localeCompare(b.email);
       }
     }

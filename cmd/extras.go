@@ -225,31 +225,43 @@ var autoSwitchCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		activeCLIID := db.GetActiveForTarget(string(target.Agy))
+		now := time.Now()
 		var best *db.Account
+		bestBand := 99
 		bestTierRank := 999
-		bestScore := -1
+		bestUsable := -1
+		bestEff := -1000.0
 		for i := range accounts {
 			a := &accounts[i]
-			if a.IsPending() || a.IsInCooldown() || a.Status == "reauth_required" || a.Quota == nil {
+			if a.IsPending() || a.IsInCooldown() || a.Status == "reauth_required" || a.Status == "blocked" || a.Status == "paid_disabled" || a.Quota == nil {
 				continue
 			}
 			score, ok := computeAutoSwitchScore(a.Quota, modelFilter, groupFilter)
 			if !ok || score < minScore {
 				continue
 			}
+			band, _, eff := computeOptimalAccountScore(a, groupFilter, activeCLIID, now)
+			if band >= 4 {
+				continue
+			}
 			rank := accountTierRank(a.Tier)
 			better := best == nil
 			if !better {
-				if preferTier && rank != bestTierRank {
+				if band != bestBand {
+					better = band < bestBand
+				} else if preferTier && rank != bestTierRank {
 					better = rank < bestTierRank
 				} else {
-					better = score > bestScore
+					better = eff > bestEff
 				}
 			}
 			if better {
 				best = a
+				bestBand = band
 				bestTierRank = rank
-				bestScore = score
+				bestUsable = score
+				bestEff = eff
 			}
 		}
 		if best == nil {
@@ -261,7 +273,7 @@ var autoSwitchCmd = &cobra.Command{
 			}
 			return fmt.Errorf("no account found with quota >= %d%%", minScore)
 		}
-		cmd.Printf("Best account: %s (score %d%%)\n", best.Email, bestScore)
+		cmd.Printf("Best account: %s (usable %d%% · efficiency %.1f)\n", best.Email, bestUsable, bestEff)
 		yes := autoSwitchYes
 		if v, err := cmd.Flags().GetBool("yes"); err == nil {
 			yes = v

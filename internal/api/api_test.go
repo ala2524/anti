@@ -571,3 +571,101 @@ func TestOpenBrowserRejectsNonHTTP(t *testing.T) {
 		t.Fatalf("expected file URL rejection, got: %v", err)
 	}
 }
+
+func TestBlockAndPaidDisabledDetection(t *testing.T) {
+	setupAPITestDB(t)
+	saveAPIHooks(t)
+
+	mode := "blocked_403"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/project":
+			switch mode {
+			case "blocked_403":
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"error":{"code":403,"message":"Account has been suspended for policy violation","status":"PERMISSION_DENIED","details":[{"reason":"ACCOUNT_SUSPENDED"}]}}`))
+			case "paid_disabled":
+				_, _ = w.Write([]byte(`{
+					"cloudaicompanionProject":"proj-free",
+					"currentTier":{"id":"free-tier","name":"Free"}
+				}`))
+			case "healthy_pro":
+				_, _ = w.Write([]byte(`{
+					"cloudaicompanionProject":"proj-pro",
+					"paidTier":{"id":"g1-pro-tier","name":"Google AI Pro"},
+					"currentTier":{"id":"free-tier","name":"Free"}
+				}`))
+			}
+		case "/quota":
+			_, _ = w.Write([]byte(`{"models":{"gemini-2.5-pro":{"quotaInfo":{"remainingFraction":0.9}}}}`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer srv.Close()
+	urlProjectFn = func() string { return srv.URL + "/project" }
+	urlQuotaFn = func() string { return srv.URL + "/quota" }
+
+	validTok := func(access string) *db.Token {
+		return &db.Token{
+			AccessToken:     access,
+			RefreshToken:    "ref-" + access,
+			ExpiryTimestamp: time.Now().Add(time.Hour).Unix(),
+		}
+	}
+
+	// 1. 403 PERMISSION_DENIED on valid token -> status="blocked" with Turkish + server reason (NOT reauth_required).
+	if err := db.UpsertAccount("blocked@example.com", "Blocked", "", validTok("blk"), nil); err != nil {
+		t.Fatal(err)
+	}
+	blkAcc, _ := db.FindAccount("blocked@example.com")
+	if err := RefreshAccountQuota(blkAcc); err == nil {
+		t.Fatal("expected error for 403 blocked account")
+	}
+	blkReloaded, _ := db.FindAccount("blocked@example.com")
+	if blkReloaded.Status != "blocked" {
+		t.Fatalf("expected status=blocked, got %q (reason=%q)", blkReloaded.Status, blkReloaded.StatusReason)
+	}
+	if !strings.Contains(blkReloaded.StatusReason, "ACCOUNT_SUSPENDED") {
+		t.Fatalf("expected server reason in StatusReason, got %q", blkReloaded.StatusReason)
+	}
+
+	// 2. Stored Pro account where server drops paidTier and returns free -> paid_disabled.
+	mode = "paid_disabled"
+	if err := db.UpsertAccount("expiredpro@example.com", "ProUser", "", validTok("pro"), nil); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.UpdateAccountTier("expiredpro@example.com", "pro")
+	proAcc, _ := db.FindAccount("expiredpro@example.com")
+	if err := RefreshAccountQuota(proAcc); err != nil {
+		t.Fatalf("RefreshAccountQuota on downgraded pro: %v", err)
+	}
+	proReloaded, _ := db.FindAccount("expiredpro@example.com")
+	if proReloaded.Status != "paid_disabled" {
+		t.Fatalf("expected status=paid_disabled, got %q (reason=%q)", proReloaded.Status, proReloaded.StatusReason)
+	}
+
+	// 3. Stored Free account returning Free on server -> active (no false positive).
+	if err := db.UpsertAccount("realfree@example.com", "FreeUser", "", validTok("free"), nil); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.UpdateAccountTier("realfree@example.com", "free")
+	freeAcc, _ := db.FindAccount("realfree@example.com")
+	if err := RefreshAccountQuota(freeAcc); err != nil {
+		t.Fatalf("RefreshAccountQuota on free account: %v", err)
+	}
+	freeReloaded, _ := db.FindAccount("realfree@example.com")
+	if freeReloaded.Status == "paid_disabled" || freeReloaded.Status == "blocked" {
+		t.Fatalf("expected free account to stay active, got %q (%q)", freeReloaded.Status, freeReloaded.StatusReason)
+	}
+
+	// 4. Recovery when paidTier comes back.
+	mode = "healthy_pro"
+	if err := RefreshAccountQuota(proReloaded); err != nil {
+		t.Fatalf("RefreshAccountQuota recovery: %v", err)
+	}
+	proRecovered, _ := db.FindAccount("expiredpro@example.com")
+	if proRecovered.Status != "active" || proRecovered.StatusReason != "" {
+		t.Fatalf("expected recovered pro status=active with empty reason, got %q (%q)", proRecovered.Status, proRecovered.StatusReason)
+	}
+}

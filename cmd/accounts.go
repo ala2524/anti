@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"slices"
 	"strings"
@@ -28,9 +29,10 @@ var (
 	removeYes         bool
 	listJSON          bool
 	listLive          bool
-	registerTier      string
-	registerName      string
-	refreshAllSpacing = 350 * time.Millisecond
+	registerTier        string
+	registerName        string
+	refreshAllSpacing   = 350 * time.Millisecond
+	validateEligibilityFn = api.CheckAccountEligibility
 )
 
 func init() {
@@ -69,31 +71,35 @@ type listModelJSON struct {
 }
 
 type listAccountJSON struct {
-	ID                   string          `json:"id"`
-	Email                string          `json:"email"`
-	Name                 string          `json:"name,omitempty"`
-	Tier                 string          `json:"tier,omitempty"`
-	LoggedIn             bool            `json:"logged_in"`
-	AuthState            string          `json:"auth_state"`
-	StatusReason         string          `json:"status_reason,omitempty"`
-	CooldownUntil        string          `json:"cooldown_until,omitempty"`
-	Status               string          `json:"status,omitempty"`
-	ActiveCLI            bool            `json:"active_cli"`
-	ActiveIDE            bool            `json:"active_ide"`
-	TokenExpired         bool            `json:"token_expired"`
-	TokenExpiry          string          `json:"token_expiry,omitempty"`
-	GemPro               string          `json:"gem_pro,omitempty"`
-	GemFlash             string          `json:"gem_flash,omitempty"`
-	Claude               string          `json:"claude,omitempty"`
-	GemProPct            *int            `json:"gem_pro_pct,omitempty"`
-	GemFlashPct          *int            `json:"gem_flash_pct,omitempty"`
-	ClaudePct            *int            `json:"claude_pct,omitempty"`
-	AvgRemainingPct      *int            `json:"avg_remaining_pct,omitempty"`
-	AvgUsedPct           *int            `json:"avg_used_pct,omitempty"`
+	ID                    string          `json:"id"`
+	Email                 string          `json:"email"`
+	Name                  string          `json:"name,omitempty"`
+	Tier                  string          `json:"tier,omitempty"`
+	LoggedIn              bool            `json:"logged_in"`
+	AuthState             string          `json:"auth_state"`
+	HealthStatus          string          `json:"health_status"`
+	StatusReason          string          `json:"status_reason,omitempty"`
+	CooldownUntil         string          `json:"cooldown_until,omitempty"`
+	Status                string          `json:"status,omitempty"`
+	ActiveCLI             bool            `json:"active_cli"`
+	ActiveIDE             bool            `json:"active_ide"`
+	TokenExpired          bool            `json:"token_expired"`
+	TokenExpiry           string          `json:"token_expiry,omitempty"`
+	GemPro                string          `json:"gem_pro,omitempty"`
+	GemFlash              string          `json:"gem_flash,omitempty"`
+	Claude                string          `json:"claude,omitempty"`
+	GemProPct             *int            `json:"gem_pro_pct,omitempty"`
+	GemFlashPct           *int            `json:"gem_flash_pct,omitempty"`
+	ClaudePct             *int            `json:"claude_pct,omitempty"`
+	AvgRemainingPct       *int            `json:"avg_remaining_pct,omitempty"`
+	AvgUsedPct            *int            `json:"avg_used_pct,omitempty"`
 	FiveHourRemainingPct  *int            `json:"five_hour_remaining_pct,omitempty"`
 	FiveHourUsedPct       *int            `json:"five_hour_used_pct,omitempty"`
 	WeeklyRemainingPct    *int            `json:"weekly_remaining_pct,omitempty"`
 	WeeklyUsedPct         *int            `json:"weekly_used_pct,omitempty"`
+	GeminiUsablePct       *int            `json:"gemini_usable_pct,omitempty"`
+	ClaudeUsablePct       *int            `json:"claude_usable_pct,omitempty"`
+	EfficiencyScore       float64         `json:"efficiency_score"`
 	FiveHourResetTime     string          `json:"five_hour_reset_time,omitempty"`
 	WeeklyResetTime       string          `json:"weekly_reset_time,omitempty"`
 	GeminiWeeklyResetTime string          `json:"gemini_weekly_reset_time,omitempty"`
@@ -103,6 +109,179 @@ type listAccountJSON struct {
 	UsageGroups           []db.QuotaGroup `json:"usage_groups,omitempty"`
 	QuotaUpdatedAt        string          `json:"quota_updated_at,omitempty"`
 	Models                []listModelJSON `json:"models,omitempty"`
+}
+
+func groupUsableBottleneckPct(usageGroups []db.QuotaGroup, groupKey string) *int {
+	if len(usageGroups) == 0 {
+		return nil
+	}
+	var vals []int
+	for _, g := range usageGroups {
+		low := strings.ToLower(g.Name)
+		match := false
+		switch groupKey {
+		case "gemini":
+			match = strings.Contains(low, "gemini")
+		case "claude":
+			match = strings.Contains(low, "claude") || strings.Contains(low, "gpt")
+		case "all", "":
+			match = true
+		}
+		if !match {
+			continue
+		}
+		for _, b := range g.Buckets {
+			vals = append(vals, clampPct(b.RemainingPct))
+		}
+	}
+	if len(vals) == 0 {
+		return nil
+	}
+	m := slices.Min(vals)
+	return &m
+}
+
+// computeOptimalAccountScore implements the 6-band optimal portfolio ranking:
+//   Band 1: Ready now (weekly >= 4% and 5h >= 15%) -> scored by min(wk,5h) bottleneck + weekly burn urgency + tier + active stickiness
+//   Band 2: 5h resting (weekly >= 4%, 5h < 15%)
+//   Band 3: Weekly nearly exhausted (1..3% weekly remaining, even if 5h is 100%)
+//   Band 4: Weekly exhausted (0%)
+//   Band 5: Pending login or 429 cooldown
+//   Band 6: Blocked, paid_disabled, or reauth_required
+func computeOptimalAccountScore(a *db.Account, groupFilter string, activeCLIID string, now time.Time) (band int, usable int, score float64) {
+	if a == nil {
+		return 6, 0, -1000
+	}
+	if a.Status == "blocked" || a.Status == "paid_disabled" || a.Status == "reauth_required" {
+		return 6, 0, -900
+	}
+	if a.IsPending() || a.IsInCooldown() {
+		return 5, 0, -800
+	}
+
+	var wkPct, h5Pct, avgPct *int
+	var wkResetISO, h5ResetISO string
+	if a.Quota != nil {
+		var wkVals, h5Vals, modelVals []int
+		for _, g := range a.Quota.UsageGroups {
+			gLow := strings.ToLower(g.Name)
+			if groupFilter == "gemini" && !strings.Contains(gLow, "gemini") {
+				continue
+			}
+			if groupFilter == "claude" && !strings.Contains(gLow, "claude") && !strings.Contains(gLow, "gpt") {
+				continue
+			}
+			for _, b := range g.Buckets {
+				rem := clampPct(b.RemainingPct)
+				switch strings.ToLower(b.Window) {
+				case "weekly":
+					wkVals = append(wkVals, rem)
+					wkResetISO = pickEarlierFutureISO(wkResetISO, b.ResetTime, now)
+				case "5h":
+					h5Vals = append(h5Vals, rem)
+					h5ResetISO = pickEarlierFutureISO(h5ResetISO, b.ResetTime, now)
+				}
+			}
+		}
+		if len(wkVals) > 0 {
+			m := slices.Min(wkVals)
+			wkPct = &m
+		}
+		if len(h5Vals) > 0 {
+			m := slices.Min(h5Vals)
+			h5Pct = &m
+		}
+		for name, m := range a.Quota.Models {
+			ln := strings.ToLower(name)
+			if groupFilter == "gemini" && !strings.Contains(ln, "gemini") {
+				continue
+			}
+			if groupFilter == "claude" && !strings.Contains(ln, "claude") && !strings.Contains(ln, "gpt") {
+				continue
+			}
+			modelVals = append(modelVals, clampPct(m.Percentage))
+		}
+		if len(modelVals) > 0 {
+			sum := 0
+			for _, v := range modelVals {
+				sum += v
+			}
+			avg := sum / len(modelVals)
+			avgPct = &avg
+		}
+	}
+
+	if wkPct != nil && *wkPct <= 0 {
+		return 4, 0, 0
+	}
+	if wkPct != nil && *wkPct <= 3 {
+		return 3, *wkPct, float64(*wkPct)
+	}
+	if h5Pct != nil && *h5Pct < 15 {
+		usableNow := *h5Pct
+		if wkPct != nil && *wkPct < usableNow {
+			usableNow = *wkPct
+		}
+		// Earlier 5h reset ranks higher inside Band 2.
+		tie := float64(usableNow)
+		if t, err := time.Parse(time.RFC3339, h5ResetISO); err == nil && t.After(now) {
+			hrs := math.Max(0.1, t.Sub(now).Hours())
+			tie += math.Max(0, 10-hrs)
+		}
+		return 2, usableNow, tie
+	}
+
+	usableNow := -1
+	weeklyVal := -1
+	switch {
+	case wkPct != nil && h5Pct != nil:
+		usableNow = *wkPct
+		if *h5Pct < usableNow {
+			usableNow = *h5Pct
+		}
+		weeklyVal = *wkPct
+	case wkPct != nil:
+		usableNow = *wkPct
+		weeklyVal = *wkPct
+	case h5Pct != nil:
+		usableNow = *h5Pct
+		weeklyVal = *h5Pct
+	case avgPct != nil:
+		usableNow = *avgPct
+		weeklyVal = *avgPct
+	}
+	if usableNow < 0 {
+		// Healthy account with no quota snapshot yet.
+		return 1, 0, float64(50 - accountTierRank(a.Tier))
+	}
+
+	burnUrgency := 0.0
+	if wkResetISO != "" {
+		if t, err := time.Parse(time.RFC3339, wkResetISO); err == nil && t.After(now) {
+			daysLeft := math.Max(0.35, t.Sub(now).Hours()/24.0)
+			burnUrgency = math.Min(25.0, (float64(weeklyVal)/daysLeft)*0.35)
+		}
+	}
+
+	tierBonus := 0.0
+	switch strings.ToLower(strings.TrimSpace(a.Tier)) {
+	case "ultra":
+		tierBonus = 10
+	case "pro":
+		tierBonus = 7
+	case "student":
+		tierBonus = 5
+	case "plus":
+		tierBonus = 3
+	}
+
+	activeBonus := 0.0
+	if (activeCLIID != "" && a.ID == activeCLIID) || (activeCLIID == "" && a.IsActive) {
+		activeBonus = 4
+	}
+
+	eff := float64(usableNow)*0.65 + float64(weeklyVal)*0.20 + burnUrgency + tierBonus + activeBonus
+	return 1, usableNow, math.Round(eff*10) / 10
 }
 
 func pickEarlierFutureISO(curISO, candISO string, now time.Time) string {
@@ -211,13 +390,25 @@ func runListWithWriter(w io.Writer, asJSON bool, live bool) error {
 			}
 			loggedIn := !a.IsPending()
 			authState := "logged_in"
+			healthStatus := "healthy"
 			var tokExpired bool
 			if !loggedIn {
 				authState = "pending_login"
+				healthStatus = "pending"
 				tags = append(tags, "pending")
 			} else {
-				if a.Status == "reauth_required" {
+				switch a.Status {
+				case "blocked":
+					authState = "blocked"
+					healthStatus = "blocked"
+					tags = append(tags, "blocked")
+				case "paid_disabled":
+					authState = "paid_disabled"
+					healthStatus = "paid_disabled"
+					tags = append(tags, "paid-off")
+				case "reauth_required":
 					authState = "reauth_required"
+					healthStatus = "reauth_required"
 					tags = append(tags, "reauth")
 				}
 				tokExpired = db.IsTokenExpired(a.Token)
@@ -229,6 +420,9 @@ func runListWithWriter(w io.Writer, asJSON bool, live bool) error {
 			if a.IsInCooldown() {
 				cooldownISO = time.Unix(a.CooldownUntil, 0).UTC().Format(time.RFC3339)
 				tags = append(tags, "cooldown")
+				if healthStatus == "healthy" {
+					healthStatus = "cooldown"
+				}
 			}
 			tokExpiry := ""
 			if a.Token != nil && a.Token.ExpiryTimestamp > 0 {
@@ -328,6 +522,13 @@ func runListWithWriter(w io.Writer, asJSON bool, live bool) error {
 				}
 			}
 
+			gemUsable := groupUsableBottleneckPct(usageGroups, "gemini")
+			claudeUsable := groupUsableBottleneckPct(usageGroups, "claude")
+			if healthStatus == "healthy" && wkRem != nil && *wkRem <= 0 {
+				healthStatus = "exhausted"
+			}
+			_, _, effScore := computeOptimalAccountScore(&a, "all", activeAgy, now)
+
 			out = append(out, listAccountJSON{
 				ID:                    a.ID,
 				Email:                 a.Email,
@@ -335,6 +536,7 @@ func runListWithWriter(w io.Writer, asJSON bool, live bool) error {
 				Tier:                  a.Tier,
 				LoggedIn:              loggedIn,
 				AuthState:             authState,
+				HealthStatus:          healthStatus,
 				StatusReason:          a.StatusReason,
 				CooldownUntil:         cooldownISO,
 				Status:                strings.Join(tags, ","),
@@ -354,6 +556,9 @@ func runListWithWriter(w io.Writer, asJSON bool, live bool) error {
 				FiveHourUsedPct:       h5Used,
 				WeeklyRemainingPct:    wkRem,
 				WeeklyUsedPct:         wkUsed,
+				GeminiUsablePct:       gemUsable,
+				ClaudeUsablePct:       claudeUsable,
+				EfficiencyScore:       effScore,
 				FiveHourResetTime:     h5Reset,
 				WeeklyResetTime:       wkReset,
 				GeminiWeeklyResetTime: gemWkReset,
@@ -396,7 +601,12 @@ func runListWithWriter(w io.Writer, asJSON bool, live bool) error {
 		if a.IsPending() {
 			tags = append(tags, "pending")
 		} else {
-			if a.Status == "reauth_required" {
+			switch a.Status {
+			case "blocked":
+				tags = append(tags, "blocked")
+			case "paid_disabled":
+				tags = append(tags, "paid-off")
+			case "reauth_required":
 				tags = append(tags, "reauth")
 			}
 			if db.IsTokenExpired(a.Token) {
@@ -590,7 +800,16 @@ func switchAccountToTargetWithOptions(acc *db.Account, tgt target.Target, noSync
 		return fmt.Errorf("account is nil")
 	}
 	if acc.IsPending() {
-		return fmt.Errorf("account %s is not logged in yet — run: anti login --email %s", acc.Email, acc.Email)
+		return fmt.Errorf("account %s is not logged in yet — run: anti login %s", acc.Email, acc.Email)
+	}
+	if acc.Status == "blocked" {
+		reason := strings.TrimSpace(acc.StatusReason)
+		if reason == "" {
+			reason = "account blocked/restricted by Antigravity"
+		}
+		fmt.Printf("⚠ Warning: %s is marked BLOCKED (%s)\n", acc.Email, reason)
+	} else if acc.Status == "paid_disabled" {
+		fmt.Printf("⚠ Warning: %s has paid features disabled (Free tier)\n", acc.Email)
 	}
 	if acc.Token == nil {
 		return fmt.Errorf("could not decrypt token for %s (run anti doctor)", acc.Email)
@@ -801,8 +1020,24 @@ var validateCmd = &cobra.Command{
 				errCount++
 				continue
 			}
-			if accounts[i].Status != "" && accounts[i].Status != "active" {
-				_ = db.UpdateAccountStatus(accounts[i].Email, "active", "")
+			if validateEligibilityFn != nil {
+				eligSt, eligReason, _ := validateEligibilityFn(&accounts[i])
+				switch eligSt {
+				case "blocked":
+					_ = db.UpdateAccountStatus(accounts[i].Email, "blocked", eligReason)
+					cmd.Printf("✗ %s: BLOCKED — %s\n", accounts[i].Email, eligReason)
+					errCount++
+					continue
+				case "paid_disabled":
+					_ = db.UpdateAccountStatus(accounts[i].Email, "paid_disabled", eligReason)
+					cmd.Printf("⚠ %s: PAID DISABLED — %s\n", accounts[i].Email, eligReason)
+					valid++
+					continue
+				case "active":
+					if accounts[i].Status != "" && accounts[i].Status != "active" {
+						_ = db.UpdateAccountStatus(accounts[i].Email, "active", "")
+					}
+				}
 			}
 			if r {
 				cmd.Printf("✓ %s: Token refreshed\n", accounts[i].Email)

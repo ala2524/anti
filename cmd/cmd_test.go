@@ -1056,3 +1056,132 @@ func TestLoginPositionalEmailAndAlias(t *testing.T) {
 		t.Fatal("expected error when passing 2 positional args to login")
 	}
 }
+
+func TestOptimalSixBandRankingAndBlockExclusion(t *testing.T) {
+	isolateStoreEnv(t)
+	if err := db.EnsureStore(); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now()
+	tomorrowISO := now.Add(18 * time.Hour).UTC().Format(time.RFC3339)
+	sixDaysISO := now.Add(6 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	tok := &db.Token{AccessToken: "a", RefreshToken: "r", ExpiryTimestamp: now.Add(time.Hour).Unix()}
+
+	// Account A: Weekly 2%, 5h 100% -> Band 3 (near-zero weekly makes 5h %100 irrelevant!)
+	_ = db.UpsertAccount("nearzero@example.com", "NearZero", "", tok, &db.Quota{
+		Models: map[string]db.ModelQuota{"gemini-2.5-pro": {Percentage: 100}},
+		UsageGroups: []db.QuotaGroup{{
+			Name:    "Gemini Models",
+			Buckets: []db.QuotaBucket{{Window: "weekly", RemainingPct: 2, ResetTime: sixDaysISO}, {Window: "5h", RemainingPct: 100}},
+		}},
+	})
+
+	// Account B: Weekly 45% resetting tomorrow (<1d), 5h 45% -> Band 1 with high burn-urgency bonus!
+	_ = db.UpsertAccount("expiring@example.com", "Expiring", "", tok, &db.Quota{
+		Models: map[string]db.ModelQuota{"gemini-2.5-pro": {Percentage: 45}},
+		UsageGroups: []db.QuotaGroup{{
+			Name:    "Gemini Models",
+			Buckets: []db.QuotaBucket{{Window: "weekly", RemainingPct: 45, ResetTime: tomorrowISO}, {Window: "5h", RemainingPct: 45}},
+		}},
+	})
+
+	// Account C: Weekly 60% resetting in 6 days, 5h 60% -> Band 1 lower burn urgency
+	_ = db.UpsertAccount("farsix@example.com", "FarSix", "", tok, &db.Quota{
+		Models: map[string]db.ModelQuota{"gemini-2.5-pro": {Percentage: 60}},
+		UsageGroups: []db.QuotaGroup{{
+			Name:    "Gemini Models",
+			Buckets: []db.QuotaBucket{{Window: "weekly", RemainingPct: 60, ResetTime: sixDaysISO}, {Window: "5h", RemainingPct: 60}},
+		}},
+	})
+
+	// Account D: High quota but BLOCKED -> Band 6, must be skipped by auto-switch
+	_ = db.UpsertAccount("blocked@example.com", "Blocked", "", tok, &db.Quota{
+		Models: map[string]db.ModelQuota{"gemini-2.5-pro": {Percentage: 100}},
+		UsageGroups: []db.QuotaGroup{{
+			Name:    "Gemini Models",
+			Buckets: []db.QuotaBucket{{Window: "weekly", RemainingPct: 100}, {Window: "5h", RemainingPct: 100}},
+		}},
+	})
+	_ = db.UpdateAccountStatus("blocked@example.com", "blocked", "403 PERMISSION_DENIED")
+
+	// Account E: High quota but PAID DISABLED -> Band 6, must be skipped by auto-switch
+	_ = db.UpsertAccount("paidoff@example.com", "PaidOff", "", tok, &db.Quota{
+		Models: map[string]db.ModelQuota{"gemini-2.5-pro": {Percentage: 95}},
+		UsageGroups: []db.QuotaGroup{{
+			Name:    "Gemini Models",
+			Buckets: []db.QuotaBucket{{Window: "weekly", RemainingPct: 95}, {Window: "5h", RemainingPct: 95}},
+		}},
+	})
+	_ = db.UpdateAccountStatus("paidoff@example.com", "paid_disabled", "Sunucu planı Free görünüyor")
+
+	aNear, _ := db.FindAccount("nearzero@example.com")
+	bExp, _ := db.FindAccount("expiring@example.com")
+	cFar, _ := db.FindAccount("farsix@example.com")
+	dBlk, _ := db.FindAccount("blocked@example.com")
+	ePaid, _ := db.FindAccount("paidoff@example.com")
+
+	bandA, _, _ := computeOptimalAccountScore(aNear, "all", "", now)
+	bandB, _, effB := computeOptimalAccountScore(bExp, "all", "", now)
+	bandC, _, effC := computeOptimalAccountScore(cFar, "all", "", now)
+	bandD, _, _ := computeOptimalAccountScore(dBlk, "all", "", now)
+	bandE, _, _ := computeOptimalAccountScore(ePaid, "all", "", now)
+
+	if bandA != 3 || bandB != 1 || bandC != 1 || bandD != 6 || bandE != 6 {
+		t.Fatalf("unexpected bands: near=%d exp=%d far=%d blk=%d paid=%d", bandA, bandB, bandC, bandD, bandE)
+	}
+	if effB <= effC {
+		t.Fatalf("expected expiring-tomorrow 45%% account (%.1f) to outscore 6-day 60%% account (%.1f)", effB, effC)
+	}
+
+	// Verify list --json exposes health_status, status_reason, and efficiency_score
+	listOut, _, err := executeRootWithOutput(t, "", "list", "--json")
+	if err != nil {
+		t.Fatalf("list --json failed: %v", err)
+	}
+	var parsed []listAccountJSON
+	if err := json.Unmarshal([]byte(listOut), &parsed); err != nil {
+		t.Fatalf("unmarshal list --json: %v", err)
+	}
+	seenBlocked, seenPaidOff := false, false
+	for _, row := range parsed {
+		if row.Email == "blocked@example.com" && row.HealthStatus == "blocked" && row.AuthState == "blocked" {
+			seenBlocked = true
+		}
+		if row.Email == "paidoff@example.com" && row.HealthStatus == "paid_disabled" && row.AuthState == "paid_disabled" {
+			seenPaidOff = true
+		}
+	}
+	if !seenBlocked || !seenPaidOff {
+		t.Fatalf("expected blocked and paid_disabled in list --json: %+v", parsed)
+	}
+
+	// Verify auto-switch selects expiring@example.com (skips blocked 100%, paidoff 95%, nearzero 2%, and beats 6-day 60%)
+	asOut, _, err := executeRootWithOutput(t, "n\n", "auto-switch", "--min", "40")
+	if err != nil {
+		t.Fatalf("auto-switch failed: %v", err)
+	}
+	if !strings.Contains(asOut, "expiring@example.com") {
+		t.Fatalf("expected expiring@example.com from auto-switch, got: %q", asOut)
+	}
+
+	// Verify validateCmd marks blocked and paid_disabled via validateEligibilityFn
+	origEligFn := validateEligibilityFn
+	t.Cleanup(func() {
+		validateEligibilityFn = origEligFn
+	})
+	validateEligibilityFn = func(a *db.Account) (string, string, error) {
+		switch a.Email {
+		case "blocked@example.com":
+			return "blocked", "403 PERMISSION_DENIED", nil
+		case "paidoff@example.com":
+			return "paid_disabled", "Sunucu planı Free", nil
+		default:
+			return "active", "", nil
+		}
+	}
+	valOut, _, valErr := executeRootWithOutput(t, "", "validate")
+	if valErr == nil || !strings.Contains(valOut, "BLOCKED") || !strings.Contains(valOut, "PAID DISABLED") {
+		t.Fatalf("expected validate to report BLOCKED & PAID DISABLED and fail on blocked count, err=%v out=%q", valErr, valOut)
+	}
+}

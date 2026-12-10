@@ -24,6 +24,7 @@ import {
   Users,
   Zap,
 } from "lucide-react";
+import { AccountAlertsBanner } from "@/components/AccountAlertsBanner";
 import { RegisterAccountsDialog } from "@/components/RegisterAccountsDialog";
 import { RiskBadge } from "@/components/RiskBadge";
 import { SmartRecommendationCard } from "@/components/SmartRecommendationCard";
@@ -39,6 +40,7 @@ import {
 } from "@/components/ui/tooltip";
 import {
   ACCOUNT_TIERS,
+  computeAccountEfficiency,
   findActiveTargetAccounts,
   formatRelativeReset,
   formatShortDate,
@@ -115,6 +117,18 @@ function StatusBadge({ tag }: { tag: string }) {
       return (
         <Badge variant="warning" className="h-5 px-1.5 text-[10px]">
           giriş bekliyor
+        </Badge>
+      );
+    case "blocked":
+      return (
+        <Badge variant="destructive" className="h-5 px-1.5 text-[10px] uppercase">
+          bloke
+        </Badge>
+      );
+    case "paid-off":
+      return (
+        <Badge variant="warning" className="h-5 px-1.5 text-[10px]">
+          paid kapandı
         </Badge>
       );
     case "reauth":
@@ -700,6 +714,17 @@ export function AccountsPage({
         </div>
       ) : null}
 
+      {/* Priority Alert Banner for Blocked / Paid-Disabled Accounts */}
+      <AccountAlertsBanner
+        accounts={accounts}
+        runningCommand={runningCommand}
+        onRefreshAccount={(email) =>
+          runAndRefresh({ command: "refresh", args: [email], showOutputDrawer: true })
+        }
+        onSetTier={onSetTier}
+        onSelectEmail={onSelectEmail}
+      />
+
       {/* Missing / Unauthenticated Accounts Checker Banner */}
       {missingAuthAccounts.length > 0 ? (
         <div className="rounded-lg border border-warning/40 bg-warning/10 px-3.5 py-2.5 text-xs">
@@ -1042,6 +1067,8 @@ export function AccountsPage({
         const tags = parseAccountStatusTags(selectedAcc.status);
         const selectedAuthState = getAccountAuthState(selectedAcc);
         const isSelectedPending = selectedAuthState === "pending_login";
+        const isSelectedBlocked = selectedAuthState === "blocked";
+        const isSelectedPaidOff = selectedAuthState === "paid_disabled";
         const isSelectedReauth = selectedAuthState === "reauth_required";
         const isCliActive = Boolean(selectedAcc.active_cli || tags.includes("cli"));
         const isIdeActive = Boolean(selectedAcc.active_ide || tags.includes("ide"));
@@ -1261,6 +1288,64 @@ export function AccountsPage({
             </CardHeader>
 
             <CardContent className="space-y-4 pt-4">
+              {isSelectedBlocked || isSelectedPaidOff ? (
+                <div
+                  className={cn(
+                    "flex flex-wrap items-center justify-between gap-3 rounded-lg border px-3.5 py-2.5 text-xs",
+                    isSelectedBlocked
+                      ? "border-destructive/40 bg-destructive/10"
+                      : "border-warning/40 bg-warning/10",
+                  )}
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <p
+                      className={cn(
+                        "font-semibold",
+                        isSelectedBlocked ? "text-destructive" : "text-warning",
+                      )}
+                    >
+                      {isSelectedBlocked
+                        ? "Bu hesap Antigravity tarafından bloke veya kısıtlanmış görünüyor"
+                        : "Bu hesabın ücretli (Paid / Pro / Student) özellikleri kapanmış görünüyor"}
+                    </p>
+                    {selectedAcc.status_reason ? (
+                      <p className="font-mono text-[11px] text-foreground/90">
+                        {selectedAcc.status_reason}
+                      </p>
+                    ) : null}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {isSelectedPaidOff && selectedAcc.tier !== "free" ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={runningCommand}
+                        onClick={() => void onSetTier(selectedAcc.email, "free")}
+                        className="h-7 px-2.5 text-[11px]"
+                      >
+                        Planı Free Yap
+                      </Button>
+                    ) : null}
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={runningCommand}
+                      onClick={() =>
+                        runAndRefresh({
+                          command: "refresh",
+                          args: [selectedAcc.email],
+                          showOutputDrawer: true,
+                        })
+                      }
+                      className="h-7 gap-1 px-2.5 text-[11px]"
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                      <span>Kontrol Et</span>
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+
               {isSelectedReauth ? (
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs">
                   <div className="space-y-0.5">
@@ -1472,8 +1557,10 @@ export function AccountsPage({
                 }
                 className="h-7 rounded border border-border bg-surface-sunken px-2 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
               >
+                <option value="recommended">Akıllı Sıra (Genel Verimlilik)</option>
+                <option value="smart_gemini">Akıllı Sıra (Gemini Modelleri)</option>
+                <option value="smart_claude">Akıllı Sıra (Claude / GPT)</option>
                 <option value="tier">Plan (AI Ultra → AI Pro → Student → AI Plus)</option>
-                <option value="recommended">Önerilen Sıra</option>
                 <option value="weekly_reset">Haftalık Sıfırlama Zamanı</option>
                 <option value="weekly">Haftalık Limite Göre</option>
                 <option value="five_hour">5 Saatlik Limite Göre</option>
@@ -1497,7 +1584,7 @@ export function AccountsPage({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/70">
-                  {accounts.map((acc) => {
+                  {accounts.map((acc, idx) => {
                     const tags = parseAccountStatusTags(acc.status);
                     const isSelected = selectedAcc?.email === acc.email;
                     const h5 = acc.five_hour_remaining_pct;
@@ -1506,6 +1593,18 @@ export function AccountsPage({
                     const h5ResetLabel = formatRelativeReset(resets.fiveHourIso);
                     const wkResetLabel = formatRelativeReset(resets.weeklyIso);
                     const rowTierMeta = getTierMeta(acc.tier);
+                    const isSmartMode =
+                      sortMode === "recommended" ||
+                      sortMode === "smart_gemini" ||
+                      sortMode === "smart_claude";
+                    const eff = computeAccountEfficiency(
+                      acc,
+                      sortMode === "smart_gemini"
+                        ? "gemini"
+                        : sortMode === "smart_claude"
+                          ? "claude"
+                          : "all",
+                    );
 
                     return (
                       <tr
@@ -1520,6 +1619,14 @@ export function AccountsPage({
                           title={acc.email}
                           className="max-w-[140px] truncate px-1.5 py-2 font-mono text-[10.5px] font-medium text-foreground"
                         >
+                          {isSmartMode && idx === 0 && eff.band === 1 ? (
+                            <span
+                              title={eff.reason}
+                              className="mr-1 inline-block rounded bg-success/15 px-1 py-0 text-[9px] font-bold text-success"
+                            >
+                              #1
+                            </span>
+                          ) : null}
                           {acc.email}
                         </td>
                         <td

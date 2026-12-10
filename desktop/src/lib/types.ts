@@ -102,7 +102,21 @@ export interface QuotaGroup {
 }
 
 export type AccountTier = "ultra" | "pro" | "student" | "plus" | "free" | "";
-export type AccountAuthState = "logged_in" | "pending_login" | "reauth_required";
+export type AccountAuthState =
+  | "logged_in"
+  | "pending_login"
+  | "reauth_required"
+  | "blocked"
+  | "paid_disabled";
+
+export type AccountHealthStatus =
+  | "healthy"
+  | "blocked"
+  | "paid_disabled"
+  | "reauth_required"
+  | "cooldown"
+  | "exhausted"
+  | "pending";
 
 export interface AccountSummary {
   id?: string;
@@ -111,6 +125,7 @@ export interface AccountSummary {
   tier?: AccountTier;
   logged_in?: boolean;
   auth_state?: AccountAuthState;
+  health_status?: AccountHealthStatus;
   status_reason?: string;
   cooldown_until?: string;
   status?: string;
@@ -130,6 +145,9 @@ export interface AccountSummary {
   five_hour_used_pct?: number | null;
   weekly_remaining_pct?: number | null;
   weekly_used_pct?: number | null;
+  gemini_usable_pct?: number | null;
+  claude_usable_pct?: number | null;
+  efficiency_score?: number;
   five_hour_reset_time?: string;
   weekly_reset_time?: string;
   gemini_weekly_reset_time?: string;
@@ -248,8 +266,10 @@ export interface RegisterAccountsResponse {
 }
 
 export type AccountSortMode =
-  | "tier"
   | "recommended"
+  | "smart_gemini"
+  | "smart_claude"
+  | "tier"
   | "weekly"
   | "five_hour"
   | "weekly_reset"

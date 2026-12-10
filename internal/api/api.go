@@ -101,16 +101,115 @@ func (e *APIError) IsRateLimited() bool {
 	return e != nil && e.StatusCode == http.StatusTooManyRequests
 }
 
-// IsAuthRevoked reports whether the upstream rejected/revoked credentials permanently until re-login.
+// IsAuthRevoked reports whether the upstream rejected/revoked OAuth credentials until re-login (401 / invalid_grant).
 func (e *APIError) IsAuthRevoked() bool {
 	if e == nil {
 		return false
 	}
-	if e.StatusCode == http.StatusUnauthorized || e.StatusCode == http.StatusForbidden {
+	if e.StatusCode == http.StatusUnauthorized {
 		return true
 	}
 	low := strings.ToLower(e.Message)
 	return strings.Contains(low, "invalid_grant") || strings.Contains(low, "token has been expired or revoked")
+}
+
+// IsAccountBlocked reports whether Antigravity blocked/denied access to an otherwise authenticated Google account.
+func (e *APIError) IsAccountBlocked() bool {
+	if e == nil {
+		return false
+	}
+	if e.StatusCode == http.StatusForbidden {
+		return true
+	}
+	low := strings.ToLower(e.Message)
+	for _, needle := range []string{
+		"permission_denied",
+		"account_suspended",
+		"user_blocked",
+		"account_disabled",
+		"suspended",
+		"banned",
+		"ineligible",
+		"violat",
+		"not eligible",
+	} {
+		if strings.Contains(low, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func extractGoogleErrorReason(body []byte, statusCode int) string {
+	var parsed struct {
+		Error *struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+			Status  string `json:"status"`
+			Details []struct {
+				Reason string `json:"reason"`
+			} `json:"details"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &parsed) == nil && parsed.Error != nil {
+		var tags []string
+		for _, d := range parsed.Error.Details {
+			if r := strings.TrimSpace(d.Reason); r != "" {
+				tags = append(tags, r)
+			}
+		}
+		if st := strings.TrimSpace(parsed.Error.Status); st != "" {
+			tags = append(tags, st)
+		}
+		msg := strings.TrimSpace(parsed.Error.Message)
+		if len(tags) > 0 && msg != "" {
+			return truncate(tags[0]+": "+msg, 220)
+		}
+		if msg != "" {
+			return truncate(msg, 220)
+		}
+		if len(tags) > 0 {
+			return truncate(tags[0], 220)
+		}
+	}
+	text := strings.TrimSpace(string(body))
+	if text == "" {
+		return http.StatusText(statusCode)
+	}
+	return truncate(text, 220)
+}
+
+// FormatBlockReasonTR returns a concise Turkish explanation + server error reason for blocked/restricted accounts.
+func FormatBlockReasonTR(raw string) string {
+	cleaned := strings.TrimSpace(raw)
+	low := strings.ToLower(cleaned)
+	var prefix string
+	switch {
+	case strings.Contains(low, "suspend") || strings.Contains(low, "ban") || strings.Contains(low, "violat") || strings.Contains(low, "disabled"):
+		prefix = "Hesap Antigravity tarafından askıya alınmış veya yasaklanmış"
+	case strings.Contains(low, "ineligible") || strings.Contains(low, "region") || strings.Contains(low, "country") || strings.Contains(low, "age"):
+		prefix = "Hesap bu hizmet veya bölge/uygunluk şartları için bloke edilmiş"
+	case strings.Contains(low, "permission_denied") || strings.Contains(low, "forbidden") || strings.Contains(low, "403"):
+		prefix = "Antigravity erişimi engellendi (403)"
+	default:
+		prefix = "Antigravity hesap erişimi engellendi"
+	}
+	if cleaned == "" {
+		return prefix
+	}
+	if strings.HasPrefix(low, strings.ToLower(prefix)) {
+		return cleaned
+	}
+	return truncate(prefix+": "+cleaned, 240)
+}
+
+func isPaidTierName(tier string) bool {
+	switch strings.ToLower(strings.TrimSpace(tier)) {
+	case "ultra", "pro", "student", "plus":
+		return true
+	default:
+		return false
+	}
 }
 
 func parseRetryAfter(h string) time.Duration {
@@ -586,20 +685,31 @@ func RefreshAccessToken(refreshToken string) (*TokenResponse, error) {
 
 // FetchLiveQuota loads model quotas for an access token.
 func FetchLiveQuota(accessToken string) (*db.Quota, error) {
+	q, _, err := fetchLiveQuotaAndDiag(accessToken)
+	return q, err
+}
+
+func fetchLiveQuotaAndDiag(accessToken string) (*db.Quota, *ProjectDiagnostic, error) {
 	if strings.TrimSpace(accessToken) == "" {
-		return nil, fmt.Errorf("missing access token")
+		return nil, nil, fmt.Errorf("missing access token")
 	}
-	projectID, _ := fetchProjectID(accessToken)
+	diag, diagErr := fetchProjectDiagnostic(accessToken)
+	if diagErr != nil {
+		var apiErr *APIError
+		if errors.As(diagErr, &apiErr) && (apiErr.IsAccountBlocked() || apiErr.IsAuthRevoked()) {
+			return nil, nil, apiErr
+		}
+	}
 
 	payload := map[string]any{}
-	if projectID != "" {
-		payload["project"] = projectID
+	if diag != nil && diag.ProjectID != "" {
+		payload["project"] = diag.ProjectID
 	}
 	raw, _ := json.Marshal(payload)
 
 	req, err := http.NewRequest(http.MethodPost, urlQuotaFn(), strings.NewReader(string(raw)))
 	if err != nil {
-		return nil, err
+		return nil, diag, err
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("User-Agent", getUserAgent())
@@ -607,18 +717,18 @@ func FetchLiveQuota(accessToken string) (*db.Quota, error) {
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, diag, err
 	}
 	defer resp.Body.Close()
 	body, err := readResponseBody(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("read quota response: %w", err)
+		return nil, diag, fmt.Errorf("read quota response: %w", err)
 	}
 	if resp.StatusCode >= 300 {
-		return nil, &APIError{
+		return nil, diag, &APIError{
 			Op:         "quota fetch failed",
 			StatusCode: resp.StatusCode,
-			Message:    truncate(string(body), 200),
+			Message:    extractGoogleErrorReason(body, resp.StatusCode),
 			RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After")),
 		}
 	}
@@ -632,7 +742,7 @@ func FetchLiveQuota(accessToken string) (*db.Quota, error) {
 		} `json:"models"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return nil, err
+		return nil, diag, err
 	}
 
 	q := &db.Quota{
@@ -648,7 +758,7 @@ func FetchLiveQuota(accessToken string) (*db.Quota, error) {
 			ResetTime:  info.QuotaInfo.ResetTime,
 		}
 	}
-	return q, nil
+	return q, diag, nil
 }
 
 func fractionToPercentage(frac float64) int {
@@ -695,11 +805,28 @@ func detectTierFromMetadata(values ...string) string {
 	return ""
 }
 
+// ProjectDiagnostic captures server project, plan tier, and block/ineligibility hints from loadCodeAssist.
+type ProjectDiagnostic struct {
+	ProjectID         string
+	DetectedTier      string
+	HasPaidTier       bool
+	CurrentTierID     string
+	IneligibleReasons []string
+}
+
 func fetchProjectAndTier(accessToken string) (string, string, error) {
+	diag, err := fetchProjectDiagnostic(accessToken)
+	if err != nil {
+		return "", "", err
+	}
+	return diag.ProjectID, diag.DetectedTier, nil
+}
+
+func fetchProjectDiagnostic(accessToken string) (*ProjectDiagnostic, error) {
 	payload := []byte(`{"metadata":{"ideType":"ANTIGRAVITY"}}`)
 	req, err := http.NewRequest(http.MethodPost, urlProjectFn(), strings.NewReader(string(payload)))
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("User-Agent", getUserAgent())
@@ -707,36 +834,110 @@ func fetchProjectAndTier(accessToken string) (string, string, error) {
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	body, err := readResponseBody(resp.Body)
 	if err != nil {
-		return "", "", fmt.Errorf("read project response: %w", err)
+		return nil, fmt.Errorf("read project response: %w", err)
 	}
 	if resp.StatusCode >= 300 {
-		return "", "", fmt.Errorf("status %d: %s", resp.StatusCode, truncate(string(body), 200))
+		return nil, &APIError{
+			Op:         "project check failed",
+			StatusCode: resp.StatusCode,
+			Message:    extractGoogleErrorReason(body, resp.StatusCode),
+			RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After")),
+		}
 	}
 	type tierMeta struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
 	}
+	type ineligibleTier struct {
+		ReasonCode    string `json:"reasonCode"`
+		ReasonMessage string `json:"reasonMessage"`
+		TierID        string `json:"tierId"`
+		TierName      string `json:"tierName"`
+	}
 	var out struct {
-		Project     string    `json:"cloudaicompanionProject"`
-		PaidTier    *tierMeta `json:"paidTier"`
-		CurrentTier *tierMeta `json:"currentTier"`
+		Project         string           `json:"cloudaicompanionProject"`
+		PaidTier        *tierMeta        `json:"paidTier"`
+		CurrentTier     *tierMeta        `json:"currentTier"`
+		IneligibleTiers []ineligibleTier `json:"ineligibleTiers"`
 	}
 	if err := json.Unmarshal(body, &out); err != nil {
-		return "", "", err
+		return nil, err
 	}
 	var candidates []string
-	if out.PaidTier != nil {
+	hasPaid := false
+	if out.PaidTier != nil && (strings.TrimSpace(out.PaidTier.ID) != "" || strings.TrimSpace(out.PaidTier.Name) != "") {
+		hasPaid = true
 		candidates = append(candidates, out.PaidTier.ID, out.PaidTier.Name)
 	}
+	currentTierID := ""
 	if out.CurrentTier != nil {
+		currentTierID = strings.TrimSpace(out.CurrentTier.ID)
 		candidates = append(candidates, out.CurrentTier.ID, out.CurrentTier.Name)
 	}
-	return out.Project, detectTierFromMetadata(candidates...), nil
+	var inelig []string
+	for _, it := range out.IneligibleTiers {
+		parts := []string{}
+		if r := strings.TrimSpace(it.ReasonCode); r != "" {
+			parts = append(parts, r)
+		}
+		if m := strings.TrimSpace(it.ReasonMessage); m != "" {
+			parts = append(parts, m)
+		}
+		if len(parts) > 0 {
+			inelig = append(inelig, strings.Join(parts, ": "))
+		}
+	}
+	return &ProjectDiagnostic{
+		ProjectID:         strings.TrimSpace(out.Project),
+		DetectedTier:      detectTierFromMetadata(candidates...),
+		HasPaidTier:       hasPaid,
+		CurrentTierID:     currentTierID,
+		IneligibleReasons: inelig,
+	}, nil
+}
+
+func classifyProjectDiagnostic(storedTier string, diag *ProjectDiagnostic) (status, reason string) {
+	if diag == nil {
+		return "active", ""
+	}
+	if diag.ProjectID == "" && diag.CurrentTierID == "" && len(diag.IneligibleReasons) > 0 {
+		return "blocked", FormatBlockReasonTR(strings.Join(diag.IneligibleReasons, "; "))
+	}
+	if isPaidTierName(storedTier) && !diag.HasPaidTier && diag.DetectedTier == "free" {
+		msg := "Ücretli/promosyon plan özellikleri kapanmış (sunucu planı Free görünüyor)"
+		if len(diag.IneligibleReasons) > 0 {
+			msg += ": " + truncate(strings.Join(diag.IneligibleReasons, "; "), 150)
+		}
+		return "paid_disabled", msg
+	}
+	return "active", ""
+}
+
+// CheckAccountEligibility checks whether an authenticated account is blocked, downgraded from paid features, or healthy.
+func CheckAccountEligibility(account *db.Account) (status, reason string, err error) {
+	if account == nil || account.Token == nil || strings.TrimSpace(account.Token.AccessToken) == "" {
+		return "", "", fmt.Errorf("missing access token")
+	}
+	diag, err := fetchProjectDiagnostic(account.Token.AccessToken)
+	if err != nil {
+		var apiErr *APIError
+		if errors.As(err, &apiErr) {
+			if apiErr.IsAccountBlocked() {
+				return "blocked", FormatBlockReasonTR(apiErr.Message), apiErr
+			}
+			if apiErr.IsAuthRevoked() {
+				return "reauth_required", apiErr.Error(), apiErr
+			}
+		}
+		return "", "", err
+	}
+	st, rsn := classifyProjectDiagnostic(account.Tier, diag)
+	return st, rsn, nil
 }
 
 func applyTokenRefresh(token *db.Token, tr *TokenResponse) {
@@ -792,7 +993,7 @@ func RefreshAccountQuota(account *db.Account) error {
 		}
 	}
 
-	quota, err := FetchLiveQuota(account.Token.AccessToken)
+	quota, diag, err := fetchLiveQuotaAndDiag(account.Token.AccessToken)
 	if err != nil {
 		var apiErr *APIError
 		if errors.As(err, &apiErr) {
@@ -800,7 +1001,7 @@ func RefreshAccountQuota(account *db.Account) error {
 				if rErr := refreshAndPersist(); rErr != nil {
 					return rErr
 				}
-				quota, err = FetchLiveQuota(account.Token.AccessToken)
+				quota, diag, err = fetchLiveQuotaAndDiag(account.Token.AccessToken)
 			}
 		}
 	}
@@ -813,6 +1014,8 @@ func RefreshAccountQuota(account *db.Account) error {
 					wait = 60 * time.Second
 				}
 				_ = db.SetAccountCooldown(account.Email, time.Now().Add(wait).Unix())
+			} else if apiErr.IsAccountBlocked() {
+				_ = db.UpdateAccountStatus(account.Email, "blocked", FormatBlockReasonTR(apiErr.Message))
 			} else if apiErr.IsAuthRevoked() {
 				_ = db.UpdateAccountStatus(account.Email, "reauth_required", apiErr.Error())
 			}
@@ -823,7 +1026,15 @@ func RefreshAccountQuota(account *db.Account) error {
 	if account.CooldownUntil > 0 {
 		_ = db.SetAccountCooldown(account.Email, 0)
 	}
-	if account.Status == "reauth_required" {
+
+	diagStatus, diagReason := classifyProjectDiagnostic(account.Tier, diag)
+	if diagStatus == "blocked" {
+		_ = db.UpdateAccountStatus(account.Email, "blocked", diagReason)
+	} else if diagStatus == "paid_disabled" {
+		_ = db.UpdateAccountStatus(account.Email, "paid_disabled", diagReason)
+	} else if isPaidTierName(account.Tier) && quota != nil && len(quota.Models) == 0 {
+		_ = db.UpdateAccountStatus(account.Email, "paid_disabled", "Sunucu bu hesap için kullanılabilir model döndürmedi (paid özellikler kapanmış olabilir)")
+	} else if account.Status == "reauth_required" || account.Status == "blocked" || account.Status == "paid_disabled" {
 		_ = db.UpdateAccountStatus(account.Email, "active", "")
 	}
 

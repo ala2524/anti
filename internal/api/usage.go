@@ -130,8 +130,14 @@ func FetchCLIUsage(ctx context.Context) ([]db.QuotaGroup, error) {
 
 	cmd := exec.CommandContext(runCtx, agyPath, "usage", "--json")
 	configureHiddenCmd(cmd)
+	var stderrBuf bytes.Buffer
+	cmd.Stderr = &stderrBuf
 	out, err := cmd.Output()
 	if err != nil {
+		errDetail := strings.TrimSpace(stderrBuf.String())
+		if errDetail != "" {
+			return nil, fmt.Errorf("run agy usage --json: %w (%s)", err, errDetail)
+		}
 		return nil, fmt.Errorf("run agy usage --json: %w", err)
 	}
 	return ParseCLIUsageJSON(out)
