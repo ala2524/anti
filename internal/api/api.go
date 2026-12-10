@@ -185,6 +185,8 @@ func FormatBlockReasonTR(raw string) string {
 	low := strings.ToLower(cleaned)
 	var prefix string
 	switch {
+	case strings.Contains(low, "validation_required") || (strings.Contains(low, "verify") && (strings.Contains(low, "url") || strings.Contains(low, "http"))):
+		prefix = "Hesap için tarayıcı doğrulaması gerekiyor"
 	case strings.Contains(low, "suspend") || strings.Contains(low, "ban") || strings.Contains(low, "violat") || strings.Contains(low, "disabled"):
 		prefix = "Hesap Antigravity tarafından askıya alınmış veya yasaklanmış"
 	case strings.Contains(low, "ineligible") || strings.Contains(low, "region") || strings.Contains(low, "country") || strings.Contains(low, "age"):
@@ -854,10 +856,12 @@ func fetchProjectDiagnostic(accessToken string) (*ProjectDiagnostic, error) {
 		Name string `json:"name"`
 	}
 	type ineligibleTier struct {
-		ReasonCode    string `json:"reasonCode"`
-		ReasonMessage string `json:"reasonMessage"`
-		TierID        string `json:"tierId"`
-		TierName      string `json:"tierName"`
+		ReasonCode        string `json:"reasonCode"`
+		ReasonMessage     string `json:"reasonMessage"`
+		ValidationURL     string `json:"validationUrl"`
+		ValidationMessage string `json:"validationMessage"`
+		TierID            string `json:"tierId"`
+		TierName          string `json:"tierName"`
 	}
 	var out struct {
 		Project         string           `json:"cloudaicompanionProject"`
@@ -885,8 +889,15 @@ func fetchProjectDiagnostic(accessToken string) (*ProjectDiagnostic, error) {
 		if r := strings.TrimSpace(it.ReasonCode); r != "" {
 			parts = append(parts, r)
 		}
-		if m := strings.TrimSpace(it.ReasonMessage); m != "" {
-			parts = append(parts, m)
+		rm := strings.TrimSpace(it.ReasonMessage)
+		if rm != "" {
+			parts = append(parts, rm)
+		}
+		if vm := strings.TrimSpace(it.ValidationMessage); vm != "" && vm != rm {
+			parts = append(parts, vm)
+		}
+		if vu := strings.TrimSpace(it.ValidationURL); vu != "" {
+			parts = append(parts, vu)
 		}
 		if len(parts) > 0 {
 			inelig = append(inelig, strings.Join(parts, ": "))

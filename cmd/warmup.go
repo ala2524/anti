@@ -182,6 +182,9 @@ func runWarmup(cmd *cobra.Command, args []string) error {
 	if baseCtx == nil {
 		baseCtx = context.Background()
 	}
+	if devSt := deviceCheckFn(baseCtx); !devSt.Verified {
+		return fmt.Errorf("device verification required before warmup (%s) — run: anti verify-device", devSt.Reason)
+	}
 	ctx, stopSignals := signal.NotifyContext(baseCtx, os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
 

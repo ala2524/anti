@@ -7,6 +7,7 @@ import {
   Copy,
   FileCode2,
   FolderOpen,
+  Globe,
   HardDrive,
   Loader2,
   RefreshCw,
@@ -59,6 +60,7 @@ interface PortablePageProps {
   onRefreshAccounts: () => void;
   onInstallPath: () => Promise<void>;
   onUninstallPath: () => Promise<void>;
+  onVerifyDevice: (force?: boolean) => void;
   onRunCommand: (opts: RunCommandOptions) => Promise<void>;
   onConfirm: (opts: ConfirmOptions) => void;
 }
@@ -71,6 +73,7 @@ const CHECK_LABELS: Record<string, string> = {
   IDE_DB: "Antigravity IDE Veritabanı",
   AGY_EXE: "Antigravity CLI (agy)",
   CLI_CREDS: "CLI Kimlik Deposu",
+  DEVICE_VERIFY: "Antigravity Cihaz Doğrulaması",
   IDE_EXE: "Antigravity IDE Uygulaması",
   ACCOUNTS: "Kayıtlı Hesap Sayısı",
 };
@@ -93,6 +96,7 @@ export function PortablePage({
   onRefreshAccounts,
   onInstallPath,
   onUninstallPath,
+  onVerifyDevice,
   onRunCommand,
   onConfirm,
 }: PortablePageProps) {
@@ -449,6 +453,167 @@ export function PortablePage({
                 </span>
               )}
             </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Priority 2 Card: Antigravity First-Time Device Verification */}
+      <Card
+        className={cn(
+          "border bg-surface transition-colors",
+          info?.device_verification?.needs_verification
+            ? "border-destructive/45 bg-destructive/5"
+            : "border-border",
+        )}
+      >
+        <CardHeader className="pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div
+                className={cn(
+                  "flex h-8 w-8 items-center justify-center rounded-lg border",
+                  info?.device_verification?.verified
+                    ? "border-success/30 bg-success/10 text-success"
+                    : !info?.device_verification?.agy_installed
+                      ? "border-destructive/30 bg-destructive/10 text-destructive"
+                      : "border-warning/30 bg-warning/10 text-warning",
+                )}
+              >
+                <Globe className="h-4 w-4" />
+              </div>
+              <div>
+                <CardTitle>
+                  Antigravity Cihaz Doğrulaması (İlk Giriş Onayı)
+                </CardTitle>
+                <CardDescription>
+                  Bu bilgisayarda{" "}
+                  <code className="rounded bg-surface-sunken px-1 py-0.5 text-[11px] font-medium text-foreground">
+                    agy login
+                  </code>{" "}
+                  ile cihaz onayı tamamlanmadan CLI geçişleri çalışmaz
+                </CardDescription>
+              </div>
+            </div>
+
+            {info?.device_verification ? (
+              <Badge
+                variant={
+                  info.device_verification.verified
+                    ? "success"
+                    : !info.device_verification.agy_installed
+                      ? "destructive"
+                      : "warning"
+                }
+                className="whitespace-nowrap"
+              >
+                {info.device_verification.verified
+                  ? "Doğrulandı"
+                  : !info.device_verification.agy_installed
+                    ? "agy Kurulu Değil"
+                    : "İlk Onay Gerekli"}
+              </Badge>
+            ) : null}
+          </div>
+        </CardHeader>
+
+        <CardContent className="space-y-3">
+          {loadingInfo && !info ? (
+            <Skeleton className="h-16 w-full" />
+          ) : info?.device_verification ? (
+            <>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <div className="rounded-md border border-border/80 bg-surface-sunken/70 p-2 text-xs">
+                  <span className="text-[10.5px] text-muted-foreground">
+                    Antigravity CLI (agy)
+                  </span>
+                  <p className="mt-0.5 font-medium text-foreground">
+                    {info.device_verification.agy_installed
+                      ? "Kurulu"
+                      : "Bulunamadı"}
+                  </p>
+                </div>
+                <div className="rounded-md border border-border/80 bg-surface-sunken/70 p-2 text-xs">
+                  <span className="text-[10.5px] text-muted-foreground">
+                    CLI Oturumu (agy login)
+                  </span>
+                  <p className="mt-0.5 font-medium text-foreground">
+                    {info.device_verification.cli_authenticated
+                      ? "Doğrulandı"
+                      : "Doğrulanmamış"}
+                  </p>
+                </div>
+                <div className="rounded-md border border-border/80 bg-surface-sunken/70 p-2 text-xs">
+                  <span className="text-[10.5px] text-muted-foreground">
+                    Cihaz Durumu (~/.gemini/antigravity)
+                  </span>
+                  <p className="mt-0.5 font-medium text-foreground">
+                    {info.device_verification.device_state_present ||
+                    info.device_verification.machine_marker
+                      ? "Hazır"
+                      : "İlk Onay Bekliyor"}
+                  </p>
+                </div>
+              </div>
+
+              {info.device_verification.reason ? (
+                <p className="text-xs text-destructive">
+                  {info.device_verification.reason}
+                </p>
+              ) : null}
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[11px] text-muted-foreground">
+                  {info.device_verification.verified
+                    ? "Cihazınız doğrulanmış durumda; CLI geçişleri doğrudan tarayıcı açmadan anında uygulanır."
+                    : "Aşağıdaki buton önce resmi tarayıcı giriş & cihaz onayını başlatır; ardından CLI geçişi otomatik açılır."}
+                </p>
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  {info.device_verification.needs_verification ? (
+                    <Button
+                      size="sm"
+                      disabled={
+                        runningCommand || !info.device_verification.agy_installed
+                      }
+                      onClick={() => onVerifyDevice(false)}
+                      className="gap-1.5"
+                    >
+                      <Globe className="h-3.5 w-3.5" />
+                      <span>Tarayıcıda Giriş &amp; Onay Başlat</span>
+                    </Button>
+                  ) : (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={runningCommand}
+                      onClick={() => onVerifyDevice(true)}
+                      className="gap-1.5"
+                    >
+                      <Globe className="h-3.5 w-3.5" />
+                      <span>Tekrar Doğrula (Tarayıcı)</span>
+                    </Button>
+                  )}
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={loadingInfo || loadingDoctor || runningCommand}
+                    onClick={() => {
+                      void onRefreshInfo();
+                      void loadDoctor();
+                    }}
+                    className="gap-1.5"
+                  >
+                    <RefreshCw
+                      className={cn("h-3.5 w-3.5", loadingInfo && "animate-spin")}
+                    />
+                    <span>Durumu Kontrol Et</span>
+                  </Button>
+                </div>
+              </div>
+            </>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              Cihaz doğrulama bilgisi alınamadı.
+            </p>
           )}
         </CardContent>
       </Card>

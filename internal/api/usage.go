@@ -5,14 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"os/exec"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
 	"github.com/ala2524/anti/internal/db"
+	"github.com/ala2524/anti/internal/process"
 )
 
 type agyUsagePayload struct {
@@ -80,40 +78,7 @@ func ParseCLIUsageJSON(raw []byte) ([]db.QuotaGroup, error) {
 }
 
 func findAgyBinary() string {
-	if p, err := exec.LookPath("agy"); err == nil && p != "" {
-		return p
-	}
-	home, _ := os.UserHomeDir()
-	var candidates []string
-	switch runtime.GOOS {
-	case "windows":
-		if local := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); local != "" {
-			candidates = append(candidates,
-				filepath.Join(local, "agy", "bin", "agy.exe"),
-				filepath.Join(local, "Programs", "agy", "agy.exe"),
-			)
-		}
-		if home != "" {
-			candidates = append(candidates,
-				filepath.Join(home, "AppData", "Local", "agy", "bin", "agy.exe"),
-				filepath.Join(home, ".local", "bin", "agy.exe"),
-			)
-		}
-	default:
-		if home != "" {
-			candidates = append(candidates,
-				filepath.Join(home, ".local", "bin", "agy"),
-				filepath.Join(home, "bin", "agy"),
-			)
-		}
-		candidates = append(candidates, "/usr/local/bin/agy", "/opt/homebrew/bin/agy")
-	}
-	for _, c := range candidates {
-		if st, err := os.Stat(c); err == nil && !st.IsDir() {
-			return c
-		}
-	}
-	return ""
+	return process.FindAgyExecutable()
 }
 
 // FetchCLIUsage executes `agy usage --json` to read live 5-hour and weekly quota limits.

@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ala2524/anti/internal/device"
 	"github.com/ala2524/anti/internal/process"
 	"github.com/ala2524/anti/internal/target"
 )
@@ -64,9 +65,10 @@ type InfoResponse struct {
 	ConfigPath    string             `json:"config_path"`
 	Config        PortableConfig     `json:"config"`
 	Files         []PortableFileInfo `json:"files"`
-	PathInstalled bool               `json:"path_installed"`
-	PathTargetDir string             `json:"path_target_dir,omitempty"`
-	PathSupported bool               `json:"path_supported"`
+	PathInstalled      bool               `json:"path_installed"`
+	PathTargetDir      string             `json:"path_target_dir,omitempty"`
+	PathSupported      bool               `json:"path_supported"`
+	DeviceVerification device.Status      `json:"device_verification"`
 }
 
 // CommandsResponse is returned by GET /api/commands.
@@ -200,6 +202,7 @@ type App struct {
 	ideStartFn      func() error
 	ideStopFn       func() error
 	ideWaitStartFn  func(time.Duration) process.IDEAppStatus
+	deviceCheckFn   func(context.Context) device.Status
 }
 
 func NewApp(cfg AppConfig) *App {
@@ -660,6 +663,7 @@ func (a *App) buildPortableFiles(root, dataDir string) []PortableFileInfo {
 
 func (a *App) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/info", a.handleInfo)
+	mux.HandleFunc("GET /api/device-status", a.handleDeviceStatus)
 	mux.HandleFunc("GET /api/commands", a.handleCommands)
 	mux.HandleFunc("GET /api/commands/{name}", a.handleCommandDetail)
 	mux.HandleFunc("GET /api/accounts", a.handleAccounts)
@@ -717,7 +721,24 @@ func (a *App) handleInfo(w http.ResponseWriter, r *http.Request) {
 		resp.PathTargetDir = resp.PortableRoot
 		resp.PathInstalled = isDirInUserPath(resp.PathTargetDir)
 	}
+	resp.DeviceVerification = a.getDeviceStatus(r.Context())
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (a *App) getDeviceStatus(ctx context.Context) device.Status {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if a.deviceCheckFn != nil {
+		return a.deviceCheckFn(checkCtx)
+	}
+	return device.Check(checkCtx)
+}
+
+func (a *App) handleDeviceStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, a.getDeviceStatus(r.Context()))
 }
 
 func (a *App) handleCommands(w http.ResponseWriter, r *http.Request) {

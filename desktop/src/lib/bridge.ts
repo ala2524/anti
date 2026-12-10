@@ -7,6 +7,7 @@ import type {
   CommandsResponse,
   ConfigUpdateRequest,
   ConfigUpdateResponse,
+  DeviceVerificationStatus,
   DoctorResponse,
   InfoResponse,
   JobEvent,
@@ -68,6 +69,10 @@ function parseJsonSafe<T>(raw: string): T | null {
 export const bridge = {
   getInfo(): Promise<InfoResponse> {
     return fetchJSON<InfoResponse>("/api/info");
+  },
+
+  getDeviceStatus(): Promise<DeviceVerificationStatus> {
+    return fetchJSON<DeviceVerificationStatus>("/api/device-status");
   },
 
   getCommands(refresh = false): Promise<CommandsResponse> {

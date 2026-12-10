@@ -194,19 +194,29 @@ func FindAgyExecutable() string {
 		}
 	}
 	if runtime.GOOS == "windows" {
+		if local := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); local != "" {
+			for _, name := range binNames {
+				candidates = append(candidates,
+					filepath.Join(local, "agy", "bin", name),
+					filepath.Join(local, "Programs", "agy", name),
+					filepath.Join(local, "Programs", "antigravity-cli", name),
+				)
+			}
+		}
+		if home != "" {
+			for _, name := range binNames {
+				candidates = append(candidates, filepath.Join(home, "AppData", "Local", "agy", "bin", name))
+			}
+		}
 		if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" {
 			for _, name := range binNames {
 				candidates = append(candidates, filepath.Join(appData, "npm", name))
 			}
 		}
-		if local := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); local != "" {
-			for _, name := range binNames {
-				candidates = append(candidates, filepath.Join(local, "Programs", "antigravity-cli", name))
-			}
-		}
 	} else {
 		candidates = append(candidates,
 			"/usr/local/bin/agy",
+			"/opt/homebrew/bin/agy",
 			"/usr/bin/agy",
 		)
 	}

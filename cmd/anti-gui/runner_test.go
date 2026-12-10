@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ala2524/anti/internal/device"
 	"github.com/ala2524/anti/internal/process"
 )
 
@@ -579,5 +580,69 @@ func TestAccountsTTLCacheAndPortableZipBackup(t *testing.T) {
 		if !names[required] {
 			t.Fatalf("expected %q in portable zip archive, got %v", required, names)
 		}
+	}
+}
+
+func TestDeviceStatusAndInfoEndpoints(t *testing.T) {
+	root := t.TempDir()
+	wantStatus := device.Status{
+		AgyInstalled:       true,
+		AgyPath:            `C:\Users\Test\AppData\Local\agy\bin\agy.exe`,
+		CLIAuthenticated:   false,
+		CredStorePresent:   false,
+		DeviceStatePresent: false,
+		Verified:           false,
+		NeedsVerification:  true,
+		Reason:             "Bu cihazda Antigravity CLI oturumu doğrulanmamış (ilk kez giriş ve tarayıcı onayı gerekli)",
+	}
+	app := &App{
+		portableRootOverride: root,
+		jobs:                 make(map[string]*Job),
+		deviceCheckFn: func(context.Context) device.Status {
+			return wantStatus
+		},
+	}
+	app.refreshPortableState()
+
+	mux := http.NewServeMux()
+	app.registerRoutes(mux)
+
+	// 1. GET /api/device-status returns unverified status.
+	reqDev := httptest.NewRequest(http.MethodGet, "/api/device-status", nil)
+	recDev := httptest.NewRecorder()
+	mux.ServeHTTP(recDev, reqDev)
+	if recDev.Code != http.StatusOK {
+		t.Fatalf("GET /api/device-status code=%d body=%s", recDev.Code, recDev.Body.String())
+	}
+	var gotDev device.Status
+	if err := json.Unmarshal(recDev.Body.Bytes(), &gotDev); err != nil {
+		t.Fatal(err)
+	}
+	if !gotDev.NeedsVerification || gotDev.Verified || gotDev.Reason != wantStatus.Reason {
+		t.Fatalf("unexpected /api/device-status payload: %+v", gotDev)
+	}
+
+	// 2. Flip hook -> GET /api/info embeds Verified=true inside device_verification.
+	wantStatus = device.Status{
+		AgyInstalled:       true,
+		AgyPath:            wantStatus.AgyPath,
+		CLIAuthenticated:   true,
+		CredStorePresent:   true,
+		DeviceStatePresent: true,
+		Verified:           true,
+		NeedsVerification:  false,
+	}
+	reqInfo := httptest.NewRequest(http.MethodGet, "/api/info", nil)
+	recInfo := httptest.NewRecorder()
+	mux.ServeHTTP(recInfo, reqInfo)
+	if recInfo.Code != http.StatusOK {
+		t.Fatalf("GET /api/info code=%d body=%s", recInfo.Code, recInfo.Body.String())
+	}
+	var gotInfo InfoResponse
+	if err := json.Unmarshal(recInfo.Body.Bytes(), &gotInfo); err != nil {
+		t.Fatal(err)
+	}
+	if !gotInfo.DeviceVerification.Verified || gotInfo.DeviceVerification.NeedsVerification {
+		t.Fatalf("unexpected /api/info device_verification: %+v", gotInfo.DeviceVerification)
 	}
 }

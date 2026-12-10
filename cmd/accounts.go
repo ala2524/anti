@@ -24,15 +24,17 @@ import (
 )
 
 var (
-	switchTarget      string
-	switchNoSync      bool
-	removeYes         bool
-	listJSON          bool
-	listLive          bool
-	registerTier        string
-	registerName        string
-	refreshAllSpacing   = 350 * time.Millisecond
+	switchTarget          string
+	switchNoSync          bool
+	switchSkipDeviceCheck bool
+	removeYes             bool
+	listJSON              bool
+	listLive              bool
+	registerTier          string
+	registerName          string
+	refreshAllSpacing     = 350 * time.Millisecond
 	validateEligibilityFn = api.CheckAccountEligibility
+	switchOneFn           = switchOne
 )
 
 func init() {
@@ -44,6 +46,7 @@ func init() {
 
 	switchCmd.Flags().StringVarP(&switchTarget, "target", "t", "all", "Apply account to target product(s) (agy|ide|all)")
 	switchCmd.Flags().BoolVar(&switchNoSync, "no-sync", false, "Skip live usage sync after switching CLI for instant response")
+	switchCmd.Flags().BoolVar(&switchSkipDeviceCheck, "skip-device-check", false, "Skip pre-switch Antigravity CLI device verification check")
 	_ = switchCmd.RegisterFlagCompletionFunc("target", func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 		return []string{"all", "ide", "agy"}, cobra.ShellCompDirectiveNoFileComp
 	})
@@ -787,7 +790,11 @@ var switchCmd = &cobra.Command{
 		if v, err := cmd.Flags().GetBool("no-sync"); err == nil {
 			noSync = v
 		}
-		return switchAccountToTargetWithOptions(acc, tgt, noSync)
+		skipDeviceCheck := switchSkipDeviceCheck
+		if v, err := cmd.Flags().GetBool("skip-device-check"); err == nil {
+			skipDeviceCheck = v
+		}
+		return switchAccountToTargetFull(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), cmd.InOrStdin(), acc, tgt, noSync, skipDeviceCheck)
 	},
 }
 
@@ -796,6 +803,10 @@ func switchAccountToTarget(acc *db.Account, tgt target.Target) error {
 }
 
 func switchAccountToTargetWithOptions(acc *db.Account, tgt target.Target, noSync bool) error {
+	return switchAccountToTargetFull(context.Background(), os.Stdout, os.Stderr, os.Stdin, acc, tgt, noSync, false)
+}
+
+func switchAccountToTargetFull(ctx context.Context, out, errOut io.Writer, in io.Reader, acc *db.Account, tgt target.Target, noSync bool, skipDeviceCheck bool) error {
 	if acc == nil {
 		return fmt.Errorf("account is nil")
 	}
@@ -824,13 +835,26 @@ func switchAccountToTargetWithOptions(acc *db.Account, tgt target.Target, noSync
 		}
 	}
 
+	usesV2DesktopFallback := tgt == target.IDE && paths.FindIDEStateDB() == "" && process.FindExecutable(target.IDE) != ""
+	if !skipDeviceCheck && (target.UsesCredentialStore(tgt) || usesV2DesktopFallback) {
+		importedEmail, err := ensureDeviceVerifiedForCLI(ctx, out, errOut, in)
+		if err != nil {
+			return err
+		}
+		if importedEmail != "" && strings.EqualFold(importedEmail, acc.Email) {
+			if reloaded, rErr := db.FindAccount(acc.Email); rErr == nil && reloaded != nil && reloaded.Token != nil {
+				acc = reloaded
+			}
+		}
+	}
+
 	fmt.Printf("Switching %s → %s\n", acc.Email, target.Label(tgt))
 	targets := target.Expand(tgt)
 	var errs []string
 	succeeded := 0
 	for _, t := range targets {
 		usedV2DesktopFallback := t == target.IDE && paths.FindIDEStateDB() == "" && process.FindExecutable(target.IDE) != ""
-		if err := switchOne(acc, t); err != nil {
+		if err := switchOneFn(acc, t); err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v", target.Label(t), err))
 			fmt.Printf("  ✗ %s: %v\n", target.Label(t), err)
 			continue

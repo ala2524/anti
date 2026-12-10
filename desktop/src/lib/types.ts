@@ -12,6 +12,19 @@ export interface PortableFileInfo {
   is_dir?: boolean;
 }
 
+export interface DeviceVerificationStatus {
+  agy_installed: boolean;
+  agy_path?: string;
+  cli_authenticated: boolean;
+  cred_store_present: boolean;
+  device_state_present: boolean;
+  machine_marker: boolean;
+  verified: boolean;
+  needs_verification: boolean;
+  reason?: string;
+  detail?: string;
+}
+
 export interface InfoResponse {
   gui_version: string;
   gui_commit: string;
@@ -29,6 +42,7 @@ export interface InfoResponse {
   path_installed: boolean;
   path_target_dir?: string;
   path_supported: boolean;
+  device_verification?: DeviceVerificationStatus;
 }
 
 export interface CommandSpec {

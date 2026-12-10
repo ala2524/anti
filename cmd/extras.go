@@ -420,6 +420,13 @@ var doctorCmd = &cobra.Command{
 			checks = append(checks, check{"cli_creds", false, true, detail})
 		}
 
+		devSt := deviceCheckFn(context.Background())
+		if devSt.Verified {
+			checks = append(checks, check{"device_verify", true, false, "verified (agy signed in & device state ready)"})
+		} else {
+			checks = append(checks, check{"device_verify", false, true, devSt.Reason + " — run: anti verify-device"})
+		}
+
 		if p := paths.FindExecutableForProduct("ide"); p != "" {
 			checks = append(checks, check{"ide_exe", true, false, p})
 		} else {

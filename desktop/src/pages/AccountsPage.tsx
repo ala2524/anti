@@ -59,6 +59,7 @@ import type {
   AccountTier,
   AppControlAction,
   AppStatusResponse,
+  DeviceVerificationStatus,
   QuotaBucket,
   RegisterAccountEntry,
 } from "@/lib/types";
@@ -71,12 +72,14 @@ interface AccountsPageProps {
   sortMode: AccountSortMode;
   onSortModeChange: (mode: AccountSortMode) => void;
   appStatus: AppStatusResponse | null;
+  deviceVerification?: DeviceVerificationStatus;
   appBusy: boolean;
   onControlApp: (action: AppControlAction) => void;
   loading: boolean;
   error: string | null;
   terminal: TerminalJobState;
   onReloadAccounts: (live?: boolean) => void;
+  onRefreshInfo?: () => void;
   onSetTier: (email: string, tier: AccountTier) => Promise<void>;
   onRegisterAccounts: (entries: RegisterAccountEntry[]) => Promise<void>;
   onQuickLoginEmail: (email: string) => void;
@@ -268,12 +271,14 @@ export function AccountsPage({
   sortMode,
   onSortModeChange,
   appStatus,
+  deviceVerification,
   appBusy,
   onControlApp,
   loading,
   error,
   terminal,
   onReloadAccounts,
+  onRefreshInfo,
   onSetTier,
   onRegisterAccounts,
   onQuickLoginEmail,
@@ -369,6 +374,9 @@ export function AccountsPage({
 
   const handleSwitch = (email: string, target: "agy" | "ide" | "all") => {
     const cliTarget = target === "agy" ? "cli" : target;
+    const needsDeviceVerify =
+      target !== "ide" && Boolean(deviceVerification?.needs_verification);
+
     const executeSwitch = () => {
       onSelectEmail(email);
       const flags: Record<string, unknown> = { target: cliTarget };
@@ -379,14 +387,29 @@ export function AccountsPage({
         command: "switch",
         args: [email],
         flags,
-        showOutputDrawer: target !== "agy",
+        showOutputDrawer: target !== "agy" || needsDeviceVerify,
         onDone: (code) => {
+          if (needsDeviceVerify) {
+            onRefreshInfo?.();
+          }
           if (code === 0 && target === "agy") {
             window.setTimeout(() => onReloadAccounts(true), 900);
           }
         },
       });
     };
+
+    if (needsDeviceVerify) {
+      onConfirm({
+        title: "Önce Cihaz Doğrulaması Gerekli",
+        description: `Bu cihazda Antigravity CLI ilk giriş & cihaz onayı henüz yapılmamış (${deviceVerification?.reason || "agy login gerekli"}). Devam ettiğinizde önce tarayıcıda resmi giriş ve cihaz onayı açılacak, ardından otomatik olarak ${email} hesabına geçiş yapılacaktır.`,
+        commandPreview: `anti switch ${email} --target ${cliTarget}${target === "agy" ? " --no-sync" : ""}`,
+        confirmLabel: "Tarayıcıda Doğrula ve Geçiş Yap",
+        variant: "default",
+        onConfirm: executeSwitch,
+      });
+      return;
+    }
 
     if (target !== "agy" && appStatus?.running) {
       onConfirm({

@@ -2,6 +2,7 @@ import * as React from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { CommandPalette } from "@/components/CommandPalette";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { DeviceVerifyBanner } from "@/components/DeviceVerifyBanner";
 import { LiveTerminal } from "@/components/LiveTerminal";
 import { PathAlertBanner } from "@/components/PathAlertBanner";
 import { Sidebar } from "@/components/Sidebar";
@@ -65,6 +66,7 @@ export default function App() {
   >(null);
 
   const [pathBannerDismissed, setPathBannerDismissed] = React.useState(false);
+  const [deviceBannerDismissed, setDeviceBannerDismissed] = React.useState(false);
   const [paletteOpen, setPaletteOpen] = React.useState(false);
   const [confirmState, setConfirmState] =
     React.useState<ConfirmOptions | null>(null);
@@ -474,24 +476,63 @@ export default function App() {
 
   const handleFastSwitchCLI = React.useCallback(
     (email: string) => {
-      setSelectedEmail(email);
-      setActiveTab("accounts");
+      const needsDeviceVerify = Boolean(
+        info?.device_verification?.needs_verification,
+      );
+      const executeFastSwitch = () => {
+        setSelectedEmail(email);
+        setActiveTab("accounts");
+        void runCliCommand({
+          command: "switch",
+          args: [email],
+          flags: { target: "cli", "no-sync": true },
+          showOutputDrawer: needsDeviceVerify,
+          onDone: (code) => {
+            if (needsDeviceVerify) {
+              void loadInfo();
+            }
+            if (code === 0) {
+              void loadAccounts(false);
+              window.setTimeout(() => {
+                void loadAccounts(true);
+              }, 900);
+            }
+          },
+        });
+      };
+
+      if (needsDeviceVerify) {
+        setConfirmState({
+          title: "Önce Cihaz Doğrulaması Gerekli",
+          description: `Bu bilgisayarda Antigravity CLI ilk giriş & cihaz onayı henüz yapılmamış (${info?.device_verification?.reason || "agy login gerekli"}). Önce tarayıcıda resmi onay penceresi açılacak, ardından otomatik olarak ${email} hesabına geçilecektir.`,
+          commandPreview: `anti switch ${email} --target cli --no-sync`,
+          confirmLabel: "Tarayıcıda Doğrula ve Geçiş Yap",
+          variant: "default",
+          onConfirm: executeFastSwitch,
+        });
+        return;
+      }
+
+      executeFastSwitch();
+    },
+    [info?.device_verification?.needs_verification, info?.device_verification?.reason, loadAccounts, loadInfo, runCliCommand],
+  );
+
+  const handleVerifyDevice = React.useCallback(
+    (force = false) => {
       void runCliCommand({
-        command: "switch",
-        args: [email],
-        flags: { target: "cli", "no-sync": true },
-        showOutputDrawer: false,
+        command: "verify-device",
+        flags: force ? { force: true } : undefined,
+        showOutputDrawer: true,
         onDone: (code) => {
+          void loadInfo();
           if (code === 0) {
             void loadAccounts(false);
-            window.setTimeout(() => {
-              void loadAccounts(true);
-            }, 900);
           }
         },
       });
     },
-    [loadAccounts, runCliCommand],
+    [loadAccounts, loadInfo, runCliCommand],
   );
 
   const handleQuickLoginEmail = React.useCallback(
@@ -779,6 +820,15 @@ export default function App() {
         onInstallPath={handleInstallPath}
       />
 
+      <DeviceVerifyBanner
+        status={info?.device_verification}
+        dismissed={deviceBannerDismissed}
+        runningCommand={terminal.status === "running"}
+        onDismiss={() => setDeviceBannerDismissed(true)}
+        onVerify={() => handleVerifyDevice(false)}
+        onRefresh={() => void loadInfo()}
+      />
+
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <Sidebar
           activeTab={activeTab}
@@ -811,6 +861,7 @@ export default function App() {
                 onRefreshAccounts={() => void loadAccounts()}
                 onInstallPath={handleInstallPath}
                 onUninstallPath={handleUninstallPath}
+                onVerifyDevice={handleVerifyDevice}
                 onRunCommand={runCliCommand}
                 onConfirm={setConfirmState}
               />
@@ -824,6 +875,7 @@ export default function App() {
                 sortMode={sortMode}
                 onSortModeChange={setSortMode}
                 appStatus={appStatus}
+                deviceVerification={info?.device_verification}
                 appBusy={appBusy}
                 onControlApp={handleControlApp}
                 loading={loadingAccounts}
@@ -833,6 +885,7 @@ export default function App() {
                   void loadAccounts(live);
                   void loadAppStatus();
                 }}
+                onRefreshInfo={() => void loadInfo()}
                 onSetTier={handleSetAccountTier}
                 onRegisterAccounts={handleRegisterAccounts}
                 onQuickLoginEmail={handleQuickLoginEmail}

@@ -554,7 +554,7 @@ func categorizeCommand(name string) string {
 		return "Geçiş & Kota"
 	case "alias", "unalias", "export", "import-backup":
 		return "Yedek & Takma Ad"
-	case "init", "doctor", "version":
+	case "init", "doctor", "version", "verify-device":
 		return "Sistem & Kurulum"
 	default:
 		return "Diğer Komutlar"
@@ -581,7 +581,7 @@ func isDangerousCommand(name string) bool {
 
 func isLongRunningCommand(name string) bool {
 	switch name {
-	case "watch", "login", "warmup":
+	case "watch", "login", "warmup", "verify-device":
 		return true
 	default:
 		return false

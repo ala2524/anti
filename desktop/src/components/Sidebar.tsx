@@ -154,11 +154,11 @@ export function Sidebar({
 
                   <span className="relative z-10 flex shrink-0 items-center gap-1">
                     {item.id === "setup" &&
-                    info?.path_supported &&
-                    !info.path_installed ? (
+                    ((info?.path_supported && !info.path_installed) ||
+                      Boolean(info?.device_verification?.needs_verification)) ? (
                       <span
                         className="h-2 w-2 rounded-full bg-warning"
-                        title="PATH kurulumu önerilir"
+                        title="PATH kurulumu veya ilk cihaz onayı gerekiyor"
                       />
                     ) : null}
                     {item.id === "accounts" && accounts.length > 0 ? (

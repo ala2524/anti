@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/ala2524/anti/internal/aliases"
 	"github.com/ala2524/anti/internal/api"
 	"github.com/ala2524/anti/internal/db"
+	"github.com/ala2524/anti/internal/device"
 	"github.com/ala2524/anti/internal/paths"
 	"github.com/ala2524/anti/internal/target"
 	"github.com/ala2524/anti/internal/version"
@@ -64,7 +66,17 @@ func resetRootCmdState() {
 	flagDataDir = ""
 	_ = switchCmd.Flags().Set("target", "all")
 	_ = switchCmd.Flags().Set("no-sync", "false")
+	_ = switchCmd.Flags().Set("skip-device-check", "false")
 	switchNoSync = false
+	switchSkipDeviceCheck = false
+	_ = verifyDeviceCmd.Flags().Set("check", "false")
+	_ = verifyDeviceCmd.Flags().Set("json", "false")
+	_ = verifyDeviceCmd.Flags().Set("force", "false")
+	_ = verifyDeviceCmd.Flags().Set("no-import", "false")
+	verifyCheckOnly = false
+	verifyJSON = false
+	verifyForce = false
+	verifyNoImport = false
 	_ = listCmd.Flags().Set("json", "false")
 	_ = listCmd.Flags().Set("live", "false")
 	_ = removeCmd.Flags().Set("yes", "false")
@@ -864,6 +876,7 @@ func TestWarmupDryRunPacingFailFastAndRestore(t *testing.T) {
 	origPick := warmupPickModelFn
 	origPrompt := warmupPromptFn
 	origSleep := warmupSleepFn
+	origDevCheck := deviceCheckFn
 	t.Cleanup(func() {
 		warmupReadCredFn = origRead
 		warmupWriteCredFn = origWrite
@@ -872,7 +885,11 @@ func TestWarmupDryRunPacingFailFastAndRestore(t *testing.T) {
 		warmupPickModelFn = origPick
 		warmupPromptFn = origPrompt
 		warmupSleepFn = origSleep
+		deviceCheckFn = origDevCheck
 	})
+	deviceCheckFn = func(context.Context) device.Status {
+		return device.Status{AgyInstalled: true, CLIAuthenticated: true, CredStorePresent: true, DeviceStatePresent: true, Verified: true}
+	}
 
 	tok := &db.Token{AccessToken: "orig-acc", RefreshToken: "orig-ref", ExpiryTimestamp: time.Now().Add(time.Hour).Unix()}
 	futureReset := time.Now().Add(48 * time.Hour).UTC().Format(time.RFC3339)
@@ -1183,5 +1200,167 @@ func TestOptimalSixBandRankingAndBlockExclusion(t *testing.T) {
 	valOut, _, valErr := executeRootWithOutput(t, "", "validate")
 	if valErr == nil || !strings.Contains(valOut, "BLOCKED") || !strings.Contains(valOut, "PAID DISABLED") {
 		t.Fatalf("expected validate to report BLOCKED & PAID DISABLED and fail on blocked count, err=%v out=%q", valErr, valOut)
+	}
+}
+
+func TestVerifyDeviceCheckAndRun(t *testing.T) {
+	isolateStoreEnv(t)
+
+	origCheck := deviceCheckFn
+	origVerify := deviceVerifyFn
+	origRead := deviceReadCredFn
+	origImport := deviceImportTokenFn
+	t.Cleanup(func() {
+		deviceCheckFn = origCheck
+		deviceVerifyFn = origVerify
+		deviceReadCredFn = origRead
+		deviceImportTokenFn = origImport
+	})
+
+	// 1. --check --json when unverified -> outputs JSON and exits with error.
+	deviceCheckFn = func(context.Context) device.Status {
+		return device.Status{
+			AgyInstalled:      true,
+			AgyPath:           "agy.exe",
+			Verified:          false,
+			NeedsVerification: true,
+			Reason:            "Bu cihazda Antigravity CLI oturumu doğrulanmamış",
+		}
+	}
+	out, _, err := executeRootWithOutput(t, "", "verify-device", "--check", "--json")
+	if err == nil || !strings.Contains(out, `"needs_verification": true`) {
+		t.Fatalf("expected --check --json error + JSON payload, err=%v out=%q", err, out)
+	}
+
+	// 2. Normal `verify-device` when already verified -> skips browser invocation.
+	verifyCalls := 0
+	deviceCheckFn = func(context.Context) device.Status {
+		return device.Status{
+			AgyInstalled:       true,
+			AgyPath:            "agy.exe",
+			CLIAuthenticated:   true,
+			CredStorePresent:   true,
+			DeviceStatePresent: true,
+			Verified:           true,
+			NeedsVerification:  false,
+		}
+	}
+	deviceVerifyFn = func(context.Context, io.Writer, io.Writer, io.Reader) error {
+		verifyCalls++
+		return nil
+	}
+	out, _, err = executeRootWithOutput(t, "", "verify-device")
+	if err != nil || verifyCalls != 0 || !strings.Contains(out, "zaten doğrulanmış") {
+		t.Fatalf("expected verified device to skip browser, calls=%d err=%v out=%q", verifyCalls, err, out)
+	}
+
+	// 3. --force runs browser verification even when already verified.
+	deviceReadCredFn = func() (*db.Token, error) {
+		return &db.Token{AccessToken: "a", RefreshToken: "r"}, nil
+	}
+	deviceImportTokenFn = func(_ *db.Token, _, _ string) (*db.Account, error) {
+		return &db.Account{Email: "verified@example.com"}, nil
+	}
+	out, _, err = executeRootWithOutput(t, "", "verify-device", "--force")
+	if err != nil || verifyCalls != 1 || !strings.Contains(out, "verified@example.com") {
+		t.Fatalf("expected --force to run browser verify & import account, calls=%d err=%v out=%q", verifyCalls, err, out)
+	}
+}
+
+func TestSwitchDeviceVerificationPreFlight(t *testing.T) {
+	isolateStoreEnv(t)
+	if err := db.EnsureStore(); err != nil {
+		t.Fatal(err)
+	}
+	tok := &db.Token{AccessToken: "target-a", RefreshToken: "target-r", ExpiryTimestamp: time.Now().Add(time.Hour).Unix()}
+	if err := db.UpsertAccount("target@example.com", "Target", "", tok, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	origCheck := deviceCheckFn
+	origVerify := deviceVerifyFn
+	origRead := deviceReadCredFn
+	origImport := deviceImportTokenFn
+	origSwitchOne := switchOneFn
+	t.Cleanup(func() {
+		deviceCheckFn = origCheck
+		deviceVerifyFn = origVerify
+		deviceReadCredFn = origRead
+		deviceImportTokenFn = origImport
+		switchOneFn = origSwitchOne
+	})
+
+	var events []string
+	switchOneFn = func(acc *db.Account, tgt target.Target) error {
+		events = append(events, "switch:"+acc.Email+":"+string(tgt))
+		return nil
+	}
+	deviceReadCredFn = func() (*db.Token, error) { return nil, fmt.Errorf("skip") }
+
+	// 1. Verified device skips browser verification and switches directly.
+	deviceCheckFn = func(context.Context) device.Status {
+		return device.Status{AgyInstalled: true, Verified: true}
+	}
+	deviceVerifyFn = func(context.Context, io.Writer, io.Writer, io.Reader) error {
+		events = append(events, "verify")
+		return nil
+	}
+	if _, _, err := executeRootWithOutput(t, "", "switch", "target@example.com", "--target", "cli", "--no-sync"); err != nil {
+		t.Fatalf("verified CLI switch failed: %v", err)
+	}
+	if len(events) != 1 || events[0] != "switch:target@example.com:agy" {
+		t.Fatalf("expected direct switch without verify, got events=%v", events)
+	}
+
+	// 2. Unverified device runs browser verification BEFORE switching to target@example.com.
+	events = nil
+	deviceCheckFn = func(context.Context) device.Status {
+		return device.Status{AgyInstalled: true, Verified: false, NeedsVerification: true, Reason: "ilk onay gerekli"}
+	}
+	out, _, err := executeRootWithOutput(t, "", "switch", "target@example.com", "--target", "cli", "--no-sync")
+	if err != nil {
+		t.Fatalf("unverified CLI switch with successful verification failed: %v\n%s", err, out)
+	}
+	if len(events) != 2 || events[0] != "verify" || events[1] != "switch:target@example.com:agy" {
+		t.Fatalf("expected [verify, switch], got events=%v", events)
+	}
+
+	// 3. Failed verification aborts switch cleanly.
+	events = nil
+	deviceVerifyFn = func(context.Context, io.Writer, io.Writer, io.Reader) error {
+		return fmt.Errorf("user closed browser")
+	}
+	if _, _, err := executeRootWithOutput(t, "", "switch", "target@example.com", "--target", "cli", "--no-sync"); err == nil {
+		t.Fatal("expected error when pre-flight device verification fails")
+	}
+	if len(events) != 0 {
+		t.Fatalf("expected switch not to execute when verify fails, got events=%v", events)
+	}
+
+	// 4. --skip-device-check bypasses pre-flight check.
+	events = nil
+	if _, _, err := executeRootWithOutput(t, "", "switch", "target@example.com", "--target", "cli", "--no-sync", "--skip-device-check"); err != nil {
+		t.Fatalf("--skip-device-check switch failed: %v", err)
+	}
+	if len(events) != 1 || events[0] != "switch:target@example.com:agy" {
+		t.Fatalf("expected direct switch with --skip-device-check, got events=%v", events)
+	}
+}
+
+func TestDoctorIncludesDeviceVerify(t *testing.T) {
+	isolateStoreEnv(t)
+	origCheck := deviceCheckFn
+	t.Cleanup(func() {
+		deviceCheckFn = origCheck
+	})
+	deviceCheckFn = func(context.Context) device.Status {
+		return device.Status{AgyInstalled: false, Verified: false, NeedsVerification: true, Reason: "agy yok"}
+	}
+	out, _, err := executeRootWithOutput(t, "", "doctor")
+	if err != nil {
+		t.Fatalf("doctor returned error on warn-only device check: %v", err)
+	}
+	if !strings.Contains(out, "DEVICE_VERIFY:") || !strings.Contains(out, "anti verify-device") {
+		t.Fatalf("expected DEVICE_VERIFY warning in doctor output:\n%s", out)
 	}
 }
