@@ -7,6 +7,7 @@ import {
   ChevronUp,
   Copy,
   Download,
+  EyeOff,
   Loader2,
   LogIn,
   Power,
@@ -81,6 +82,8 @@ interface AccountsPageProps {
   onQuickLoginEmail: (email: string) => void;
   onVerifyAccount: (account: AccountSummary) => void;
   onOpenGoogleService: (email: string, service: "one" | "gemini") => void;
+  incognitoLogin: boolean;
+  onToggleIncognito: () => void;
   sequentialLogin: {
     active: boolean;
     currentEmail: string | null;
@@ -203,6 +206,8 @@ export function AccountsPage({
   onQuickLoginEmail,
   onVerifyAccount,
   onOpenGoogleService,
+  incognitoLogin,
+  onToggleIncognito,
   sequentialLogin,
   onStartSequentialLogin,
   onCancelSequentialLogin,
@@ -214,10 +219,17 @@ export function AccountsPage({
   const [registerOpen, setRegisterOpen] = React.useState(false);
   const [tableExpanded, setTableExpanded] = React.useState(false);
   const [copiedOutput, setCopiedOutput] = React.useState(false);
+  const [copiedAuthUrl, setCopiedAuthUrl] = React.useState(false);
   const [warmupDismissed, setWarmupDismissed] = React.useState(false);
   const preRef = React.useRef<HTMLPreElement | null>(null);
   const runningCommand = terminal.status === "running";
   const isWarmupTerminal = isWarmupCommandLine(terminal.commandLine);
+  const oauthUrlInOutput = React.useMemo(() => {
+    const match = (terminal.output || "").match(
+      /https:\/\/accounts\.google\.com\/[^\s]+/,
+    );
+    return match?.[0] ?? null;
+  }, [terminal.output]);
 
   React.useEffect(() => {
     if (terminal.status === "running" && isWarmupTerminal) {
@@ -473,6 +485,15 @@ export function AccountsPage({
     }
   };
 
+  const handleCopyAuthUrl = async () => {
+    if (!oauthUrlInOutput) return;
+    const ok = await copyToClipboard(oauthUrlInOutput);
+    if (ok) {
+      setCopiedAuthUrl(true);
+      window.setTimeout(() => setCopiedAuthUrl(false), 1800);
+    }
+  };
+
   const terminalBadge =
     terminal.status === "running"
       ? { label: "Çalışıyor", variant: "default" as const }
@@ -502,16 +523,49 @@ export function AccountsPage({
                 size="sm"
                 disabled={runningCommand}
                 onClick={() =>
-                  runAndRefresh({ command: "login", showOutputDrawer: false })
+                  runAndRefresh({
+                    command: "login",
+                    flags: incognitoLogin ? { incognito: true } : undefined,
+                    showOutputDrawer: false,
+                  })
                 }
                 className="gap-1.5"
               >
                 <LogIn className="h-3.5 w-3.5" />
-                <span>Login (Yeni Hesap)</span>
+                <span>
+                  {incognitoLogin ? "Login (Gizli Pencere)" : "Login (Yeni Hesap)"}
+                </span>
               </Button>
             </TooltipTrigger>
             <TooltipContent>
-              [Orta Risk] Tarayıcı üzerinden Google OAuth girişi başlatır (anti login)
+              {incognitoLogin
+                ? "[Orta Risk] Chrome/Edge çoklu hesap (10 hesap) sınırına takılmamak için temiz Gizli Pencerede açar (anti login --incognito)"
+                : "[Orta Risk] Tarayıcı üzerinden Google OAuth girişi başlatır (anti login)"}
+            </TooltipContent>
+          </Tooltip>
+
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                size="sm"
+                variant={incognitoLogin ? "secondary" : "outline"}
+                aria-pressed={incognitoLogin}
+                onClick={onToggleIncognito}
+                className={cn(
+                  "gap-1.5 px-2.5",
+                  incognitoLogin &&
+                    "border-primary/50 bg-primary/15 text-primary hover:bg-primary/20",
+                )}
+              >
+                <EyeOff className="h-3.5 w-3.5" />
+                <span className="text-[11px]">
+                  {incognitoLogin ? "Gizli Pencere Açık" : "Gizli Pencere"}
+                </span>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent className="max-w-[260px]">
+              10+ Google hesabında oluşan &ldquo;çok fazla hesap açtınız&rdquo; hatasını aşmak için girişleri temiz Gizli / InPrivate pencerede açar (--incognito)
             </TooltipContent>
           </Tooltip>
 
@@ -661,6 +715,22 @@ export function AccountsPage({
                 >
                   <Square className="h-3 w-3" />
                   <span>Durdur</span>
+                </Button>
+              ) : null}
+
+              {oauthUrlInOutput ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => void handleCopyAuthUrl()}
+                  className="h-6 gap-1 px-2 text-[11px]"
+                >
+                  {copiedAuthUrl ? (
+                    <Check className="h-3 w-3 text-success" />
+                  ) : (
+                    <Copy className="h-3 w-3" />
+                  )}
+                  <span>{copiedAuthUrl ? "Link Kopyalandı" : "Giriş Linki"}</span>
                 </Button>
               ) : null}
 
@@ -935,6 +1005,7 @@ export function AccountsPage({
           onQuickLoginEmail={onQuickLoginEmail}
           onVerifyAccount={onVerifyAccount}
           onOpenGoogleService={onOpenGoogleService}
+          incognitoLogin={incognitoLogin}
         />
       ) : null}
 

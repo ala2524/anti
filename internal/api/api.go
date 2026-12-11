@@ -244,9 +244,10 @@ var (
 	urlUserInfoFn = getUrlUserInfo
 	urlQuotaFn    = getUrlQuota
 	urlProjectFn  = getUrlProject
-	oauthPorts    = []int{8888, 8889, 8890, 8891, 8892}
-	oauthTimeout  = 5 * time.Minute
-	browserOpenFn = openBrowser
+	oauthPorts             = []int{8888, 8889, 8890, 8891, 8892}
+	oauthTimeout           = 5 * time.Minute
+	browserOpenFn          = openBrowser
+	browserIncognitoOpenFn = openBrowserIncognito
 )
 
 // TokenResponse is a Google OAuth token response.
@@ -377,13 +378,25 @@ func generateOAuthState() (string, error) {
 	return hex.EncodeToString(buf), nil
 }
 
+// LoginOptions configures interactive Google OAuth login behavior.
+type LoginOptions struct {
+	LoginHint string
+	Incognito bool
+}
+
 // LoginInteractive runs a local OAuth callback server, opens the browser, and returns tokens + profile.
 func LoginInteractive(onURL func(authURL string)) (*TokenResponse, *UserInfo, error) {
-	return LoginInteractiveWithHint("", onURL)
+	return LoginInteractiveWithOptions(LoginOptions{}, onURL)
 }
 
 // LoginInteractiveWithHint runs a local OAuth callback server with an optional login_hint email pre-filled.
 func LoginInteractiveWithHint(loginHint string, onURL func(authURL string)) (*TokenResponse, *UserInfo, error) {
+	return LoginInteractiveWithOptions(LoginOptions{LoginHint: loginHint}, onURL)
+}
+
+// LoginInteractiveWithOptions runs a local OAuth callback server using LoginOptions (login_hint and incognito).
+func LoginInteractiveWithOptions(opts LoginOptions, onURL func(authURL string)) (*TokenResponse, *UserInfo, error) {
+	loginHint := opts.LoginHint
 	var ln net.Listener
 	var port int
 	var listenErr error
@@ -480,7 +493,11 @@ func LoginInteractiveWithHint(loginHint string, onURL func(authURL string)) (*To
 	if onURL != nil {
 		onURL(authURL)
 	}
-	_ = browserOpenFn(authURL)
+	if opts.Incognito {
+		_ = browserIncognitoOpenFn(authURL)
+	} else {
+		_ = browserOpenFn(authURL)
+	}
 
 	timer := time.NewTimer(oauthTimeout)
 	defer timer.Stop()
@@ -505,15 +522,20 @@ func LoginInteractiveWithHint(loginHint string, onURL func(authURL string)) (*To
 
 // LoginAndSave runs interactive OAuth and upserts the account into the standalone DB.
 func LoginAndSave(onURL func(string)) (*db.Account, error) {
-	return LoginAndSaveWithHint("", onURL)
+	return LoginAndSaveWithOptions(LoginOptions{}, onURL)
 }
 
 // LoginAndSaveWithHint runs interactive OAuth (with optional login_hint email) and upserts the account.
 func LoginAndSaveWithHint(loginHint string, onURL func(string)) (*db.Account, error) {
+	return LoginAndSaveWithOptions(LoginOptions{LoginHint: loginHint}, onURL)
+}
+
+// LoginAndSaveWithOptions runs interactive OAuth with LoginOptions and upserts the account into the standalone DB.
+func LoginAndSaveWithOptions(opts LoginOptions, onURL func(string)) (*db.Account, error) {
 	if err := db.EnsureStore(); err != nil {
 		return nil, err
 	}
-	tr, ui, err := LoginInteractiveWithHint(loginHint, onURL)
+	tr, ui, err := LoginInteractiveWithOptions(opts, onURL)
 	if err != nil {
 		return nil, err
 	}
@@ -999,6 +1021,16 @@ func OpenBrowserURL(rawURL string) error {
 		return fmt.Errorf("invalid browser URL")
 	}
 	return browserOpenFn(clean)
+}
+
+// OpenBrowserIncognitoURL validates and opens an HTTP(S) URL in an Incognito/Private browser window when possible.
+func OpenBrowserIncognitoURL(rawURL string) error {
+	clean := strings.TrimSpace(rawURL)
+	u, err := url.Parse(clean)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || strings.TrimSpace(u.Host) == "" {
+		return fmt.Errorf("invalid browser URL")
+	}
+	return browserIncognitoOpenFn(clean)
 }
 
 // CheckAccountEligibilityWithURL checks whether an authenticated account requires browser validation,

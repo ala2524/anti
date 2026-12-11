@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ala2524/anti/internal/api"
 	"github.com/ala2524/anti/internal/db"
 	"github.com/ala2524/anti/internal/device"
 	"github.com/ala2524/anti/internal/process"
@@ -162,5 +163,43 @@ func TestVerifyDeviceOpenIDEGuard(t *testing.T) {
 	}
 	if got := strings.Join(order, ","); got != "kill,verify,start" {
 		t.Fatalf("call order = %q, want kill,verify,start (out=%s)", got, outRestart)
+	}
+}
+
+func TestLoginIncognitoFlag(t *testing.T) {
+	isolateStoreEnv(t)
+
+	origOptsFn := loginAndSaveWithOptionsFn
+	origHintFn := loginAndSaveWithHintFn
+	t.Cleanup(func() {
+		loginAndSaveWithOptionsFn = origOptsFn
+		loginAndSaveWithHintFn = origHintFn
+		loginEmailHint = ""
+		loginTierTag = ""
+		loginIncognito = false
+		for _, name := range []string{"email", "tier", "incognito"} {
+			if f := loginCmd.Flags().Lookup(name); f != nil {
+				f.Changed = false
+				if name == "incognito" {
+					_ = f.Value.Set("false")
+				} else {
+					_ = f.Value.Set("")
+				}
+			}
+		}
+	})
+
+	var gotOpts api.LoginOptions
+	loginAndSaveWithOptionsFn = func(opts api.LoginOptions, onURL func(string)) (*db.Account, error) {
+		gotOpts = opts
+		return &db.Account{Email: opts.LoginHint}, nil
+	}
+
+	out, _, err := executeRootWithOutput(t, "", "login", "muro@example.com", "--incognito")
+	if err != nil {
+		t.Fatalf("login --incognito failed: %v (out=%q)", err, out)
+	}
+	if !gotOpts.Incognito || gotOpts.LoginHint != "muro@example.com" {
+		t.Fatalf("unexpected LoginOptions: %+v", gotOpts)
 	}
 }

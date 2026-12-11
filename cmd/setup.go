@@ -15,13 +15,16 @@ import (
 var (
 	loginEmailHint string
 	loginTierTag   string
+	loginIncognito bool
 
-	loginAndSaveWithHintFn = api.LoginAndSaveWithHint
+	loginAndSaveWithHintFn    = api.LoginAndSaveWithHint
+	loginAndSaveWithOptionsFn = api.LoginAndSaveWithOptions
 )
 
 func init() {
 	loginCmd.Flags().StringVar(&loginEmailHint, "email", "", "Pre-fill Google login screen with this email (login_hint)")
 	loginCmd.Flags().StringVar(&loginTierTag, "tier", "", "Assign plan tier after login (ultra|pro|student|plus|free)")
+	loginCmd.Flags().BoolVar(&loginIncognito, "incognito", false, "Open Google OAuth in a clean Incognito/InPrivate browser window (bypasses Chrome 10-account limit)")
 	RootCmd.AddCommand(initCmd)
 	RootCmd.AddCommand(loginCmd)
 	RootCmd.AddCommand(importIDECmd)
@@ -73,17 +76,36 @@ var loginCmd = &cobra.Command{
 		if v, err := cmd.Flags().GetString("tier"); err == nil {
 			tierTag = v
 		}
+		incognitoVal := loginIncognito
+		if f := cmd.Flags().Lookup("incognito"); f != nil && f.Changed {
+			if v, err := cmd.Flags().GetBool("incognito"); err == nil {
+				incognitoVal = v
+			}
+		}
 		normTier, err := db.NormalizeTier(tierTag)
 		if err != nil {
 			return err
 		}
 
-		fmt.Println("Starting Google OAuth login…")
-		acc, err := loginAndSaveWithHintFn(emailHint, func(u string) {
+		if incognitoVal {
+			fmt.Println("Starting Google OAuth login in Incognito/InPrivate window…")
+		} else {
+			fmt.Println("Starting Google OAuth login…")
+		}
+		onURL := func(u string) {
 			fmt.Println("Open this URL if the browser does not open:")
 			fmt.Println(u)
 			fmt.Println()
-		})
+		}
+		var acc *db.Account
+		if incognitoVal {
+			acc, err = loginAndSaveWithOptionsFn(api.LoginOptions{
+				LoginHint: emailHint,
+				Incognito: true,
+			}, onURL)
+		} else {
+			acc, err = loginAndSaveWithHintFn(emailHint, onURL)
+		}
 		if err != nil {
 			return err
 		}

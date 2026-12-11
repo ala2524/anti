@@ -36,6 +36,7 @@ func saveAPIHooks(t *testing.T) {
 	origPorts := oauthPorts
 	origTimeout := oauthTimeout
 	origBrowser := browserOpenFn
+	origIncog := browserIncognitoOpenFn
 	t.Cleanup(func() {
 		urlTokenFn = origToken
 		urlAuthFn = origAuth
@@ -45,6 +46,7 @@ func saveAPIHooks(t *testing.T) {
 		oauthPorts = origPorts
 		oauthTimeout = origTimeout
 		browserOpenFn = origBrowser
+		browserIncognitoOpenFn = origIncog
 	})
 }
 
@@ -758,5 +760,37 @@ func TestValidationRequiredAndAccountChooser(t *testing.T) {
 	recovered, _ := db.FindAccount("verifyme@example.com")
 	if recovered.Status != "active" || recovered.ValidationURL != "" {
 		t.Fatalf("expected active with cleared ValidationURL, got status=%q url=%q", recovered.Status, recovered.ValidationURL)
+	}
+}
+
+func TestIncognitoBrowserRouting(t *testing.T) {
+	saveAPIHooks(t)
+
+	var normalCalled, incogCalled string
+	browserOpenFn = func(u string) error {
+		normalCalled = u
+		return nil
+	}
+	browserIncognitoOpenFn = func(u string) error {
+		incogCalled = u
+		return nil
+	}
+
+	if err := OpenBrowserIncognitoURL("file:///C:/Windows/calc.exe"); err == nil {
+		t.Fatal("expected non-http scheme rejection")
+	}
+	if err := OpenBrowserIncognitoURL("https://accounts.google.com/ServiceLogin"); err != nil {
+		t.Fatalf("OpenBrowserIncognitoURL failed: %v", err)
+	}
+	if incogCalled == "" || normalCalled != "" {
+		t.Fatalf("expected incognito opener only, got normal=%q incog=%q", normalCalled, incogCalled)
+	}
+
+	// Verify LoginInteractiveWithOptions with Incognito routes through browserIncognitoOpenFn.
+	incogCalled = ""
+	oauthTimeout = 60 * time.Millisecond
+	_, _, _ = LoginInteractiveWithOptions(LoginOptions{LoginHint: "incog@example.com", Incognito: true}, nil)
+	if !strings.Contains(incogCalled, "login_hint=incog%40example.com") {
+		t.Fatalf("expected LoginInteractiveWithOptions to call incognito browser with login_hint, got %q", incogCalled)
 	}
 }

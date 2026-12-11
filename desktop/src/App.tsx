@@ -55,6 +55,8 @@ export default function App() {
   const [accountsError, setAccountsError] = React.useState<string | null>(null);
   const [selectedEmail, setSelectedEmail] = React.useState<string | null>(null);
   const [sortMode, setSortMode] = React.useState<AccountSortMode>("recommended");
+  const [incognitoLogin, setIncognitoLogin] = React.useState(false);
+  const autoIncognitoInitRef = React.useRef(false);
 
   const [appStatus, setAppStatus] = React.useState<AppStatusResponse | null>(null);
   const [appBusy, setAppBusy] = React.useState(false);
@@ -123,6 +125,15 @@ export default function App() {
       const list = res.accounts ?? [];
       setAccounts(list);
       setAccountsError(res.error ? res.error : null);
+      if (!autoIncognitoInitRef.current && list.length > 0) {
+        autoIncognitoInitRef.current = true;
+        const loggedCount = list.filter(
+          (a) => getAccountAuthState(a) !== "pending_login",
+        ).length;
+        if (loggedCount >= 9) {
+          setIncognitoLogin(true);
+        }
+      }
       setSelectedEmail((prev) => {
         if (prev && list.some((a) => a.email === prev)) {
           return prev;
@@ -574,6 +585,7 @@ export default function App() {
           await bridge.openExternalUrl(acc.validation_url, {
             email: acc.email,
             accountChooser: true,
+            incognito: incognitoLogin,
           });
           toast({
             title: "Tarayıcı doğrulaması açıldı",
@@ -593,6 +605,7 @@ export default function App() {
       await runCliCommand({
         command: "verify-account",
         args: [acc.email],
+        flags: incognitoLogin ? { incognito: true } : undefined,
         showOutputDrawer: false,
         onDone: (code) => {
           if (code === 0) {
@@ -601,7 +614,7 @@ export default function App() {
         },
       });
     },
-    [loadAccounts, runCliCommand, toast],
+    [incognitoLogin, loadAccounts, runCliCommand, toast],
   );
 
   const handleOpenGoogleService = React.useCallback(
@@ -781,6 +794,7 @@ export default function App() {
       void runCliCommand({
         command: "login",
         args: [email],
+        flags: incognitoLogin ? { incognito: true } : undefined,
         showOutputDrawer: true,
         onDone: (code) => {
           if (code === 0) {
@@ -789,7 +803,7 @@ export default function App() {
         },
       });
     },
-    [loadAccounts, runCliCommand],
+    [incognitoLogin, loadAccounts, runCliCommand],
   );
 
   const handleRegisterAccounts = React.useCallback(
@@ -864,6 +878,7 @@ export default function App() {
         void runCliCommand({
           command: "login",
           args: [email],
+          flags: incognitoLogin ? { incognito: true } : undefined,
           showOutputDrawer: true,
           onDone: (code) => {
             if (code === 0) {
@@ -879,7 +894,7 @@ export default function App() {
 
       runNext(0);
     },
-    [loadAccounts, runCliCommand, toast],
+    [incognitoLogin, loadAccounts, runCliCommand, toast],
   );
 
   const handleClearTerminal = React.useCallback(() => {
@@ -1256,6 +1271,8 @@ export default function App() {
                 onQuickLoginEmail={handleQuickLoginEmail}
                 onVerifyAccount={handleVerifyAccount}
                 onOpenGoogleService={handleOpenGoogleService}
+                incognitoLogin={incognitoLogin}
+                onToggleIncognito={() => setIncognitoLogin((prev) => !prev)}
                 sequentialLogin={sequentialLogin}
                 onStartSequentialLogin={handleStartSequentialLogin}
                 onCancelSequentialLogin={handleCancelSequentialLogin}
@@ -1336,6 +1353,7 @@ export default function App() {
           setActiveTab("accounts");
           void runCliCommand({
             command: "login",
+            flags: incognitoLogin ? { incognito: true } : undefined,
             showOutputDrawer: true,
             onDone: (code) => {
               if (code === 0) {

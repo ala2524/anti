@@ -54,6 +54,7 @@ export interface AccountAnalyticsPanelProps {
   onQuickLoginEmail: (email: string) => void;
   onVerifyAccount: (account: AccountSummary) => void;
   onOpenGoogleService: (email: string, service: "one" | "gemini") => void;
+  incognitoLogin?: boolean;
 }
 
 function quotaTone(pct: number | null): {
@@ -383,6 +384,7 @@ export function AccountAnalyticsPanel({
   onQuickLoginEmail,
   onVerifyAccount,
   onOpenGoogleService,
+  incognitoLogin = false,
 }: AccountAnalyticsPanelProps) {
   const [modelsExpanded, setModelsExpanded] = React.useState(false);
 
@@ -840,7 +842,9 @@ export function AccountAnalyticsPanel({
               className="h-7 gap-1.5 px-2.5 text-[11px]"
             >
               <LogIn className="h-3.5 w-3.5" />
-              <span>Google ile Giriş Yap</span>
+              <span>
+                {incognitoLogin ? "Gizli Pencerede Giriş Yap" : "Google ile Giriş Yap"}
+              </span>
             </Button>
           </div>
         ) : null}
@@ -864,7 +868,9 @@ export function AccountAnalyticsPanel({
               className="gap-1.5"
             >
               <LogIn className="h-3.5 w-3.5" />
-              <span>Google ile Giriş Yap</span>
+              <span>
+                {incognitoLogin ? "Gizli Pencerede Giriş Yap" : "Google ile Giriş Yap"}
+              </span>
             </Button>
           </div>
         ) : null}

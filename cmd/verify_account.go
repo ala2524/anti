@@ -10,14 +10,17 @@ import (
 )
 
 var (
-	verifyAccountNoOpen bool
-	verifyAccountCheck  bool
-	openBrowserURLFn    = api.OpenBrowserURL
+	verifyAccountNoOpen    bool
+	verifyAccountCheck     bool
+	verifyAccountIncognito bool
+	openBrowserURLFn       = api.OpenBrowserURL
+	openBrowserIncognitoFn = api.OpenBrowserIncognitoURL
 )
 
 func init() {
 	verifyAccountCmd.Flags().BoolVar(&verifyAccountNoOpen, "no-open", false, "Print the targeted AccountChooser URL without opening the browser")
 	verifyAccountCmd.Flags().BoolVar(&verifyAccountCheck, "check", false, "Only check live eligibility status without opening browser verification")
+	verifyAccountCmd.Flags().BoolVar(&verifyAccountIncognito, "incognito", false, "Open verification URL in a clean Incognito/InPrivate browser window")
 	RootCmd.AddCommand(verifyAccountCmd)
 }
 
@@ -35,6 +38,12 @@ var verifyAccountCmd = &cobra.Command{
 		checkOnly := verifyAccountCheck
 		if v, err := cmd.Flags().GetBool("check"); err == nil {
 			checkOnly = v
+		}
+		incognitoVal := verifyAccountIncognito
+		if f := cmd.Flags().Lookup("incognito"); f != nil && f.Changed {
+			if v, err := cmd.Flags().GetBool("incognito"); err == nil {
+				incognitoVal = v
+			}
 		}
 
 		acc, err := findAccount(args[0])
@@ -72,7 +81,11 @@ var verifyAccountCmd = &cobra.Command{
 			if checkOnly || noOpen {
 				return nil
 			}
-			if err := openBrowserURLFn(targetedURL); err != nil {
+			openFn := openBrowserURLFn
+			if incognitoVal {
+				openFn = openBrowserIncognitoFn
+			}
+			if err := openFn(targetedURL); err != nil {
 				return fmt.Errorf("open verification URL in browser: %w", err)
 			}
 			fmt.Fprintf(out, "✓ Tarayıcı açıldı. Doğrulamayı tamamladıktan sonra `anti refresh %s` veya `anti validate` çalıştırın.\n", acc.Email)

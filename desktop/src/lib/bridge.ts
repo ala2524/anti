@@ -148,7 +148,7 @@ export const bridge = {
 
   openExternalUrl(
     url: string,
-    opts?: { email?: string; accountChooser?: boolean },
+    opts?: { email?: string; accountChooser?: boolean; incognito?: boolean },
   ): Promise<{ opened: string }> {
     return fetchJSON<{ opened: string }>("/api/open-url", {
       method: "POST",
@@ -156,6 +156,7 @@ export const bridge = {
         url,
         email: opts?.email,
         account_chooser: opts?.accountChooser ?? false,
+        incognito: opts?.incognito ?? false,
       }),
     });
   },

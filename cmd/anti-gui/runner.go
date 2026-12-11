@@ -1316,6 +1316,7 @@ func (a *App) handleOpenURL(w http.ResponseWriter, r *http.Request) {
 		URL            string `json:"url"`
 		Email          string `json:"email,omitempty"`
 		AccountChooser bool   `json:"account_chooser,omitempty"`
+		Incognito      bool   `json:"incognito,omitempty"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
@@ -1332,7 +1333,11 @@ func (a *App) handleOpenURL(w http.ResponseWriter, r *http.Request) {
 	}
 	opener := a.openBrowserFn
 	if opener == nil {
-		opener = api.OpenBrowserURL
+		if body.Incognito {
+			opener = api.OpenBrowserIncognitoURL
+		} else {
+			opener = api.OpenBrowserURL
+		}
 	}
 	if err := opener(finalURL); err != nil {
 		writeError(w, http.StatusInternalServerError, "tarayıcı açılamadı: "+err.Error())
