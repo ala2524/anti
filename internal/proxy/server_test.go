@@ -705,3 +705,65 @@ func TestProxyComboModelsAndMultiProviderFailover(t *testing.T) {
 		t.Fatalf("expected 2 codex workspace attempts + 1 deepseek fallback, got %v", mock.calls)
 	}
 }
+
+func TestSmartOrchestrateComplexityAndQuotaDownshift(t *testing.T) {
+	ClearStickyChoices()
+	t.Cleanup(ClearStickyChoices)
+
+	steps := []db.ComboStep{
+		{ProviderID: "codex", Model: "gpt-6.3-astra"},
+		{ProviderID: "codex", Model: "gpt-6.2-sol"},
+		{ProviderID: "codex", Model: "gpt-6.1-terra"},
+		{ProviderID: "codex", Model: "gpt-6-luna"},
+		{ProviderID: "deepseek", Model: "deepseek-v4-pro"},
+	}
+
+	mkConn := func(pct int) []db.ProviderConnection {
+		return []db.ProviderConnection{{
+			ID:         "c-codex",
+			ProviderID: "codex",
+			Enabled:    true,
+			Workspaces: []db.WorkspaceInfo{{
+				ID:      "ws-1",
+				Enabled: true,
+				Quota: &db.Quota{
+					UsageGroups: []db.QuotaGroup{{
+						Name:    "Codex",
+						Buckets: []db.QuotaBucket{{ID: "codex_5h", Window: "5h", RemainingPct: pct}},
+					}},
+				},
+			}},
+		}}
+	}
+
+	key := &db.APIKeyRecord{ID: "k-smart", RoutingMode: "sticky_drain"}
+
+	// 1. Short/simple prompt -> picks cheapest model (gpt-6-luna)
+	lightBody := []byte(`{"model":"combo/coding-pro","messages":[{"role":"user","content":"Merhaba, şu değişken adını kısaca çevir"}]}`)
+	lightOrder := OrderComboStepsForSmartOrchestration(steps, lightBody, mkConn(90), key)
+	if lightOrder[0].Model != "gpt-6-luna" {
+		t.Fatalf("expected light prompt to pick gpt-6-luna, got %s", lightOrder[0].Model)
+	}
+	if lightOrder[len(lightOrder)-1].ProviderID != "deepseek" {
+		t.Fatalf("expected cross-provider fallback preserved at end, got %#v", lightOrder)
+	}
+
+	// 2. Heavy architecture/refactor prompt with healthy 90% quota -> picks flagship (gpt-6.3-astra)
+	heavyBody := []byte(`{"model":"combo/coding-pro","reasoning_effort":"high","messages":[{"role":"user","content":"Design a distributed concurrency architecture and refactor this security migration plan with root cause analysis."}]}`)
+	heavyOrder := OrderComboStepsForSmartOrchestration(steps, heavyBody, mkConn(90), key)
+	if heavyOrder[0].Model != "gpt-6.3-astra" {
+		t.Fatalf("expected heavy prompt at 90%% quota to pick gpt-6.3-astra, got %s", heavyOrder[0].Model)
+	}
+
+	// 3. Same heavy prompt when remaining quota drops to 30% (<40%) -> automatically downshifts to balanced (gpt-6.2-sol)
+	downshiftOrder := OrderComboStepsForSmartOrchestration(steps, heavyBody, mkConn(30), key)
+	if downshiftOrder[0].Model != "gpt-6.2-sol" {
+		t.Fatalf("expected quota < 40%% downshift to gpt-6.2-sol, got %s", downshiftOrder[0].Model)
+	}
+
+	// 4. Same heavy prompt when remaining quota drops to 20% (<25%) -> downshifts to light (gpt-6-luna)
+	lowQuotaOrder := OrderComboStepsForSmartOrchestration(steps, heavyBody, mkConn(20), key)
+	if lowQuotaOrder[0].Model != "gpt-6-luna" {
+		t.Fatalf("expected quota < 25%% downshift to gpt-6-luna, got %s", lowQuotaOrder[0].Model)
+	}
+}

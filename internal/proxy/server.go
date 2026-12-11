@@ -393,7 +393,11 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 		}
 		allowFailover = true
 		var skipReasons []string
-		for _, step := range combo.Steps {
+		orderedSteps := combo.Steps
+		if strings.EqualFold(strings.TrimSpace(combo.Strategy), "smart_orchestrate") {
+			orderedSteps = OrderComboStepsForSmartOrchestration(combo.Steps, rawBody, conns, key)
+		}
+		for _, step := range orderedSteps {
 			if len(key.AllowedProviders) > 0 && !containsStrFold(key.AllowedProviders, step.ProviderID) {
 				continue
 			}

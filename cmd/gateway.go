@@ -126,7 +126,7 @@ func init() {
 
 	comboCreateCmd.Flags().StringVar(&comboCreateName, "name", "", "Combo name (exposed as combo/<name>, required)")
 	comboCreateCmd.Flags().StringVar(&comboCreateSteps, "steps", "", "Comma-separated provider/model steps (e.g. codex/gpt-5.6-sol,deepseek/deepseek-chat)")
-	comboCreateCmd.Flags().StringVar(&comboCreateStrategy, "strategy", "priority_fallback", "Combo strategy (priority_fallback)")
+	comboCreateCmd.Flags().StringVar(&comboCreateStrategy, "strategy", "smart_orchestrate", "Combo strategy (smart_orchestrate|priority_fallback)")
 	comboCreateCmd.Flags().StringVar(&comboCreateDesc, "desc", "", "Optional description")
 	comboCmd.AddCommand(comboCreateCmd)
 	comboListCmd.Flags().BoolVar(&comboListJSON, "json", false, "Output combos as JSON")

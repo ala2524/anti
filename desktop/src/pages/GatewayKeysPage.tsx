@@ -15,6 +15,7 @@ import {
   Search,
   Server,
   ShieldCheck,
+  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
@@ -116,6 +117,7 @@ export function GatewayKeysPage({
 
   const [comboName, setComboName] = React.useState("");
   const [comboDesc, setComboDesc] = React.useState("");
+  const [comboStrategy, setComboStrategy] = React.useState<"smart_orchestrate" | "priority_fallback">("smart_orchestrate");
   const [comboSteps, setComboSteps] = React.useState<GatewayComboStep[]>([]);
   const [comboProviderFilter, setComboProviderFilter] = React.useState<string>("all");
   const [comboModelQuery, setComboModelQuery] = React.useState("");
@@ -223,6 +225,47 @@ export function GatewayKeysPage({
     setCustomStepModel("");
   };
 
+  const applyRecommendedSmartChain = () => {
+    const preferredOrder = [
+      "gpt-6.3-astra",
+      "gpt-6.2-astra",
+      "gpt-6.2-sol",
+      "gpt-6.1-terra",
+      "gpt-6-luna",
+    ];
+    const next: GatewayComboStep[] = [];
+    const codexEntry = availableCatalog.find((e) => e.providerId === "codex");
+    if (codexEntry) {
+      for (const m of preferredOrder) {
+        if (
+          codexEntry.models.some((cm) => cm.toLowerCase() === m) &&
+          !next.some((s) => s.model === m)
+        ) {
+          // Pick only one astra flagship if both 6.3 and 6.2 exist
+          if (m === "gpt-6.2-astra" && next.some((s) => s.model === "gpt-6.3-astra")) {
+            continue;
+          }
+          next.push({ provider_id: "codex", model: m });
+        }
+      }
+      if (next.length === 0) {
+        for (const m of codexEntry.models.slice(0, 4)) {
+          next.push({ provider_id: "codex", model: m });
+        }
+      }
+    }
+    for (const entry of availableCatalog) {
+      if (entry.providerId !== "codex" && entry.connected && entry.models.length > 0) {
+        next.push({ provider_id: entry.providerId, model: entry.models[0] });
+      }
+    }
+    if (!comboName.trim()) {
+      setComboName("coding-pro");
+    }
+    setComboStrategy("smart_orchestrate");
+    setComboSteps(next);
+  };
+
   React.useEffect(() => {
     if (proxyStatus?.port) {
       setPortInput(proxyStatus.port);
@@ -305,7 +348,7 @@ export function GatewayKeysPage({
     await onCreateCombo({
       name: comboName.trim(),
       description: comboDesc.trim() || undefined,
-      strategy: "priority_fallback",
+      strategy: comboStrategy,
       steps: comboSteps,
     });
     setComboName("");
@@ -696,12 +739,12 @@ export function GatewayKeysPage({
             Combo&apos;lar — 9Router Tarzı Model Zincirleri ({combos.length})
           </CardTitle>
           <CardDescription className="text-xs">
-            İstemcide tek bir model adı (ör. <code>combo/coding-pro</code>) seçin; arka planda önce 5 Codex çalışma alanınız kademeli tüketilsin, hepsi dolarsa sıradaki modele veya yedek sağlayıcıya (DeepSeek / OpenRouter / Ollama) kesintisiz geçilsin.
+            <strong>Tek bir combo</strong> (ör. <code>combo/coding-pro</code>) oluşturmanız yeterli; <strong>Akıllı Orkestrasyon</strong> modu isteğin zorluğuna ve kalan kotaya göre hafif (<code>luna</code>), orta (<code>sol</code>/<code>terra</code>) veya ağır (<code>astra</code>) modeli otomatik seçer ve kota dolarsa sonraki workspace/yedek sağlayıcıya geçer.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3 text-xs">
           <form onSubmit={(e) => void handleSubmitCombo(e)} className="space-y-3">
-            <div className="grid gap-2.5 sm:grid-cols-3">
+            <div className="grid gap-2.5 sm:grid-cols-4">
               <div className="space-y-1">
                 <label className="font-medium text-foreground">Combo Adı *</label>
                 <input
@@ -711,6 +754,21 @@ export function GatewayKeysPage({
                   placeholder="coding-pro"
                   className="h-8 w-full rounded-md border border-border bg-surface-sunken px-2.5 font-mono text-xs"
                 />
+              </div>
+              <div className="space-y-1">
+                <label className="font-medium text-foreground">Orkestrasyon Stratejisi</label>
+                <select
+                  value={comboStrategy}
+                  onChange={(e) =>
+                    setComboStrategy(
+                      e.target.value as "smart_orchestrate" | "priority_fallback",
+                    )
+                  }
+                  className="h-8 w-full rounded-md border border-border bg-surface-sunken px-2 text-xs"
+                >
+                  <option value="smart_orchestrate">Akıllı Orkestrasyon (Önerilen)</option>
+                  <option value="priority_fallback">Sıralı Fallback (1 → 2 → 3)</option>
+                </select>
               </div>
               <div className="space-y-1">
                 <label className="font-medium text-foreground">Açıklama (opsiyonel)</label>
@@ -736,19 +794,33 @@ export function GatewayKeysPage({
 
             {/* Selected Ordered Steps */}
             <div className="rounded-lg border border-border bg-surface-sunken/40 p-2.5 space-y-2">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-medium text-foreground">
-                  Seçili Sıralı Zincir ({comboSteps.length})
+                  {comboStrategy === "smart_orchestrate"
+                    ? `Akıllı Havuz Modelleri (${comboSteps.length}) — Zorluk & kotaya göre otomatik seçilir`
+                    : `Seçili Sıralı Zincir (${comboSteps.length})`}
                 </span>
-                {comboSteps.length > 0 ? (
-                  <button
+                <div className="flex items-center gap-2">
+                  <Button
                     type="button"
-                    onClick={() => setComboSteps([])}
-                    className="text-[10.5px] text-muted-foreground hover:text-destructive"
+                    size="sm"
+                    variant="outline"
+                    onClick={applyRecommendedSmartChain}
+                    className="h-6 gap-1 px-2 text-[10.5px]"
                   >
-                    Temizle
-                  </button>
-                ) : null}
+                    <Sparkles className="h-3 w-3 text-primary" />
+                    Önerilen Akıllı Zincir
+                  </Button>
+                  {comboSteps.length > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => setComboSteps([])}
+                      className="text-[10.5px] text-muted-foreground hover:text-destructive"
+                    >
+                      Temizle
+                    </button>
+                  ) : null}
+                </div>
               </div>
               {comboSteps.length === 0 ? (
                 <p className="text-[11px] text-muted-foreground">
@@ -975,6 +1047,11 @@ export function GatewayKeysPage({
                       <code className="rounded bg-primary/15 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-primary">
                         combo/{c.name}
                       </code>
+                      <Badge variant="outline" className="text-[10px]">
+                        {c.strategy === "smart_orchestrate"
+                          ? "Akıllı Orkestrasyon"
+                          : "Sıralı Fallback"}
+                      </Badge>
                       <Badge variant={c.enabled ? "success" : "warning"} className="text-[10px]">
                         {c.enabled ? "Aktif" : "Pasif"}
                       </Badge>
@@ -1001,6 +1078,11 @@ export function GatewayKeysPage({
                       onClick={() => {
                         setComboName(c.name);
                         setComboDesc(c.description ?? "");
+                        setComboStrategy(
+                          c.strategy === "priority_fallback"
+                            ? "priority_fallback"
+                            : "smart_orchestrate",
+                        );
                         setComboSteps(c.steps ?? []);
                       }}
                       className="h-7 gap-1 text-xs"
