@@ -50,6 +50,11 @@ interface GatewayConnectionsPageProps {
     priority?: number;
   }) => Promise<void>;
   onSelectWorkspace: (connId: string, workspaceId: string) => Promise<void>;
+  onDiscoverWorkspaces: (connId: string) => Promise<void>;
+  onSelectWorkspaces: (
+    connId: string,
+    payload: { enabled_ids?: string[]; select_all?: boolean; default_workspace_id?: string },
+  ) => Promise<void>;
   onRefreshConnection: (connId: string) => Promise<void>;
   onTestConnection: (connId: string) => Promise<void>;
   onToggleConnection: (conn: GatewayConnection) => Promise<void>;
@@ -71,6 +76,8 @@ export function GatewayConnectionsPage({
   onImportCodexCLI,
   onCreateCompatConnection,
   onSelectWorkspace,
+  onDiscoverWorkspaces,
+  onSelectWorkspaces,
   onRefreshConnection,
   onTestConnection,
   onToggleConnection,
@@ -453,48 +460,170 @@ export function GatewayConnectionsPage({
               </div>
             ) : null}
 
-            {/* Codex Workspace Selector */}
+            {/* Codex Multi-Workspace Selector (Single OAuth Session Pool) */}
             {selectedConn.provider_id === "codex" ? (
               <div className="rounded-lg border border-border bg-surface-sunken/50 p-3 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 font-semibold text-foreground">
                     <Building2 className="h-3.5 w-3.5 text-primary" />
-                    <span>Çalışma Alanı (ChatGPT-Account-ID)</span>
+                    <span>Çalışma Alanları Havuzu (Tek OAuth Oturumu)</span>
                   </div>
-                  <span className="font-mono text-[11px] text-muted-foreground">
-                    Aktif: {selectedConn.workspace_id || "Varsayılan"}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => void onDiscoverWorkspaces(selectedConn.id)}
+                      className="h-7 gap-1 px-2 text-[11px]"
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                      Çalışma Alanlarını Keşfet
+                    </Button>
+                    {(selectedConn.workspaces ?? []).length > 0 ? (
+                      <>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          disabled={busy}
+                          onClick={() =>
+                            void onSelectWorkspaces(selectedConn.id, { select_all: true })
+                          }
+                          className="h-7 px-2 text-[11px]"
+                        >
+                          Tümünü Seç
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          disabled={busy || !selectedConn.workspace_id}
+                          onClick={() =>
+                            void onSelectWorkspaces(selectedConn.id, {
+                              enabled_ids: selectedConn.workspace_id
+                                ? [selectedConn.workspace_id]
+                                : [],
+                            })
+                          }
+                          className="h-7 px-2 text-[11px]"
+                        >
+                          Sadece Varsayılan
+                        </Button>
+                      </>
+                    ) : null}
+                  </div>
                 </div>
 
+                <p className="text-[11px] text-muted-foreground">
+                  Ek çalışma alanları için tekrar giriş kodu istemeyin; tüm seçili çalışma alanları tek OAuth oturumunu paylaşır ve kotası dolan alan otomatik olarak izole cooldown&apos;a alınır.
+                </p>
+
                 {(selectedConn.workspaces ?? []).length > 0 ? (
-                  <div className="flex flex-wrap gap-1.5">
+                  <div className="space-y-1.5">
                     {(selectedConn.workspaces ?? []).map((ws) => {
-                      const active = ws.id === selectedConn.workspace_id;
+                      const isChecked = Boolean(ws.enabled);
+                      const isDefault = ws.id === selectedConn.workspace_id;
+                      const inCooldown = Boolean(ws.cooldown_until && ws.cooldown_until > nowUnix);
+                      const buckets = (ws.quota?.usage_groups ?? []).flatMap((g) => g.buckets ?? []);
                       return (
-                        <button
+                        <div
                           key={ws.id}
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void onSelectWorkspace(selectedConn.id, ws.id)}
                           className={cn(
-                            "flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition-colors",
-                            active
-                              ? "border-primary bg-primary/15 font-medium text-primary"
-                              : "border-border bg-surface text-foreground hover:border-primary/40",
+                            "flex flex-wrap items-center justify-between gap-2 rounded-md border px-2.5 py-2 transition-colors",
+                            isChecked
+                              ? "border-primary/45 bg-surface"
+                              : "border-border/70 bg-surface-sunken/40 opacity-75",
                           )}
                         >
-                          {active ? <CheckCircle2 className="h-3 w-3" /> : null}
-                          <span>{ws.name || ws.id}</span>
-                          {ws.role ? (
-                            <span className="text-[10px] text-muted-foreground">({ws.role})</span>
-                          ) : null}
-                        </button>
+                          <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
+                            <input
+                              type="checkbox"
+                              disabled={busy}
+                              checked={isChecked}
+                              onChange={(e) => {
+                                const current = (selectedConn.workspaces ?? [])
+                                  .filter((item) => item.enabled)
+                                  .map((item) => item.id);
+                                const next = e.target.checked
+                                  ? Array.from(new Set([...current, ws.id]))
+                                  : current.filter((id) => id !== ws.id);
+                                void onSelectWorkspaces(selectedConn.id, {
+                                  enabled_ids: next,
+                                });
+                              }}
+                              className="h-3.5 w-3.5 shrink-0 accent-primary"
+                            />
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="truncate font-medium text-foreground">
+                                  {ws.name || ws.id}
+                                </span>
+                                {ws.structure ? (
+                                  <Badge variant="outline" className="h-4 px-1 text-[9px] uppercase">
+                                    {ws.structure === "personal" ? "Kişisel" : "Ekip"}
+                                  </Badge>
+                                ) : null}
+                                {ws.plan_type ? (
+                                  <Badge variant="secondary" className="h-4 px-1 text-[9px] uppercase">
+                                    {ws.plan_type}
+                                  </Badge>
+                                ) : null}
+                                {isDefault ? (
+                                  <Badge variant="default" className="h-4 px-1 text-[9px]">
+                                    Varsayılan
+                                  </Badge>
+                                ) : null}
+                                {inCooldown ? (
+                                  <Badge variant="destructive" className="h-4 px-1 text-[9px]">
+                                    Cooldown
+                                  </Badge>
+                                ) : null}
+                              </div>
+                              <p className="truncate font-mono text-[10px] text-muted-foreground">
+                                {ws.id}
+                              </p>
+                            </div>
+                          </label>
+
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {buckets.map((b) => (
+                              <Badge
+                                key={b.id}
+                                variant={
+                                  b.remaining_pct >= 60
+                                    ? "success"
+                                    : b.remaining_pct >= 25
+                                      ? "warning"
+                                      : "destructive"
+                                }
+                                className="h-5 font-mono text-[10px]"
+                              >
+                                {b.window === "weekly" ? "Hf" : "5s"} %{b.remaining_pct}
+                              </Badge>
+                            ))}
+                            {!isDefault ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                disabled={busy}
+                                onClick={() => void onSelectWorkspace(selectedConn.id, ws.id)}
+                                className="h-6 px-2 text-[10.5px]"
+                              >
+                                Varsayılan Yap
+                              </Button>
+                            ) : (
+                              <CheckCircle2 className="h-3.5 w-3.5 text-primary" />
+                            )}
+                          </div>
+                        </div>
                       );
                     })}
                   </div>
                 ) : null}
 
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 pt-1">
                   <input
                     value={customWorkspace}
                     onChange={(e) => setCustomWorkspace(e.target.value)}

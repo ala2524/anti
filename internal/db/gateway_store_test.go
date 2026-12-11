@@ -64,9 +64,12 @@ func TestGatewayStoreEncryptionAndMultiWorkspace(t *testing.T) {
 		Email:         "dev@example.com",
 		WorkspaceID:   "ws-team",
 		WorkspaceName: "Acme Team",
-		PlanType:      "team",
-		AuthType:      "oauth_pkce",
-		Enabled:       true,
+		Workspaces: []WorkspaceInfo{
+			{ID: "ws-team", Name: "Acme Team", PlanType: "team", Enabled: true},
+		},
+		PlanType: "team",
+		AuthType: "oauth_pkce",
+		Enabled:  true,
 		Auth: &ConnectionAuth{
 			AccessToken:  "codex-acc-2",
 			RefreshToken: "codex-ref-2",
@@ -75,8 +78,8 @@ func TestGatewayStoreEncryptionAndMultiWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UpsertProviderConnection ws2: %v", err)
 	}
-	if ws1.ID == ws2.ID {
-		t.Fatalf("expected distinct connection IDs for distinct workspaces, got %s", ws1.ID)
+	if ws1.ID != ws2.ID {
+		t.Fatalf("expected same email codex upsert to share 1 connection ID (%s vs %s)", ws1.ID, ws2.ID)
 	}
 
 	// Verify secret_json is encrypted at rest in SQLite.
@@ -92,31 +95,39 @@ func TestGatewayStoreEncryptionAndMultiWorkspace(t *testing.T) {
 	if !strings.HasPrefix(rawSecret, "anti_enc_v1:") {
 		t.Fatalf("expected anti_enc_v1 encryption prefix, got %q", rawSecret)
 	}
-	if strings.Contains(rawSecret, "codex-acc-1") {
+	if strings.Contains(rawSecret, "codex-acc-2") {
 		t.Fatalf("secret plaintext leaked in raw DB row")
 	}
 
-	// Verify decryption and workspace switch.
+	// Verify single merged connection with decrypted latest token and multi-workspace selection/cooldown isolation.
 	list, err := ListProviderConnections("codex")
 	if err != nil {
 		t.Fatalf("ListProviderConnections: %v", err)
 	}
-	if len(list) != 2 {
-		t.Fatalf("expected 2 codex connections, got %d", len(list))
+	if len(list) != 1 {
+		t.Fatalf("expected 1 merged codex connection for same email, got %d", len(list))
 	}
-	if list[0].Auth == nil || list[0].Auth.AccessToken != "codex-acc-1" {
+	if list[0].Auth == nil || list[0].Auth.AccessToken != "codex-acc-2" {
 		t.Fatalf("expected decrypted access token, got %#v", list[0].Auth)
 	}
 
-	if err := UpdateConnectionWorkspace(ws1.ID, "ws-team", "Acme Team"); err != nil {
-		t.Fatalf("UpdateConnectionWorkspace: %v", err)
+	updated, err := SetWorkspacesEnabled(ws1.ID, []string{"ws-team"}, false, "ws-team")
+	if err != nil {
+		t.Fatalf("SetWorkspacesEnabled: %v", err)
+	}
+	if updated.WorkspaceID != "ws-team" || len(updated.Workspaces) != 2 || updated.Workspaces[0].Enabled || !updated.Workspaces[1].Enabled {
+		t.Fatalf("unexpected workspace selection state: %#v", updated.Workspaces)
+	}
+
+	if err := SetWorkspaceCooldown(ws1.ID, "ws-team", time.Now().Add(time.Minute).Unix(), "429"); err != nil {
+		t.Fatalf("SetWorkspaceCooldown: %v", err)
 	}
 	got, err := GetProviderConnection(ws1.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.WorkspaceID != "ws-team" || got.WorkspaceName != "Acme Team" {
-		t.Fatalf("workspace update failed: %#v", got)
+	if got.Workspaces[0].IsInCooldown() || !got.Workspaces[1].IsInCooldown() {
+		t.Fatalf("expected isolated cooldown only on ws-team: %#v", got.Workspaces)
 	}
 
 	// Verify existing accounts table was unaffected.

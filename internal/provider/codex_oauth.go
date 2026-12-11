@@ -158,6 +158,7 @@ func ExtractCodexClaims(idToken, accessToken string) CodexAccountClaims {
 						Name:      strings.TrimSpace(title),
 						Role:      strings.TrimSpace(role),
 						IsDefault: isDef,
+						Enabled:   true,
 					})
 				}
 			}
@@ -183,6 +184,7 @@ func ExtractCodexClaims(idToken, accessToken string) CodexAccountClaims {
 			Name:      defaultWorkspaceLabel(claims.PlanType, claims.Workspaces),
 			PlanType:  claims.PlanType,
 			IsDefault: len(claims.Workspaces) == 0,
+			Enabled:   true,
 		})
 	} else if len(claims.Workspaces) > 0 {
 		claims.ChatGPTAccountID = claims.Workspaces[0].ID
@@ -411,9 +413,6 @@ func saveCodexTokenConnection(ctx context.Context, tok *codexTokenResponse, fall
 	if label == "" {
 		label = "codex-account"
 	}
-	if wsName != "" && len(claims.Workspaces) > 1 {
-		label = fmt.Sprintf("%s (%s)", label, wsName)
-	}
 
 	preset, _ := GetPreset("codex")
 	conn := &db.ProviderConnection{
@@ -446,13 +445,12 @@ func saveCodexTokenConnection(ctx context.Context, tok *codexTokenResponse, fall
 		return nil, err
 	}
 
-	// Best-effort initial live usage snapshot.
-	adapter := NewCodexAdapter()
-	if q, qErr := adapter.FetchQuota(ctx, saved); qErr == nil && q != nil {
-		_ = db.UpdateConnectionQuota(saved.ID, q, saved.PlanType)
-		saved.Quota = q
+	// Discover all active workspaces + initial per-workspace quotas with the single token (no extra OAuth).
+	_, _ = DiscoverCodexWorkspaces(ctx, saved, nil)
+	if refreshed, rErr := RefreshCodexWorkspacesQuotas(ctx, saved, nil); rErr == nil && refreshed != nil {
+		return refreshed, nil
 	}
-	return saved, nil
+	return db.GetProviderConnection(saved.ID)
 }
 
 // ImportCodexCLIAuth reads ~/.codex/auth.json (read-only) and imports the active Codex CLI session.

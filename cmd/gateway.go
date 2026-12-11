@@ -36,6 +36,10 @@ var (
 	provListFilter string
 	provListJSON   bool
 	provRemoveYes  bool
+	wsDiscoverOpt  bool
+	wsSelectAll    bool
+	wsSelectIDs    string
+	wsDefaultID    string
 
 	keyCreateName       string
 	keyCreateMode       string
@@ -82,8 +86,13 @@ func init() {
 	providerListCmd.Flags().BoolVar(&provListJSON, "json", false, "Output connections as JSON")
 	providerCmd.AddCommand(providerListCmd)
 
+	providerWorkspacesCmd.Flags().BoolVar(&wsDiscoverOpt, "discover", false, "Discover all active workspaces via existing token without re-login")
 	providerCmd.AddCommand(providerWorkspacesCmd)
 	providerCmd.AddCommand(providerSetWorkspaceCmd)
+	providerSelectWorkspacesCmd.Flags().BoolVar(&wsSelectAll, "all", false, "Enable all discovered workspaces on this connection")
+	providerSelectWorkspacesCmd.Flags().StringVar(&wsSelectIDs, "ids", "", "Comma-separated workspace IDs to enable")
+	providerSelectWorkspacesCmd.Flags().StringVar(&wsDefaultID, "default", "", "Optional default workspace ID")
+	providerCmd.AddCommand(providerSelectWorkspacesCmd)
 	providerCmd.AddCommand(providerRefreshCmd)
 	providerCmd.AddCommand(providerTestCmd)
 
@@ -286,24 +295,64 @@ var providerListCmd = &cobra.Command{
 
 var providerWorkspacesCmd = &cobra.Command{
 	Use:   "workspaces <id|email|label>",
-	Short: "List available workspaces for a provider connection",
+	Short: "List (or --discover) available workspaces for a provider connection",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		conn, err := db.GetProviderConnection(args[0])
 		if err != nil {
 			return err
 		}
+		if wsDiscoverOpt && conn.ProviderID == "codex" {
+			if _, dErr := provider.DiscoverCodexWorkspaces(cmd.Context(), conn, nil); dErr != nil {
+				return dErr
+			}
+			conn, err = db.GetProviderConnection(conn.ID)
+			if err != nil {
+				return err
+			}
+		}
 		if len(conn.Workspaces) == 0 {
 			cmd.Printf("Aktif workspace: %s (%s)\n", conn.WorkspaceName, conn.WorkspaceID)
 			return nil
 		}
 		for _, ws := range conn.Workspaces {
-			mark := " "
-			if ws.ID == conn.WorkspaceID {
-				mark = "*"
+			mark := "[ ]"
+			if ws.Enabled {
+				mark = "[x]"
 			}
-			cmd.Printf("%s %-38s  %s (%s)\n", mark, ws.ID, firstNonEmptyCmd(ws.Name, "Workspace"), ws.Role)
+			defMark := " "
+			if ws.ID == conn.WorkspaceID {
+				defMark = "*"
+			}
+			cmd.Printf("%s%s %-38s  %s (%s)\n", mark, defMark, ws.ID, firstNonEmptyCmd(ws.Name, "Workspace"), firstNonEmptyCmd(ws.PlanType, ws.Role))
 		}
+		return nil
+	},
+}
+
+var providerSelectWorkspacesCmd = &cobra.Command{
+	Use:   "select-workspaces <id|email|label>",
+	Short: "Enable specific workspaces or --all on a single Codex OAuth connection",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		conn, err := db.GetProviderConnection(args[0])
+		if err != nil {
+			return err
+		}
+		if !wsSelectAll && strings.TrimSpace(wsSelectIDs) == "" {
+			return fmt.Errorf("--all veya --ids ws1,ws2 belirtin")
+		}
+		updated, err := db.SetWorkspacesEnabled(conn.ID, splitCSV(wsSelectIDs), wsSelectAll, wsDefaultID)
+		if err != nil {
+			return err
+		}
+		enabledCount := 0
+		for _, ws := range updated.Workspaces {
+			if ws.Enabled {
+				enabledCount++
+			}
+		}
+		cmd.Printf("Çalışma alanları güncellendi (%s): %d/%d etkin\n", updated.Label, enabledCount, len(updated.Workspaces))
 		return nil
 	},
 }

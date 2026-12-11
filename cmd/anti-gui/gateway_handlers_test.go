@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/ala2524/anti/internal/db"
 )
 
 func newTestGatewayApp(t *testing.T) (*App, http.Handler) {
@@ -94,5 +96,53 @@ func TestGatewayHandlersCRUDAndProxyLifecycle(t *testing.T) {
 	handler.ServeHTTP(uRec, uReq)
 	if uRec.Code != http.StatusOK || !strings.Contains(uRec.Body.String(), `"summary"`) {
 		t.Fatalf("GET /api/gateway/usage failed: %d %s", uRec.Code, uRec.Body.String())
+	}
+
+	// 6. Codex multi-workspace select_all & selective enabled_ids
+	codexConn, err := db.UpsertProviderConnection(&db.ProviderConnection{
+		ProviderID:  "codex",
+		Adapter:     "codex_oauth",
+		Label:       "outlook@example.com",
+		Email:       "outlook@example.com",
+		WorkspaceID: "ws-1",
+		Workspaces: []db.WorkspaceInfo{
+			{ID: "ws-1", Name: "Personal", Enabled: true, IsDefault: true},
+			{ID: "ws-2", Name: "Team A", Enabled: false},
+			{ID: "ws-3", Name: "Team B", Enabled: false},
+		},
+		Enabled:  true,
+		AuthType: "oauth_pkce",
+		Auth:     &db.ConnectionAuth{AccessToken: "tok", RefreshToken: "ref"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	selAllReq := httptest.NewRequest(http.MethodPost, "/api/gateway/connections/"+codexConn.ID+"/workspaces/select", strings.NewReader(`{"select_all":true}`))
+	selAllRec := httptest.NewRecorder()
+	handler.ServeHTTP(selAllRec, selAllReq)
+	if selAllRec.Code != http.StatusOK {
+		t.Fatalf("select_all failed: %d %s", selAllRec.Code, selAllRec.Body.String())
+	}
+	var selResp struct {
+		Connection gatewayConnectionDTO `json:"connection"`
+	}
+	if err := json.Unmarshal(selAllRec.Body.Bytes(), &selResp); err != nil {
+		t.Fatal(err)
+	}
+	for _, ws := range selResp.Connection.Workspaces {
+		if !ws.Enabled {
+			t.Fatalf("expected all workspaces enabled after select_all: %#v", selResp.Connection.Workspaces)
+		}
+	}
+
+	selOneReq := httptest.NewRequest(http.MethodPost, "/api/gateway/connections/"+codexConn.ID+"/workspaces/select", strings.NewReader(`{"enabled_ids":["ws-2"],"default_workspace_id":"ws-2"}`))
+	selOneRec := httptest.NewRecorder()
+	handler.ServeHTTP(selOneRec, selOneReq)
+	if selOneRec.Code != http.StatusOK {
+		t.Fatalf("selective select failed: %d %s", selOneRec.Code, selOneRec.Body.String())
+	}
+	_ = json.Unmarshal(selOneRec.Body.Bytes(), &selResp)
+	if selResp.Connection.WorkspaceID != "ws-2" || selResp.Connection.Workspaces[0].Enabled || !selResp.Connection.Workspaces[1].Enabled {
+		t.Fatalf("unexpected selective workspace result: %#v", selResp.Connection)
 	}
 }

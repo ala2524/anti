@@ -357,6 +357,30 @@ export const bridge = {
       );
     },
 
+    discoverWorkspaces(id: string): Promise<{ connection: GatewayConnection }> {
+      return fetchJSON<{ connection: GatewayConnection }>(
+        `/api/gateway/connections/${encodeURIComponent(id)}/workspaces/discover`,
+        { method: "POST" },
+      );
+    },
+
+    selectWorkspaces(
+      id: string,
+      payload: {
+        enabled_ids?: string[];
+        select_all?: boolean;
+        default_workspace_id?: string;
+      },
+    ): Promise<{ connection: GatewayConnection }> {
+      return fetchJSON<{ connection: GatewayConnection }>(
+        `/api/gateway/connections/${encodeURIComponent(id)}/workspaces/select`,
+        {
+          method: "POST",
+          body: JSON.stringify(payload),
+        },
+      );
+    },
+
     refreshConnection(id: string): Promise<{ connection: GatewayConnection }> {
       return fetchJSON<{ connection: GatewayConnection }>(
         `/api/gateway/connections/${encodeURIComponent(id)}/refresh`,

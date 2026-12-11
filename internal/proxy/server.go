@@ -335,7 +335,7 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 		return
 	}
 
-	allowFailover := strings.ToLower(strings.TrimSpace(key.RoutingMode)) != "pinned"
+	allowFailover := strings.ToLower(strings.TrimSpace(key.RoutingMode)) != "pinned" || strings.TrimSpace(key.PinnedWorkspaceID) == ""
 	var lastErr error
 
 	for idx, cand := range candidates {
@@ -384,7 +384,12 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 			if upErr.AuthRevoked {
 				_ = db.SetConnectionStatus(cand.ID, "reauth_required", upErr.Message)
 			} else if upErr.ShouldCooldown() {
-				_ = db.SetConnectionCooldown(cand.ID, time.Now().Add(upErr.CooldownDuration()).Unix(), upErr.Message)
+				until := time.Now().Add(upErr.CooldownDuration()).Unix()
+				if cand.ProviderID == "codex" && strings.TrimSpace(cand.WorkspaceID) != "" {
+					_ = db.SetWorkspaceCooldown(cand.ID, cand.WorkspaceID, until, upErr.Message)
+				} else {
+					_ = db.SetConnectionCooldown(cand.ID, until, upErr.Message)
+				}
 			}
 		}
 		_ = db.RecordProxyUsage(&db.ProxyUsageLog{

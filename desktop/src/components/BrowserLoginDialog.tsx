@@ -124,11 +124,14 @@ export function BrowserLoginDialog({
 
   const running = terminal.status === "running";
   const detectedUrlFromOutput = React.useMemo(() => {
-    const m = (terminal.output || "").match(
-      /https:\/\/accounts\.google\.com\/[^\s]+/,
-    );
+    const out = terminal.output || "";
+    if (purpose === "codex_login") {
+      const m = out.match(/https:\/\/auth\.openai\.com\/[^\s]+/);
+      return m?.[0] ?? null;
+    }
+    const m = out.match(/https:\/\/accounts\.google\.com\/[^\s]+/);
     return m?.[0] ?? null;
-  }, [terminal.output]);
+  }, [purpose, terminal.output]);
 
   const effectiveTargetUrl =
     purpose === "verify_account"
@@ -158,7 +161,9 @@ export function BrowserLoginDialog({
       setSelectedBrowser(preferred);
       setSelectedProfile("");
       setMode(
-        purpose !== "verify_device" && initialEmail ? "two_step" : "direct",
+        purpose === "codex_login" || (purpose !== "verify_device" && initialEmail)
+          ? "two_step"
+          : "direct",
       );
     }
   }, [open, initialEmail, purpose, ideRunning, browsers]);
@@ -535,21 +540,110 @@ export function BrowserLoginDialog({
                 <div className="flex items-center gap-1.5 font-semibold text-foreground">
                   <Mail className="h-3.5 w-3.5 text-warning" />
                   <span>
-                    {purpose === "verify_account"
-                      ? "2 Adımlı: Önce Mail → Doğrula"
-                      : "2 Adımlı: Önce Mail → Onay"}
+                    {purpose === "codex_login"
+                      ? "Bağlantıyı Kopyala (Outlook / Manuel)"
+                      : purpose === "verify_account"
+                        ? "2 Adımlı: Önce Mail → Doğrula"
+                        : "2 Adımlı: Önce Mail → Onay"}
                   </span>
                 </div>
                 <p className="mt-1 text-[10.5px] leading-snug text-muted-foreground">
-                  Önce Gmail&apos;e normal giriş yapıp doğrulamayı geçin, sonra{" "}
-                  {purpose === "verify_account" ? "doğrulama sayfasını" : "OAuth onayını"} açın.
+                  {purpose === "codex_login"
+                    ? "Tarayıcı açmadan OAuth linki üretir; Outlook/ChatGPT hesabınızın açık olduğu tarayıcıya yapıştırabilirsiniz."
+                    : (
+                      <>
+                        Önce Gmail&apos;e normal giriş yapıp doğrulamayı geçin, sonra{" "}
+                        {purpose === "verify_account" ? "doğrulama sayfasını" : "OAuth onayını"} açın.
+                      </>
+                    )}
                 </p>
               </button>
             </div>
           ) : null}
 
-          {/* 2-Step Guided Panel */}
-          {purpose !== "verify_device" && mode === "two_step" ? (
+          {/* Codex Manual URL Copy / 2-Step Guided Panel */}
+          {purpose === "codex_login" && mode === "two_step" ? (
+            <div className="space-y-2.5 rounded-lg border border-primary/40 bg-primary/5 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  <p className="font-semibold text-foreground">
+                    1. Codex OAuth Linkini Oluştur (localhost:1455)
+                  </p>
+                  <p className="text-[10.5px] text-muted-foreground">
+                    Outlook veya profilde bulunamayan hesaplar için linki üretip istediğiniz tarayıcıya yapıştırın.
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={twoStepStarted && running}
+                  onClick={() => {
+                    setActionError(null);
+                    setTwoStepStarted(true);
+                    onStartLogin({
+                      purpose: "codex_login",
+                      email: email.trim(),
+                      browser: selectedBrowser,
+                      profileDir: selectedProfile,
+                      noOpen: true,
+                      incognito,
+                    });
+                  }}
+                  className="h-7 gap-1.5 px-2.5 text-[11px]"
+                >
+                  {twoStepStarted && running ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <ExternalLink className="h-3 w-3" />
+                  )}
+                  <span>
+                    {twoStepStarted && running
+                      ? "Bağlantı Dinleniyor…"
+                      : "OAuth Linki Oluştur"}
+                  </span>
+                </Button>
+              </div>
+
+              {effectiveTargetUrl ? (
+                <div className="space-y-2 border-t border-border/60 pt-2.5">
+                  <p className="text-[10.5px] font-medium text-foreground">
+                    Link hazır! Kopyalayıp Outlook/ChatGPT oturumunuzun açık olduğu tarayıcıya yapıştırın:
+                  </p>
+                  <div className="max-h-20 overflow-y-auto break-all rounded border border-border bg-surface-sunken p-2 font-mono text-[10px] text-foreground select-all">
+                    {effectiveTargetUrl}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => void handleCopyTarget()}
+                      className="h-7 gap-1 px-2.5 text-[11px]"
+                    >
+                      {copiedUrl ? (
+                        <Check className="h-3 w-3" />
+                      ) : (
+                        <Copy className="h-3 w-3" />
+                      )}
+                      <span>{copiedUrl ? "Link Kopyalandı" : "Bağlantıyı Kopyala"}</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void handleStep2OpenTarget()}
+                      className="h-7 gap-1 px-2.5 text-[11px]"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                      <span>Seçili Tarayıcıda Aç</span>
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {/* 2-Step Guided Panel (Google) */}
+          {purpose !== "verify_device" && purpose !== "codex_login" && mode === "two_step" ? (
             <div className="space-y-2.5 rounded-lg border border-warning/40 bg-warning/5 p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="space-y-0.5">

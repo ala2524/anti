@@ -1,0 +1,235 @@
+package provider
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/ala2524/anti/internal/db"
+)
+
+var codexAccountsCheckURLFn = func() string {
+	return "https://chatgpt.com/backend-api/accounts/check/v4-2023-04-27"
+}
+
+var codexWorkspaceQuotaSpacing = 350 * time.Millisecond
+
+type accountsCheckResponse struct {
+	Accounts map[string]struct {
+		Account struct {
+			AccountID     string `json:"account_id"`
+			Name          string `json:"name"`
+			Structure     string `json:"structure"`
+			PlanType      string `json:"plan_type"`
+			IsDeactivated bool   `json:"is_deactivated"`
+			IsDefault     bool   `json:"is_default"`
+		} `json:"account"`
+		Entitlement struct {
+			SubscriptionPlan string `json:"subscription_plan"`
+		} `json:"entitlement"`
+	} `json:"accounts"`
+	AccountOrdering []string `json:"account_ordering"`
+}
+
+// DiscoverCodexWorkspaces discovers all active workspaces for a single Codex OAuth session
+// using JWT claims + chatgpt.com/backend-api/accounts/check without triggering any extra OAuth login.
+// Newly discovered active workspaces default to Enabled=true; existing toggles/quotas are preserved.
+func DiscoverCodexWorkspaces(ctx context.Context, conn *db.ProviderConnection, client *http.Client) ([]db.WorkspaceInfo, error) {
+	if conn == nil {
+		return nil, fmt.Errorf("nil provider connection")
+	}
+	if client == nil {
+		client = &http.Client{Timeout: 20 * time.Second}
+	}
+	auth, err := EnsureFreshCodexAuth(ctx, conn, client)
+	if err != nil {
+		return nil, err
+	}
+	conn.Auth = auth
+
+	jwtClaims := ExtractCodexClaims(auth.IDToken, auth.AccessToken)
+	var discovered []db.WorkspaceInfo
+
+	if strings.TrimSpace(auth.AccessToken) != "" {
+		reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+
+		req, reqErr := http.NewRequestWithContext(reqCtx, http.MethodGet, codexAccountsCheckURLFn(), nil)
+		if reqErr == nil {
+			req.Header.Set("Authorization", "Bearer "+auth.AccessToken)
+			req.Header.Set("Accept", "application/json")
+			req.Header.Set("originator", "codex_cli_rs")
+			req.Header.Set("User-Agent", "codex_cli_rs/"+codexCLIVersion)
+
+			if resp, doErr := client.Do(req); doErr == nil {
+				body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+				_ = resp.Body.Close()
+				if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+					discovered = parseAccountsCheckWorkspaces(body)
+				}
+			}
+		}
+	}
+
+	merged := db.MergeWorkspaces(conn.Workspaces, append(jwtClaims.Workspaces, discovered...))
+	if len(merged) == 0 && strings.TrimSpace(conn.WorkspaceID) != "" {
+		merged = []db.WorkspaceInfo{{
+			ID:        conn.WorkspaceID,
+			Name:      firstNonEmptyStr(conn.WorkspaceName, "Default Workspace"),
+			PlanType:  conn.PlanType,
+			IsDefault: true,
+			Enabled:   true,
+		}}
+	}
+
+	activeID := conn.WorkspaceID
+	activeName := conn.WorkspaceName
+	if activeID == "" && len(merged) > 0 {
+		activeID = merged[0].ID
+		activeName = merged[0].Name
+		for _, ws := range merged {
+			if ws.IsDefault {
+				activeID = ws.ID
+				activeName = ws.Name
+				break
+			}
+		}
+	}
+
+	if err := db.UpdateConnectionWorkspaces(conn.ID, merged, activeID, activeName); err != nil {
+		return nil, err
+	}
+	conn.Workspaces = merged
+	conn.WorkspaceID = activeID
+	conn.WorkspaceName = activeName
+	return merged, nil
+}
+
+func parseAccountsCheckWorkspaces(body []byte) []db.WorkspaceInfo {
+	var parsed accountsCheckResponse
+	if json.Unmarshal(body, &parsed) != nil || len(parsed.Accounts) == 0 {
+		return nil
+	}
+
+	orderIndex := map[string]int{}
+	for idx, id := range parsed.AccountOrdering {
+		orderIndex[id] = idx
+	}
+
+	var out []db.WorkspaceInfo
+	for keyID, entry := range parsed.Accounts {
+		if entry.Account.IsDeactivated {
+			continue
+		}
+		accID := strings.TrimSpace(entry.Account.AccountID)
+		if accID == "" {
+			accID = strings.TrimSpace(keyID)
+		}
+		if accID == "" || strings.EqualFold(accID, "default") {
+			continue
+		}
+		plan := strings.ToLower(strings.TrimSpace(entry.Account.PlanType))
+		if plan == "" {
+			plan = strings.ToLower(strings.TrimSpace(entry.Entitlement.SubscriptionPlan))
+		}
+		structure := strings.ToLower(strings.TrimSpace(entry.Account.Structure))
+		name := strings.TrimSpace(entry.Account.Name)
+		if name == "" {
+			if structure == "personal" {
+				name = "Personal"
+			} else {
+				name = "Workspace (" + accID + ")"
+			}
+		}
+		out = append(out, db.WorkspaceInfo{
+			ID:        accID,
+			Name:      name,
+			PlanType:  plan,
+			Structure: structure,
+			IsDefault: entry.Account.IsDefault,
+			Enabled:   true,
+		})
+	}
+
+	sort.SliceStable(out, func(i, j int) bool {
+		oi, okI := orderIndex[out[i].ID]
+		oj, okJ := orderIndex[out[j].ID]
+		if okI && okJ && oi != oj {
+			return oi < oj
+		}
+		if out[i].IsDefault != out[j].IsDefault {
+			return out[i].IsDefault
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out
+}
+
+// RefreshCodexWorkspacesQuotas fetches live 5h/weekly quotas for every enabled workspace on the connection
+// using the single shared OAuth access token and distinct ChatGPT-Account-ID headers.
+func RefreshCodexWorkspacesQuotas(ctx context.Context, conn *db.ProviderConnection, client *http.Client) (*db.ProviderConnection, error) {
+	if conn == nil {
+		return nil, fmt.Errorf("nil provider connection")
+	}
+	if client == nil {
+		client = &http.Client{Timeout: 20 * time.Second}
+	}
+	auth, err := EnsureFreshCodexAuth(ctx, conn, client)
+	if err != nil {
+		return nil, err
+	}
+	conn.Auth = auth
+
+	var targets []db.WorkspaceInfo
+	for _, ws := range conn.Workspaces {
+		if ws.Enabled {
+			targets = append(targets, ws)
+		}
+	}
+	if len(targets) == 0 && strings.TrimSpace(conn.WorkspaceID) != "" {
+		targets = append(targets, db.WorkspaceInfo{ID: conn.WorkspaceID, Enabled: true})
+	}
+	if len(targets) == 0 {
+		q, plan, fErr := FetchCodexUsage(ctx, conn, client)
+		if fErr != nil {
+			return nil, fErr
+		}
+		_ = db.UpdateConnectionQuota(conn.ID, q, plan)
+		return db.GetProviderConnection(conn.ID)
+	}
+
+	var firstErr error
+	for idx, ws := range targets {
+		if idx > 0 && codexWorkspaceQuotaSpacing > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(codexWorkspaceQuotaSpacing):
+			}
+		}
+		probe := *conn
+		probe.WorkspaceID = ws.ID
+		q, plan, fErr := FetchCodexUsage(ctx, &probe, client)
+		if fErr != nil {
+			if firstErr == nil {
+				firstErr = fErr
+			}
+			continue
+		}
+		_ = db.UpdateWorkspaceQuota(conn.ID, ws.ID, q, plan)
+	}
+
+	updated, getErr := db.GetProviderConnection(conn.ID)
+	if getErr != nil {
+		return nil, getErr
+	}
+	if updated.Quota == nil && firstErr != nil {
+		return updated, firstErr
+	}
+	return updated, nil
+}

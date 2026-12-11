@@ -285,7 +285,11 @@ export function GatewaySidebar({
                         {c.plan_type}
                       </Badge>
                     ) : null}
-                    {c.workspace_name ? (
+                    {(c.workspaces ?? []).length > 1 ? (
+                      <Badge variant="outline" className="h-4 px-1 font-mono text-[9px]">
+                        {(c.workspaces ?? []).filter((w) => w.enabled).length}/{(c.workspaces ?? []).length} WS
+                      </Badge>
+                    ) : c.workspace_name ? (
                       <Badge variant="outline" className="h-4 max-w-[110px] truncate px-1 text-[9px]">
                         {c.workspace_name}
                       </Badge>

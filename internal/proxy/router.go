@@ -159,6 +159,17 @@ func SelectCandidates(key *db.APIKeyRecord, providerID, bareModel string, conns 
 			skipReasons = append(skipReasons, c.Label+": cooldown")
 			continue
 		}
+
+		if c.ProviderID == "codex" && len(c.Workspaces) > 0 {
+			pinnedWS := ""
+			if key.PinnedWorkspaceID != "" && (mode == "pinned" || c.ID == key.PinnedConnectionID) {
+				pinnedWS = key.PinnedWorkspaceID
+			}
+			expanded := expandCodexWorkspaceCandidates(c, pinnedWS, key.MinQuotaPct, &skipReasons)
+			candidates = append(candidates, expanded...)
+			continue
+		}
+
 		if key.MinQuotaPct > 0 {
 			if rem, hasQuota := minRemainingQuotaPct(c.Quota); hasQuota && rem < key.MinQuotaPct {
 				skipReasons = append(skipReasons, fmt.Sprintf("%s: kalan kota %%%d < min %%%d", c.Label, rem, key.MinQuotaPct))
@@ -187,8 +198,17 @@ func SelectCandidates(key *db.APIKeyRecord, providerID, bareModel string, conns 
 
 	switch mode {
 	case "pinned":
-		if len(candidates) > 1 {
+		if key.PinnedWorkspaceID != "" && len(candidates) > 1 {
 			candidates = candidates[:1]
+		} else if len(candidates) > 1 {
+			sort.SliceStable(candidates, func(i, j int) bool {
+				qi, hasI := minRemainingQuotaPct(candidates[i].Quota)
+				qj, hasJ := minRemainingQuotaPct(candidates[j].Quota)
+				if hasI && hasJ && qi != qj {
+					return qi > qj
+				}
+				return false
+			})
 		}
 	case "quota_aware":
 		sort.SliceStable(candidates, func(i, j int) bool {
@@ -229,6 +249,70 @@ func SelectCandidates(key *db.APIKeyRecord, providerID, bareModel string, conns 
 
 	_ = bareModel
 	return candidates, nil
+}
+
+func expandCodexWorkspaceCandidates(c db.ProviderConnection, pinnedWS string, minQuotaPct int, skipReasons *[]string) []db.ProviderConnection {
+	hasAnyEnabled := false
+	for _, ws := range c.Workspaces {
+		if ws.Enabled {
+			hasAnyEnabled = true
+			break
+		}
+	}
+
+	var out []db.ProviderConnection
+	for _, ws := range c.Workspaces {
+		if pinnedWS != "" {
+			if ws.ID != pinnedWS {
+				continue
+			}
+		} else if hasAnyEnabled && !ws.Enabled {
+			continue
+		} else if !hasAnyEnabled && c.WorkspaceID != "" && ws.ID != c.WorkspaceID {
+			continue
+		}
+
+		if ws.IsInCooldown() {
+			*skipReasons = append(*skipReasons, fmt.Sprintf("%s (%s): cooldown", c.Label, firstNonEmptyStr(ws.Name, ws.ID)))
+			continue
+		}
+		q := ws.Quota
+		if q == nil {
+			q = c.Quota
+		}
+		if minQuotaPct > 0 {
+			if rem, hasQuota := minRemainingQuotaPct(q); hasQuota && rem < minQuotaPct {
+				*skipReasons = append(*skipReasons, fmt.Sprintf("%s (%s): kalan kota %%%d < min %%%d", c.Label, firstNonEmptyStr(ws.Name, ws.ID), rem, minQuotaPct))
+				continue
+			}
+		}
+
+		copyConn := c
+		copyConn.WorkspaceID = ws.ID
+		copyConn.WorkspaceName = ws.Name
+		if ws.Quota != nil {
+			copyConn.Quota = ws.Quota
+		}
+		if ws.PlanType != "" {
+			copyConn.PlanType = ws.PlanType
+		}
+		out = append(out, copyConn)
+	}
+
+	// If a specific pinnedWS wasn't in c.Workspaces list yet, allow explicit override on the base connection.
+	if len(out) == 0 && pinnedWS != "" {
+		copyConn := c
+		copyConn.WorkspaceID = pinnedWS
+		out = append(out, copyConn)
+	}
+	return out
+}
+
+func firstNonEmptyStr(a, b string) string {
+	if strings.TrimSpace(a) != "" {
+		return a
+	}
+	return b
 }
 
 func minRemainingQuotaPct(q *db.Quota) (int, bool) {

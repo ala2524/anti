@@ -316,3 +316,111 @@ func TestOpenAICompatDiscoverAndChat(t *testing.T) {
 		t.Fatalf("ExecuteChat unexpected: %#v err=%v", res, err)
 	}
 }
+
+func TestDiscoverCodexWorkspacesAndPerWorkspaceQuotas(t *testing.T) {
+	setupProviderTestDB(t)
+
+	origCheck := codexAccountsCheckURLFn
+	origUsage := codexUsageURLFn
+	origSpacing := codexWorkspaceQuotaSpacing
+	t.Cleanup(func() {
+		codexAccountsCheckURLFn = origCheck
+		codexUsageURLFn = origUsage
+		codexWorkspaceQuotaSpacing = origSpacing
+	})
+	codexWorkspaceQuotaSpacing = 0
+
+	var seenUsageAccounts []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/accounts/check":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"account_ordering": []string{"ws-personal", "ws-team-a", "ws-dead"},
+				"accounts": map[string]any{
+					"ws-personal": map[string]any{
+						"account": map[string]any{
+							"account_id": "ws-personal",
+							"name":       "Personal",
+							"structure":  "personal",
+							"plan_type":  "plus",
+							"is_default": true,
+						},
+					},
+					"ws-team-a": map[string]any{
+						"account": map[string]any{
+							"account_id": "ws-team-a",
+							"name":       "Team Alpha",
+							"structure":  "workspace",
+							"plan_type":  "team",
+						},
+					},
+					"ws-dead": map[string]any{
+						"account": map[string]any{
+							"account_id":     "ws-dead",
+							"name":           "Deactivated",
+							"is_deactivated": true,
+						},
+					},
+				},
+			})
+		case "/wham/usage":
+			acct := r.Header.Get("ChatGPT-Account-ID")
+			seenUsageAccounts = append(seenUsageAccounts, acct)
+			used := 10.0
+			if acct == "ws-team-a" {
+				used = 35.0
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"plan_type": "plus",
+				"rate_limit": map[string]any{
+					"primary_window": map[string]any{"used_percent": used},
+				},
+			})
+		}
+	}))
+	defer srv.Close()
+	codexAccountsCheckURLFn = func() string { return srv.URL + "/accounts/check" }
+	codexUsageURLFn = func() string { return srv.URL + "/wham/usage" }
+
+	saved, err := db.UpsertProviderConnection(&db.ProviderConnection{
+		ProviderID: "codex",
+		Adapter:    "codex_oauth",
+		Label:      "outlook@example.com",
+		Email:      "outlook@example.com",
+		AuthType:   "oauth_pkce",
+		Enabled:    true,
+		Auth: &db.ConnectionAuth{
+			AccessToken:     "tok-single",
+			RefreshToken:    "ref-single",
+			ExpiryTimestamp: time.Now().Add(time.Hour).Unix(),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	workspaces, err := DiscoverCodexWorkspaces(context.Background(), saved, srv.Client())
+	if err != nil {
+		t.Fatalf("DiscoverCodexWorkspaces: %v", err)
+	}
+	if len(workspaces) != 2 {
+		t.Fatalf("expected 2 active workspaces (skipping deactivated), got %#v", workspaces)
+	}
+	if !workspaces[0].Enabled || !workspaces[1].Enabled {
+		t.Fatalf("expected all discovered active workspaces to default to Enabled=true: %#v", workspaces)
+	}
+
+	refreshed, err := RefreshCodexWorkspacesQuotas(context.Background(), saved, srv.Client())
+	if err != nil {
+		t.Fatalf("RefreshCodexWorkspacesQuotas: %v", err)
+	}
+	if len(seenUsageAccounts) != 2 {
+		t.Fatalf("expected usage queried for 2 workspaces, got %v", seenUsageAccounts)
+	}
+	if refreshed.Workspaces[0].Quota == nil || refreshed.Workspaces[0].Quota.UsageGroups[0].Buckets[0].RemainingPct != 90 {
+		t.Fatalf("expected ws-personal remaining 90%%, got %#v", refreshed.Workspaces[0].Quota)
+	}
+	if refreshed.Workspaces[1].Quota == nil || refreshed.Workspaces[1].Quota.UsageGroups[0].Buckets[0].RemainingPct != 65 {
+		t.Fatalf("expected ws-team-a remaining 65%%, got %#v", refreshed.Workspaces[1].Quota)
+	}
+}

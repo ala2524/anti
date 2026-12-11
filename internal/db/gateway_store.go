@@ -12,11 +12,21 @@ import (
 
 // WorkspaceInfo describes an organization/workspace available on a provider account (e.g. Codex ChatGPT-Account-ID).
 type WorkspaceInfo struct {
-	ID        string `json:"id"`
-	Name      string `json:"name,omitempty"`
-	Role      string `json:"role,omitempty"`
-	PlanType  string `json:"plan_type,omitempty"`
-	IsDefault bool   `json:"is_default,omitempty"`
+	ID             string `json:"id"`
+	Name           string `json:"name,omitempty"`
+	Role           string `json:"role,omitempty"`
+	PlanType       string `json:"plan_type,omitempty"`
+	Structure      string `json:"structure,omitempty"`
+	IsDefault      bool   `json:"is_default,omitempty"`
+	Enabled        bool   `json:"enabled"`
+	CooldownUntil  int64  `json:"cooldown_until,omitempty"`
+	CooldownReason string `json:"cooldown_reason,omitempty"`
+	Quota          *Quota `json:"quota,omitempty"`
+}
+
+// IsInCooldown reports whether this workspace is currently paused due to rate limiting.
+func (w WorkspaceInfo) IsInCooldown() bool {
+	return w.CooldownUntil > time.Now().Unix()
 }
 
 // ConnectionAuth holds sensitive credentials encrypted at rest in provider_connections.secret_json.
@@ -266,7 +276,13 @@ func UpsertProviderConnection(c *ProviderConnection) (*ProviderConnection, error
 
 	if c.ID == "" {
 		var existingID string
-		if c.Email != "" && c.WorkspaceID != "" {
+		if c.ProviderID == "codex" && c.Email != "" {
+			// Enforce 1 email = 1 OAuth session for Codex so rotating refresh tokens are never duplicated across rows.
+			_ = conn.QueryRow(
+				`SELECT id FROM provider_connections WHERE provider_id = 'codex' AND lower(email) = lower(?) LIMIT 1`,
+				c.Email,
+			).Scan(&existingID)
+		} else if c.Email != "" && c.WorkspaceID != "" {
 			_ = conn.QueryRow(
 				`SELECT id FROM provider_connections WHERE provider_id = ? AND lower(email) = lower(?) AND workspace_id = ? LIMIT 1`,
 				c.ProviderID, c.Email, c.WorkspaceID,
@@ -284,6 +300,20 @@ func UpsertProviderConnection(c *ProviderConnection) (*ProviderConnection, error
 		}
 		if existingID != "" {
 			c.ID = existingID
+			var prevWSRaw, prevActiveWS, prevActiveWSName string
+			if conn.QueryRow(
+				`SELECT COALESCE(workspaces_json,'[]'), COALESCE(workspace_id,''), COALESCE(workspace_name,'') FROM provider_connections WHERE id = ?`,
+				existingID,
+			).Scan(&prevWSRaw, &prevActiveWS, &prevActiveWSName) == nil {
+				prevWS := unmarshalWorkspaces(prevWSRaw)
+				if len(prevWS) > 0 {
+					c.Workspaces = MergeWorkspaces(prevWS, c.Workspaces)
+				}
+				if c.WorkspaceID == "" && prevActiveWS != "" {
+					c.WorkspaceID = prevActiveWS
+					c.WorkspaceName = prevActiveWSName
+				}
+			}
 		} else {
 			c.ID = newID()
 		}
@@ -485,6 +515,65 @@ func UpdateConnectionAuth(id string, auth *ConnectionAuth, lastRefreshAt int64) 
 	return err
 }
 
+// MergeWorkspaces merges newly discovered workspaces with previously saved ones,
+// preserving existing Enabled/Cooldown/Quota state and defaulting newly discovered workspaces to Enabled=true.
+func MergeWorkspaces(existing, incoming []WorkspaceInfo) []WorkspaceInfo {
+	byID := map[string]WorkspaceInfo{}
+	var order []string
+
+	addOrMerge := func(ws WorkspaceInfo, fromExisting bool) {
+		ws.ID = strings.TrimSpace(ws.ID)
+		if ws.ID == "" {
+			return
+		}
+		prev, exists := byID[ws.ID]
+		if !exists {
+			if !fromExisting {
+				// Newly discovered workspaces are enabled by default unless explicitly set otherwise.
+				ws.Enabled = true
+			}
+			byID[ws.ID] = ws
+			order = append(order, ws.ID)
+			return
+		}
+		if ws.Name != "" {
+			prev.Name = ws.Name
+		}
+		if ws.Role != "" {
+			prev.Role = ws.Role
+		}
+		if ws.PlanType != "" {
+			prev.PlanType = ws.PlanType
+		}
+		if ws.Structure != "" {
+			prev.Structure = ws.Structure
+		}
+		if ws.IsDefault {
+			prev.IsDefault = true
+		}
+		if ws.Quota != nil {
+			prev.Quota = ws.Quota
+		}
+		if ws.CooldownUntil > prev.CooldownUntil {
+			prev.CooldownUntil = ws.CooldownUntil
+			prev.CooldownReason = ws.CooldownReason
+		}
+		byID[ws.ID] = prev
+	}
+
+	for _, w := range existing {
+		addOrMerge(w, true)
+	}
+	for _, w := range incoming {
+		addOrMerge(w, false)
+	}
+	out := make([]WorkspaceInfo, 0, len(order))
+	for _, id := range order {
+		out = append(out, byID[id])
+	}
+	return out
+}
+
 // UpdateConnectionWorkspace updates the active workspace ID and name on a connection.
 func UpdateConnectionWorkspace(id, workspaceID, workspaceName string) error {
 	conn, _, err := openDB()
@@ -502,6 +591,118 @@ func UpdateConnectionWorkspace(id, workspaceID, workspaceName string) error {
 	n, _ := res.RowsAffected()
 	if n == 0 {
 		return fmt.Errorf("provider connection %q not found", id)
+	}
+	return nil
+}
+
+// UpdateConnectionWorkspaces replaces workspaces_json and optionally updates active workspace ID/name.
+func UpdateConnectionWorkspaces(id string, workspaces []WorkspaceInfo, activeWSID, activeWSName string) error {
+	conn, _, err := openDB()
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if strings.TrimSpace(activeWSID) != "" {
+		_, err = conn.Exec(
+			`UPDATE provider_connections SET workspaces_json = ?, workspace_id = ?, workspace_name = ? WHERE id = ?`,
+			marshalWorkspaces(workspaces), strings.TrimSpace(activeWSID), strings.TrimSpace(activeWSName), id,
+		)
+	} else {
+		_, err = conn.Exec(
+			`UPDATE provider_connections SET workspaces_json = ? WHERE id = ?`,
+			marshalWorkspaces(workspaces), id,
+		)
+	}
+	return err
+}
+
+// SetWorkspacesEnabled toggles which workspaces on a connection are enabled (or selects all),
+// optionally updating the default active workspace_id.
+func SetWorkspacesEnabled(connID string, enabledIDs []string, selectAll bool, defaultWSID string) (*ProviderConnection, error) {
+	c, err := GetProviderConnection(connID)
+	if err != nil {
+		return nil, err
+	}
+	allow := map[string]bool{}
+	for _, id := range enabledIDs {
+		if t := strings.TrimSpace(id); t != "" {
+			allow[t] = true
+		}
+	}
+	for i := range c.Workspaces {
+		if selectAll {
+			c.Workspaces[i].Enabled = true
+		} else {
+			c.Workspaces[i].Enabled = allow[c.Workspaces[i].ID]
+		}
+	}
+	activeID := c.WorkspaceID
+	activeName := c.WorkspaceName
+	if strings.TrimSpace(defaultWSID) != "" {
+		activeID = strings.TrimSpace(defaultWSID)
+		for _, ws := range c.Workspaces {
+			if ws.ID == activeID {
+				if ws.Name != "" {
+					activeName = ws.Name
+				}
+				break
+			}
+		}
+	}
+	if err := UpdateConnectionWorkspaces(c.ID, c.Workspaces, activeID, activeName); err != nil {
+		return nil, err
+	}
+	return GetProviderConnection(c.ID)
+}
+
+// SetWorkspaceCooldown applies or clears a cooldown on a single workspace inside a connection.
+func SetWorkspaceCooldown(connID, workspaceID string, until int64, reason string) error {
+	c, err := GetProviderConnection(connID)
+	if err != nil {
+		return err
+	}
+	wsID := strings.TrimSpace(workspaceID)
+	if wsID == "" || len(c.Workspaces) == 0 {
+		return SetConnectionCooldown(connID, until, reason)
+	}
+	found := false
+	for i := range c.Workspaces {
+		if c.Workspaces[i].ID == wsID {
+			c.Workspaces[i].CooldownUntil = until
+			c.Workspaces[i].CooldownReason = strings.TrimSpace(reason)
+			found = true
+			break
+		}
+	}
+	if !found {
+		return SetConnectionCooldown(connID, until, reason)
+	}
+	return UpdateConnectionWorkspaces(c.ID, c.Workspaces, "", "")
+}
+
+// UpdateWorkspaceQuota persists an individual workspace's quota snapshot and syncs connection quota when applicable.
+func UpdateWorkspaceQuota(connID, workspaceID string, quota *Quota, planType string) error {
+	c, err := GetProviderConnection(connID)
+	if err != nil {
+		return err
+	}
+	wsID := strings.TrimSpace(workspaceID)
+	updatedWS := false
+	for i := range c.Workspaces {
+		if c.Workspaces[i].ID == wsID {
+			c.Workspaces[i].Quota = quota
+			if strings.TrimSpace(planType) != "" {
+				c.Workspaces[i].PlanType = strings.TrimSpace(planType)
+			}
+			updatedWS = true
+			break
+		}
+	}
+	if updatedWS {
+		_ = UpdateConnectionWorkspaces(c.ID, c.Workspaces, "", "")
+	}
+	if wsID == "" || wsID == c.WorkspaceID || len(c.Workspaces) <= 1 {
+		return UpdateConnectionQuota(c.ID, quota, planType)
 	}
 	return nil
 }

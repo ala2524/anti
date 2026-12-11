@@ -344,13 +344,63 @@ export default function App() {
           prev.map((c) => (c.id === connId ? res.connection : c)),
         );
         toast({
-          title: "Çalışma alanı güncellendi",
+          title: "Varsayılan çalışma alanı güncellendi",
           description: res.connection.workspace_name || res.connection.workspace_id,
           variant: "success",
         });
       } catch (err) {
         toast({
           title: "Çalışma alanı değiştirilemedi",
+          description: err instanceof Error ? err.message : String(err),
+          variant: "destructive",
+        });
+      } finally {
+        setGwBusy(false);
+      }
+    },
+    [toast],
+  );
+
+  const handleDiscoverGatewayWorkspaces = React.useCallback(
+    async (connId: string) => {
+      setGwBusy(true);
+      try {
+        const res = await bridge.gateway.discoverWorkspaces(connId);
+        setGwConnections((prev) =>
+          prev.map((c) => (c.id === connId ? res.connection : c)),
+        );
+        toast({
+          title: "Çalışma alanları keşfedildi",
+          description: `${(res.connection.workspaces ?? []).length} çalışma alanı bulundu (ek giriş kodu gerekmedi).`,
+          variant: "success",
+        });
+      } catch (err) {
+        toast({
+          title: "Çalışma alanları keşfedilemedi",
+          description: err instanceof Error ? err.message : String(err),
+          variant: "destructive",
+        });
+      } finally {
+        setGwBusy(false);
+      }
+    },
+    [toast],
+  );
+
+  const handleSelectGatewayWorkspaces = React.useCallback(
+    async (
+      connId: string,
+      payload: { enabled_ids?: string[]; select_all?: boolean; default_workspace_id?: string },
+    ) => {
+      setGwBusy(true);
+      try {
+        const res = await bridge.gateway.selectWorkspaces(connId, payload);
+        setGwConnections((prev) =>
+          prev.map((c) => (c.id === connId ? res.connection : c)),
+        );
+      } catch (err) {
+        toast({
+          title: "Çalışma alanı seçimi güncellenemedi",
           description: err instanceof Error ? err.message : String(err),
           variant: "destructive",
         });
@@ -1863,6 +1913,8 @@ export default function App() {
                     onImportCodexCLI={() => void handleImportCodexCLI()}
                     onCreateCompatConnection={handleCreateCompatConnection}
                     onSelectWorkspace={handleSelectGatewayWorkspace}
+                    onDiscoverWorkspaces={handleDiscoverGatewayWorkspaces}
+                    onSelectWorkspaces={handleSelectGatewayWorkspaces}
                     onRefreshConnection={handleRefreshGatewayConnection}
                     onTestConnection={handleTestGatewayConnection}
                     onToggleConnection={handleToggleGatewayConnection}

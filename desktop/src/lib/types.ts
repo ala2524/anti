@@ -335,7 +335,16 @@ export interface WorkspaceInfo {
   name?: string;
   role?: string;
   plan_type?: string;
+  structure?: string;
   is_default?: boolean;
+  enabled?: boolean;
+  cooldown_until?: number;
+  cooldown_reason?: string;
+  quota?: {
+    models?: Record<string, { percentage: number; resetTime?: string }>;
+    usage_groups?: QuotaGroup[];
+    updated_at?: string;
+  };
 }
 
 export interface GatewayConnection {

@@ -60,6 +60,8 @@ func (a *App) registerGatewayRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH /api/gateway/connections/{id}", a.handleGatewayConnectionPatch)
 	mux.HandleFunc("DELETE /api/gateway/connections/{id}", a.handleGatewayConnectionDelete)
 	mux.HandleFunc("POST /api/gateway/connections/{id}/workspace", a.handleGatewayConnectionWorkspace)
+	mux.HandleFunc("POST /api/gateway/connections/{id}/workspaces/discover", a.handleGatewayConnectionWorkspacesDiscover)
+	mux.HandleFunc("POST /api/gateway/connections/{id}/workspaces/select", a.handleGatewayConnectionWorkspacesSelect)
 	mux.HandleFunc("POST /api/gateway/connections/{id}/refresh", a.handleGatewayConnectionRefresh)
 	mux.HandleFunc("POST /api/gateway/connections/{id}/test", a.handleGatewayConnectionTest)
 	mux.HandleFunc("POST /api/gateway/codex/oauth", a.handleGatewayCodexOAuth)
@@ -340,6 +342,55 @@ func (a *App) handleGatewayConnectionWorkspace(w http.ResponseWriter, r *http.Re
 	writeJSON(w, http.StatusOK, map[string]any{"connection": toConnectionDTO(*updated)})
 }
 
+func (a *App) handleGatewayConnectionWorkspacesDiscover(w http.ResponseWriter, r *http.Request) {
+	if err := a.syncGatewayDataPaths(); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	conn, err := db.GetProviderConnection(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	if conn.ProviderID != "codex" {
+		writeJSON(w, http.StatusOK, map[string]any{"connection": toConnectionDTO(*conn)})
+		return
+	}
+	if _, err := provider.DiscoverCodexWorkspaces(r.Context(), conn, nil); err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	refreshed, rErr := provider.RefreshCodexWorkspacesQuotas(r.Context(), conn, nil)
+	if rErr == nil && refreshed != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"connection": toConnectionDTO(*refreshed)})
+		return
+	}
+	updated, _ := db.GetProviderConnection(conn.ID)
+	writeJSON(w, http.StatusOK, map[string]any{"connection": toConnectionDTO(*updated)})
+}
+
+func (a *App) handleGatewayConnectionWorkspacesSelect(w http.ResponseWriter, r *http.Request) {
+	if err := a.syncGatewayDataPaths(); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	var req struct {
+		EnabledIDs         []string `json:"enabled_ids,omitempty"`
+		SelectAll          bool     `json:"select_all,omitempty"`
+		DefaultWorkspaceID string   `json:"default_workspace_id,omitempty"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+	updated, err := db.SetWorkspacesEnabled(r.PathValue("id"), req.EnabledIDs, req.SelectAll, req.DefaultWorkspaceID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"connection": toConnectionDTO(*updated)})
+}
+
 func (a *App) handleGatewayConnectionRefresh(w http.ResponseWriter, r *http.Request) {
 	if err := a.syncGatewayDataPaths(); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -348,6 +399,16 @@ func (a *App) handleGatewayConnectionRefresh(w http.ResponseWriter, r *http.Requ
 	conn, err := db.GetProviderConnection(r.PathValue("id"))
 	if err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	if conn.ProviderID == "codex" {
+		_, _ = provider.DiscoverCodexWorkspaces(r.Context(), conn, nil)
+		updated, err := provider.RefreshCodexWorkspacesQuotas(r.Context(), conn, nil)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"connection": toConnectionDTO(*updated)})
 		return
 	}
 	adapter, err := provider.GetAdapter(conn.Adapter)

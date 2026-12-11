@@ -375,7 +375,7 @@ export function GatewayKeysPage({
                       onChange={(e) => setPinnedWsId(e.target.value)}
                       className="h-8 w-full rounded-md border border-border bg-surface-sunken px-2 font-mono text-xs"
                     >
-                      <option value="">Bağlantı varsayılanı</option>
+                      <option value="">Hesabın Seçili Tüm Çalışma Alanları (Tek OAuth Havuzu)</option>
                       {(selectedPinnedConn.workspaces ?? []).map((ws) => (
                         <option key={ws.id} value={ws.id}>
                           {ws.name || ws.id} ({ws.id})

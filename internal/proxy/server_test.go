@@ -291,3 +291,105 @@ func TestRouterQuotaAwareAndRoundRobinAndMinQuota(t *testing.T) {
 		t.Fatalf("expected round_robin to rotate starting candidate, got %s twice", first[0].ID)
 	}
 }
+
+type mockWorkspaceSwitchAdapter struct {
+	failWS string
+	seenWS []string
+}
+
+func (m *mockWorkspaceSwitchAdapter) AdapterID() string { return "codex_oauth" }
+func (m *mockWorkspaceSwitchAdapter) EnsureFreshAuth(_ context.Context, conn *db.ProviderConnection) (*db.ConnectionAuth, error) {
+	return conn.Auth, nil
+}
+func (m *mockWorkspaceSwitchAdapter) FetchQuota(_ context.Context, _ *db.ProviderConnection) (*db.Quota, error) {
+	return nil, nil
+}
+func (m *mockWorkspaceSwitchAdapter) DiscoverModels(_ context.Context, _ *db.ProviderConnection) ([]provider.ModelInfo, error) {
+	return nil, nil
+}
+func (m *mockWorkspaceSwitchAdapter) ExecuteResponses(_ context.Context, _ *db.ProviderConnection, _ []byte, _ string, _ bool) (*provider.StreamOrJSON, error) {
+	return nil, nil
+}
+func (m *mockWorkspaceSwitchAdapter) ExecuteChat(_ context.Context, conn *db.ProviderConnection, _ []byte, _ string, _ bool) (*provider.StreamOrJSON, error) {
+	m.seenWS = append(m.seenWS, conn.WorkspaceID)
+	if conn.WorkspaceID == m.failWS {
+		return nil, &provider.UpstreamError{
+			ProviderID: "codex",
+			StatusCode: http.StatusTooManyRequests,
+			Code:       "rate_limit",
+			Message:    "ws1 busy",
+			RetryAfter: time.Minute,
+		}
+	}
+	return &provider.StreamOrJSON{
+		StatusCode:  http.StatusOK,
+		ContentType: "application/json",
+		JSONBody:    []byte(`{"id":"ok","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"WS-2 OK"},"finish_reason":"stop"}]}`),
+	}, nil
+}
+
+func TestWorkspaceLevelCooldownIsolation(t *testing.T) {
+	setupProxyTestDB(t)
+
+	conn, err := db.UpsertProviderConnection(&db.ProviderConnection{
+		ProviderID:  "codex",
+		Adapter:     "codex_oauth",
+		Label:       "outlook@example.com",
+		Email:       "outlook@example.com",
+		WorkspaceID: "ws-1",
+		Workspaces: []db.WorkspaceInfo{
+			{ID: "ws-1", Name: "Personal", Enabled: true, IsDefault: true},
+			{ID: "ws-2", Name: "Team Alpha", Enabled: true},
+		},
+		Models:   []string{"gpt-5.6-sol"},
+		Enabled:  true,
+		AuthType: "oauth_pkce",
+		Auth:     &db.ConnectionAuth{AccessToken: "tok-shared", RefreshToken: "ref-shared"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	plain, pfx, hash, _ := apikey.GenerateKey()
+	_, err = db.CreateAPIKey(&db.APIKeyRecord{
+		Name:               "pinned-account-pool",
+		KeyPrefix:          pfx,
+		KeyHash:            hash,
+		RoutingMode:        "pinned",
+		PinnedConnectionID: conn.ID,
+		RPMLimit:           20,
+		Enabled:            true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mock := &mockWorkspaceSwitchAdapter{failWS: "ws-1"}
+	mgr := NewManager()
+	mgr.adapterResolver = func(string) (provider.Provider, error) { return mock, nil }
+	gw := httptest.NewServer(mgr.Handler())
+	defer gw.Close()
+
+	reqBody := []byte(`{"model":"codex/gpt-5.6-sol","messages":[{"role":"user","content":"hi"}]}`)
+	req, _ := http.NewRequest(http.MethodPost, gw.URL+"/v1/chat/completions", bytes.NewReader(reqBody))
+	req.Header.Set("Authorization", "Bearer "+plain)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(out), "WS-2 OK") {
+		t.Fatalf("expected failover to ws-2 within same pinned account, got %d %s", resp.StatusCode, out)
+	}
+	if len(mock.seenWS) != 2 || mock.seenWS[0] != "ws-1" || mock.seenWS[1] != "ws-2" {
+		t.Fatalf("expected [ws-1 ws-2] attempts, got %v", mock.seenWS)
+	}
+
+	updated, _ := db.GetProviderConnection(conn.ID)
+	if !updated.Workspaces[0].IsInCooldown() || updated.Workspaces[1].IsInCooldown() {
+		t.Fatalf("expected only ws-1 in cooldown: %#v", updated.Workspaces)
+	}
+}
