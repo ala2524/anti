@@ -447,6 +447,15 @@ func (a *App) handleGatewayConnectionRefresh(w http.ResponseWriter, r *http.Requ
 	}
 	if conn.ProviderID == "codex" {
 		_, _ = provider.DiscoverCodexWorkspaces(r.Context(), conn, nil)
+		if adapter, aErr := provider.GetAdapter(conn.Adapter); aErr == nil {
+			if models, mErr := adapter.DiscoverModels(r.Context(), conn); mErr == nil && len(models) > 0 {
+				ids := make([]string, 0, len(models))
+				for _, m := range models {
+					ids = append(ids, m.ID)
+				}
+				_ = db.UpdateConnectionModels(conn.ID, ids)
+			}
+		}
 		updated, err := provider.RefreshCodexWorkspacesQuotas(r.Context(), conn, nil)
 		if err != nil {
 			writeError(w, http.StatusBadGateway, err.Error())

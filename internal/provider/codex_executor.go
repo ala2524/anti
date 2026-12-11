@@ -3,9 +3,11 @@ package provider
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -14,7 +16,12 @@ import (
 
 const codexCLIVersion = "0.167.1"
 
-var codexResponsesURLFn = func() string { return "https://chatgpt.com/backend-api/codex/responses" }
+var (
+	codexResponsesURLFn = func() string { return "https://chatgpt.com/backend-api/codex/responses" }
+	codexModelsURLFn    = func() string {
+		return "https://chatgpt.com/backend-api/codex/models?client_version=" + url.QueryEscape(codexCLIVersion)
+	}
+)
 
 // CodexAdapter implements the modular Provider interface for OpenAI Codex OAuth connections.
 type CodexAdapter struct {
@@ -59,14 +66,56 @@ func (a *CodexAdapter) FetchQuota(ctx context.Context, conn *db.ProviderConnecti
 	return q, nil
 }
 
-func (a *CodexAdapter) DiscoverModels(_ context.Context, conn *db.ProviderConnection) ([]ModelInfo, error) {
-	preset, _ := GetPreset("codex")
-	models := preset.DefaultModels
-	if conn != nil && len(conn.Models) > 0 {
-		models = conn.Models
+func (a *CodexAdapter) DiscoverModels(ctx context.Context, conn *db.ProviderConnection) ([]ModelInfo, error) {
+	var live []string
+	if conn != nil {
+		if auth, err := a.EnsureFreshAuth(ctx, conn); err == nil && auth != nil && strings.TrimSpace(auth.AccessToken) != "" {
+			reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			defer cancel()
+			if req, rErr := http.NewRequestWithContext(reqCtx, http.MethodGet, codexModelsURLFn(), nil); rErr == nil {
+				req.Header.Set("Authorization", "Bearer "+auth.AccessToken)
+				req.Header.Set("Accept", "application/json")
+				req.Header.Set("originator", "codex_cli_rs")
+				req.Header.Set("User-Agent", "codex_cli_rs/"+codexCLIVersion)
+				req.Header.Set("version", codexCLIVersion)
+				if wsID := strings.TrimSpace(conn.WorkspaceID); wsID != "" {
+					req.Header.Set("ChatGPT-Account-ID", wsID)
+				}
+				if resp, doErr := a.httpClient().Do(req); doErr == nil {
+					body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+					_ = resp.Body.Close()
+					if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+						live = parseCodexModelsPayload(body)
+					}
+				}
+			}
+		}
 	}
-	out := make([]ModelInfo, 0, len(models))
-	for _, m := range models {
+
+	preset, _ := GetPreset("codex")
+	var merged []string
+	seen := map[string]bool{}
+	appendUnique := func(items []string) {
+		for _, item := range items {
+			m := strings.TrimSpace(item)
+			if m == "" || seen[strings.ToLower(m)] {
+				continue
+			}
+			seen[strings.ToLower(m)] = true
+			merged = append(merged, m)
+		}
+	}
+
+	if len(live) > 0 {
+		appendUnique(live)
+	} else if conn != nil && len(conn.Models) > 0 {
+		appendUnique(conn.Models)
+	} else {
+		appendUnique(preset.DefaultModels)
+	}
+
+	out := make([]ModelInfo, 0, len(merged))
+	for _, m := range merged {
 		out = append(out, ModelInfo{
 			ID:         m,
 			Object:     "model",
@@ -75,6 +124,41 @@ func (a *CodexAdapter) DiscoverModels(_ context.Context, conn *db.ProviderConnec
 		})
 	}
 	return out, nil
+}
+
+func parseCodexModelsPayload(body []byte) []string {
+	var payload struct {
+		Models []struct {
+			Slug       string `json:"slug"`
+			ID         string `json:"id"`
+			Visibility string `json:"visibility"`
+		} `json:"models"`
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil
+	}
+	var out []string
+	for _, m := range payload.Models {
+		if strings.EqualFold(strings.TrimSpace(m.Visibility), "hide") {
+			continue
+		}
+		id := strings.TrimSpace(m.Slug)
+		if id == "" {
+			id = strings.TrimSpace(m.ID)
+		}
+		if id != "" {
+			out = append(out, id)
+		}
+	}
+	for _, d := range payload.Data {
+		if id := strings.TrimSpace(d.ID); id != "" {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 func (a *CodexAdapter) ExecuteChat(ctx context.Context, conn *db.ProviderConnection, rawBody []byte, model string, stream bool) (*StreamOrJSON, error) {

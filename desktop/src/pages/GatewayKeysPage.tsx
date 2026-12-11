@@ -1,16 +1,22 @@
 import * as React from "react";
 import {
+  ArrowDown,
+  ArrowUp,
   Check,
   Copy,
   KeyRound,
   Layers,
   Pause,
+  Pencil,
   Play,
   Plus,
   Power,
+  RefreshCw,
+  Search,
   Server,
   ShieldCheck,
   Trash2,
+  X,
 } from "lucide-react";
 import { copyToClipboard, getCommandRiskMeta } from "@/components/shared";
 import { Badge } from "@/components/ui/badge";
@@ -29,6 +35,7 @@ import type {
   GatewayKeyRecord,
   GatewayProxyStatus,
   GatewayRoutingMode,
+  ProviderPreset,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -36,6 +43,7 @@ interface GatewayKeysPageProps {
   proxyStatus: GatewayProxyStatus | null;
   autostart: boolean;
   proxyBusy: boolean;
+  presets: ProviderPreset[];
   connections: GatewayConnection[];
   keys: GatewayKeyRecord[];
   combos: GatewayComboRecord[];
@@ -43,6 +51,7 @@ interface GatewayKeysPageProps {
   onStartProxy: (port: number) => Promise<void>;
   onStopProxy: () => Promise<void>;
   onToggleAutostart: (next: boolean) => Promise<void>;
+  onRefreshModels: () => Promise<void>;
   onCreateKey: (payload: {
     name: string;
     routing_mode: GatewayRoutingMode;
@@ -70,6 +79,7 @@ export function GatewayKeysPage({
   proxyStatus,
   autostart,
   proxyBusy,
+  presets,
   connections,
   keys,
   combos,
@@ -77,6 +87,7 @@ export function GatewayKeysPage({
   onStartProxy,
   onStopProxy,
   onToggleAutostart,
+  onRefreshModels,
   onCreateKey,
   onToggleKey,
   onDeleteKey,
@@ -102,10 +113,109 @@ export function GatewayKeysPage({
 
   const [comboName, setComboName] = React.useState("");
   const [comboDesc, setComboDesc] = React.useState("");
-  const [comboStepsInput, setComboStepsInput] = React.useState(
-    "codex/gpt-5.6-sol, codex/gpt-5.6-terra",
-  );
+  const [comboSteps, setComboSteps] = React.useState<GatewayComboStep[]>([]);
+  const [comboProviderFilter, setComboProviderFilter] = React.useState<string>("all");
+  const [comboModelQuery, setComboModelQuery] = React.useState("");
+  const [customStepProvider, setCustomStepProvider] = React.useState("codex");
+  const [customStepModel, setCustomStepModel] = React.useState("");
   const [copiedComboId, setCopiedComboId] = React.useState<string | null>(null);
+
+  const availableCatalog = React.useMemo(() => {
+    const map = new Map<string, { providerId: string; connected: boolean; models: string[] }>();
+    const addModels = (providerId: string, connected: boolean, list: string[]) => {
+      const pid = providerId.trim().toLowerCase();
+      if (!pid) return;
+      let entry = map.get(pid);
+      if (!entry) {
+        entry = { providerId: pid, connected, models: [] };
+        map.set(pid, entry);
+      } else if (connected) {
+        entry.connected = true;
+      }
+      const seen = new Set(entry.models.map((m) => m.toLowerCase()));
+      for (const raw of list) {
+        const m = raw.trim();
+        if (!m || seen.has(m.toLowerCase())) continue;
+        seen.add(m.toLowerCase());
+        entry.models.push(m);
+      }
+    };
+
+    for (const c of connections) {
+      if (!c.enabled) continue;
+      addModels(c.provider_id, true, c.models ?? []);
+      const preset = presets.find((p) => p.id === c.provider_id);
+      if (preset?.default_models) {
+        addModels(c.provider_id, true, preset.default_models);
+      }
+    }
+    if (map.size === 0) {
+      for (const p of presets) {
+        if (p.default_models && p.default_models.length > 0) {
+          addModels(p.id, false, p.default_models);
+        }
+      }
+    }
+    return Array.from(map.values());
+  }, [connections, presets]);
+
+  const filteredCatalog = React.useMemo(() => {
+    const q = comboModelQuery.trim().toLowerCase();
+    return availableCatalog
+      .filter((entry) => comboProviderFilter === "all" || entry.providerId === comboProviderFilter)
+      .map((entry) => ({
+        ...entry,
+        models: q
+          ? entry.models.filter(
+              (m) =>
+                m.toLowerCase().includes(q) ||
+                `${entry.providerId}/${m}`.toLowerCase().includes(q),
+            )
+          : entry.models,
+      }))
+      .filter((entry) => entry.models.length > 0);
+  }, [availableCatalog, comboProviderFilter, comboModelQuery]);
+
+  const toggleComboStep = (providerId: string, model: string) => {
+    setComboSteps((prev) => {
+      const idx = prev.findIndex(
+        (s) => s.provider_id === providerId && s.model === model,
+      );
+      if (idx >= 0) {
+        return prev.filter((_, i) => i !== idx);
+      }
+      return [...prev, { provider_id: providerId, model }];
+    });
+  };
+
+  const moveComboStep = (idx: number, dir: -1 | 1) => {
+    setComboSteps((prev) => {
+      const nextIdx = idx + dir;
+      if (nextIdx < 0 || nextIdx >= prev.length) return prev;
+      const copy = [...prev];
+      const [item] = copy.splice(idx, 1);
+      copy.splice(nextIdx, 0, item);
+      return copy;
+    });
+  };
+
+  const addCustomComboStep = () => {
+    const raw = customStepModel.trim();
+    if (!raw) return;
+    let pid = customStepProvider.trim().toLowerCase() || "codex";
+    let mod = raw;
+    if (raw.includes("/")) {
+      const slash = raw.indexOf("/");
+      pid = raw.slice(0, slash).trim().toLowerCase();
+      mod = raw.slice(slash + 1).trim();
+    }
+    if (!pid || !mod) return;
+    setComboSteps((prev) => {
+      if (prev.some((s) => s.provider_id === pid && s.model === mod)) return prev;
+      return [...prev, { provider_id: pid, model: mod }];
+    });
+    setCustomStepModel("");
+  };
 
   React.useEffect(() => {
     if (proxyStatus?.port) {
@@ -180,31 +290,16 @@ export function GatewayKeysPage({
 
   const handleSubmitCombo = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!comboName.trim()) return;
-    const steps: GatewayComboStep[] = comboStepsInput
-      .split(/[\n,]+/)
-      .map((item) => item.trim())
-      .filter(Boolean)
-      .map((item) => {
-        const slash = item.indexOf("/");
-        if (slash > 0) {
-          return {
-            provider_id: item.slice(0, slash).trim(),
-            model: item.slice(slash + 1).trim(),
-          };
-        }
-        return { provider_id: "codex", model: item };
-      })
-      .filter((s) => s.provider_id && s.model);
-    if (steps.length === 0) return;
+    if (!comboName.trim() || comboSteps.length === 0) return;
     await onCreateCombo({
       name: comboName.trim(),
       description: comboDesc.trim() || undefined,
       strategy: "priority_fallback",
-      steps,
+      steps: comboSteps,
     });
     setComboName("");
     setComboDesc("");
+    setComboSteps([]);
   };
 
   const handleCopyComboModel = async (c: GatewayComboRecord) => {
@@ -594,42 +689,246 @@ export function GatewayKeysPage({
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3 text-xs">
-          <form onSubmit={(e) => void handleSubmitCombo(e)} className="grid gap-2.5 sm:grid-cols-4">
-            <div className="space-y-1">
-              <label className="font-medium text-foreground">Combo Adı *</label>
-              <input
-                required
-                value={comboName}
-                onChange={(e) => setComboName(e.target.value)}
-                placeholder="coding-pro"
-                className="h-8 w-full rounded-md border border-border bg-surface-sunken px-2.5 font-mono text-xs"
-              />
+          <form onSubmit={(e) => void handleSubmitCombo(e)} className="space-y-3">
+            <div className="grid gap-2.5 sm:grid-cols-3">
+              <div className="space-y-1">
+                <label className="font-medium text-foreground">Combo Adı *</label>
+                <input
+                  required
+                  value={comboName}
+                  onChange={(e) => setComboName(e.target.value)}
+                  placeholder="coding-pro"
+                  className="h-8 w-full rounded-md border border-border bg-surface-sunken px-2.5 font-mono text-xs"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="font-medium text-foreground">Açıklama (opsiyonel)</label>
+                <input
+                  value={comboDesc}
+                  onChange={(e) => setComboDesc(e.target.value)}
+                  placeholder="Cursor ana kodlama zinciri"
+                  className="h-8 w-full rounded-md border border-border bg-surface-sunken px-2.5 text-xs"
+                />
+              </div>
+              <div className="flex items-end">
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={busy || !comboName.trim() || comboSteps.length === 0}
+                  className="h-8 w-full gap-1 text-xs"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Combo Kaydet ({comboSteps.length} adım)
+                </Button>
+              </div>
             </div>
-            <div className="space-y-1 sm:col-span-2">
-              <label className="font-medium text-foreground">
-                Sıralı Adımlar (virgülle: sağlayıcı/model) *
-              </label>
-              <input
-                required
-                value={comboStepsInput}
-                onChange={(e) => setComboStepsInput(e.target.value)}
-                placeholder="codex/gpt-5.6-sol, codex/gpt-5.6-terra, deepseek/deepseek-chat"
-                className="h-8 w-full rounded-md border border-border bg-surface-sunken px-2.5 font-mono text-xs"
-              />
+
+            {/* Selected Ordered Steps */}
+            <div className="rounded-lg border border-border bg-surface-sunken/40 p-2.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-foreground">
+                  Seçili Sıralı Zincir ({comboSteps.length})
+                </span>
+                {comboSteps.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => setComboSteps([])}
+                    className="text-[10.5px] text-muted-foreground hover:text-destructive"
+                  >
+                    Temizle
+                  </button>
+                ) : null}
+              </div>
+              {comboSteps.length === 0 ? (
+                <p className="text-[11px] text-muted-foreground">
+                  Aşağıdaki listeden modellere tıklayarak 1. sıradan itibaren zincirinize ekleyin.
+                </p>
+              ) : (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {comboSteps.map((st, idx) => (
+                    <div
+                      key={`${st.provider_id}/${st.model}-${idx}`}
+                      className="flex items-center gap-1 rounded-md border border-primary/40 bg-primary/10 px-2 py-1 font-mono text-[11px] text-foreground"
+                    >
+                      <span className="font-semibold text-primary">{idx + 1}.</span>
+                      <span>
+                        {st.provider_id}/{st.model}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        title="Yukarı taşı"
+                        onClick={() => moveComboStep(idx, -1)}
+                        className="ml-0.5 text-muted-foreground hover:text-foreground disabled:opacity-30"
+                      >
+                        <ArrowUp className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === comboSteps.length - 1}
+                        title="Aşağı taşı"
+                        onClick={() => moveComboStep(idx, 1)}
+                        className="text-muted-foreground hover:text-foreground disabled:opacity-30"
+                      >
+                        <ArrowDown className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Kaldır"
+                        onClick={() => toggleComboStep(st.provider_id, st.model)}
+                        className="text-muted-foreground hover:text-destructive"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
-            <div className="flex items-end">
-              <Button type="submit" size="sm" disabled={busy} className="h-8 w-full gap-1 text-xs">
-                <Plus className="h-3.5 w-3.5" />
-                Combo Kaydet
-              </Button>
-            </div>
-            <div className="space-y-1 sm:col-span-4">
-              <input
-                value={comboDesc}
-                onChange={(e) => setComboDesc(e.target.value)}
-                placeholder="İsteğe bağlı açıklama (ör. Cursor ana kodlama zinciri)"
-                className="h-7 w-full rounded-md border border-border bg-surface-sunken px-2.5 text-[11px]"
-              />
+
+            {/* Visual Click-to-Add Model Catalog */}
+            <div className="rounded-lg border border-border bg-surface-sunken/25 p-2.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setComboProviderFilter("all")}
+                    className={cn(
+                      "rounded-md border px-2 py-0.5 text-[10.5px] font-medium transition-colors",
+                      comboProviderFilter === "all"
+                        ? "border-primary bg-primary/15 text-primary"
+                        : "border-border bg-surface text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    Tümü
+                  </button>
+                  {availableCatalog.map((entry) => (
+                    <button
+                      key={entry.providerId}
+                      type="button"
+                      onClick={() => setComboProviderFilter(entry.providerId)}
+                      className={cn(
+                        "rounded-md border px-2 py-0.5 text-[10.5px] font-medium uppercase transition-colors",
+                        comboProviderFilter === entry.providerId
+                          ? "border-primary bg-primary/15 text-primary"
+                          : "border-border bg-surface text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      {entry.providerId} ({entry.models.length})
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-2 top-1.5 h-3.5 w-3.5 text-muted-foreground" />
+                    <input
+                      value={comboModelQuery}
+                      onChange={(e) => setComboModelQuery(e.target.value)}
+                      placeholder="Model ara..."
+                      className="h-7 w-40 rounded-md border border-border bg-surface pl-7 pr-2 text-[11px]"
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => void onRefreshModels()}
+                    title="Bağlı sağlayıcılardan en güncel canlı model listesini çek"
+                    className="h-7 gap-1 px-2 text-[11px]"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    Canlı Modelleri Çek
+                  </Button>
+                </div>
+              </div>
+
+              <div className="max-h-48 space-y-2 overflow-y-auto pr-1">
+                {filteredCatalog.length === 0 ? (
+                  <p className="py-2 text-center text-[11px] text-muted-foreground">
+                    Eşleşen model bulunamadı. &quot;Canlı Modelleri Çek&quot; ile güncelleyebilir veya aşağıdan özel model ekleyebilirsiniz.
+                  </p>
+                ) : (
+                  filteredCatalog.map((entry) => (
+                    <div key={entry.providerId} className="space-y-1">
+                      <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                        {entry.providerId}
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {entry.models.map((mod) => {
+                          const stepIdx = comboSteps.findIndex(
+                            (s) => s.provider_id === entry.providerId && s.model === mod,
+                          );
+                          const selected = stepIdx >= 0;
+                          return (
+                            <button
+                              key={`${entry.providerId}/${mod}`}
+                              type="button"
+                              onClick={() => toggleComboStep(entry.providerId, mod)}
+                              className={cn(
+                                "flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-[11px] transition-colors",
+                                selected
+                                  ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                  : "border-border bg-surface text-foreground hover:border-primary/60 hover:bg-primary/5",
+                              )}
+                            >
+                              {selected ? (
+                                <span className="rounded bg-emerald-500/20 px-1 text-[9.5px] font-bold">
+                                  #{stepIdx + 1}
+                                </span>
+                              ) : (
+                                <Plus className="h-3 w-3 text-muted-foreground" />
+                              )}
+                              <span>{mod}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {/* Optional manual custom slug fallback */}
+              <div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-2">
+                <select
+                  aria-label="Özel model sağlayıcısı"
+                  value={customStepProvider}
+                  onChange={(e) => setCustomStepProvider(e.target.value)}
+                  className="h-7 rounded border border-border bg-surface px-1.5 text-[11px]"
+                >
+                  {availableCatalog.map((entry) => (
+                    <option key={entry.providerId} value={entry.providerId}>
+                      {entry.providerId}
+                    </option>
+                  ))}
+                  {!availableCatalog.some((e) => e.providerId === "codex") ? (
+                    <option value="codex">codex</option>
+                  ) : null}
+                </select>
+                <input
+                  value={customStepModel}
+                  onChange={(e) => setCustomStepModel(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      addCustomComboStep();
+                    }
+                  }}
+                  placeholder="Listede olmayan yeni model adı ekle (opsiyonel)..."
+                  className="h-7 flex-1 rounded border border-border bg-surface px-2 font-mono text-[11px]"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={!customStepModel.trim()}
+                  onClick={addCustomComboStep}
+                  className="h-7 px-2 text-[11px]"
+                >
+                  Ekle
+                </Button>
+              </div>
             </div>
           </form>
 
@@ -668,6 +967,20 @@ export function GatewayKeysPage({
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setComboName(c.name);
+                        setComboDesc(c.description ?? "");
+                        setComboSteps(c.steps ?? []);
+                      }}
+                      className="h-7 gap-1 text-xs"
+                    >
+                      <Pencil className="h-3 w-3" />
+                      Düzenle
+                    </Button>
                     <Button
                       type="button"
                       size="sm"

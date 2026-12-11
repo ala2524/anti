@@ -2094,6 +2094,7 @@ export default function App() {
                     proxyStatus={proxyStatus}
                     autostart={proxyAutostart}
                     proxyBusy={proxyBusy}
+                    presets={gwPresets}
                     connections={gwConnections}
                     keys={gwKeys}
                     combos={gwCombos}
@@ -2101,6 +2102,7 @@ export default function App() {
                     onStartProxy={handleStartProxy}
                     onStopProxy={handleStopProxy}
                     onToggleAutostart={handleToggleProxyAutostart}
+                    onRefreshModels={handleRefreshAllGatewayConnections}
                     onCreateKey={handleCreateGatewayKey}
                     onToggleKey={handleToggleGatewayKey}
                     onDeleteKey={handleDeleteGatewayKey}

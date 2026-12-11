@@ -464,3 +464,43 @@ func TestParseCodexRateLimitHeadersAndRetryAfter(t *testing.T) {
 		t.Fatalf("expected Retry-After precedence 45s, got %v", got)
 	}
 }
+
+func TestCodexLiveDiscoverModels(t *testing.T) {
+	origModelsURL := codexModelsURLFn
+	t.Cleanup(func() { codexModelsURLFn = origModelsURL })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("ChatGPT-Account-ID") != "ws-live-1" {
+			t.Errorf("expected ChatGPT-Account-ID ws-live-1, got %q", r.Header.Get("ChatGPT-Account-ID"))
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"models": []map[string]any{
+				{"slug": "gpt-5.4", "visibility": "list"},
+				{"slug": "gpt-5.3-codex", "visibility": "list"},
+				{"slug": "internal-hidden-model", "visibility": "hide"},
+			},
+		})
+	}))
+	defer srv.Close()
+	codexModelsURLFn = func() string { return srv.URL + "/models" }
+
+	adapter := &CodexAdapter{Client: srv.Client()}
+	conn := &db.ProviderConnection{
+		ID:          "conn-live",
+		ProviderID:  "codex",
+		Adapter:     "codex_oauth",
+		WorkspaceID: "ws-live-1",
+		Auth: &db.ConnectionAuth{
+			AccessToken:     "live-tok",
+			ExpiryTimestamp: time.Now().Add(time.Hour).Unix(),
+		},
+	}
+
+	models, err := adapter.DiscoverModels(context.Background(), conn)
+	if err != nil {
+		t.Fatalf("DiscoverModels: %v", err)
+	}
+	if len(models) != 2 || models[0].ID != "gpt-5.4" || models[1].ID != "gpt-5.3-codex" {
+		t.Fatalf("expected 2 visible live models, got %#v", models)
+	}
+}
