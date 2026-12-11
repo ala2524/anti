@@ -28,6 +28,7 @@ import {
   getAccountAuthState,
   getAccountResetBreakdown,
   getTierMeta,
+  isAccountFirstUseUnverified,
   parseAccountStatusTags,
   parseQuotaPercent,
 } from "@/components/shared";
@@ -393,6 +394,7 @@ export function AccountAnalyticsPanel({
   const isBlocked = authState === "blocked";
   const isPaidOff = authState === "paid_disabled";
   const isReauth = authState === "reauth_required";
+  const isFirstUse = isAccountFirstUseUnverified(account);
   const isCliActive = Boolean(account.active_cli || tags.includes("cli"));
   const isIdeActive = Boolean(account.active_ide || tags.includes("ide"));
   const isExpired = Boolean(
@@ -451,7 +453,18 @@ export function AccountAnalyticsPanel({
         ? "text-warning"
         : "text-success";
 
-  const statusTags = tags.filter((t) => t !== "cli" && t !== "ide");
+  // Exclude tags already represented by header badges or eff.shortBadge to avoid duplicates.
+  const duplicateEffTags = new Set([
+    "cli",
+    "ide",
+    ...(isPending ? ["pending"] : []),
+    ...(isValidation ? ["verify"] : []),
+    ...(isBlocked ? ["blocked"] : []),
+    ...(isPaidOff ? ["paid-off"] : []),
+    ...(isReauth ? ["reauth"] : []),
+    ...(inCooldown ? ["cooldown"] : []),
+  ]);
+  const statusTags = tags.filter((t) => !duplicateEffTags.has(t));
 
   return (
     <Card className="border-primary/35 bg-surface shadow-sm">
@@ -586,7 +599,17 @@ export function AccountAnalyticsPanel({
                 <StatusTagBadge key={tag} tag={tag} />
               ))}
 
-              {!isCliActive && !isIdeActive && statusTags.length === 0 ? (
+              {isFirstUse ? (
+                <Badge
+                  variant="warning"
+                  title="Bu hesap bu cihazda Antigravity ile henüz canlı doğrulanmadı — ilk geçişte doğrulama istenebilir"
+                  className="h-5 px-1.5 text-[10px]"
+                >
+                  İlk Doğrulama Gerekli
+                </Badge>
+              ) : null}
+
+              {!isCliActive && !isIdeActive && statusTags.length === 0 && !isFirstUse ? (
                 <Badge
                   variant="outline"
                   className="h-5 px-1.5 text-[10px] text-muted-foreground"
@@ -714,6 +737,32 @@ export function AccountAnalyticsPanel({
 
       <CardContent className="space-y-4 pt-4">
         {/* Priority Inline Status Alerts */}
+        {isFirstUse ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-warning/45 bg-warning/10 px-3.5 py-2.5 text-xs">
+            <div className="flex min-w-0 flex-1 items-start gap-2.5">
+              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+              <div className="min-w-0 space-y-0.5">
+                <p className="font-semibold text-warning">
+                  İlk Kullanım: Bu hesap bu cihazda Antigravity ile henüz doğrulanmadı
+                </p>
+                <p className="text-[11px] leading-relaxed text-muted-foreground">
+                  <code className="font-mono text-foreground">{account.email}</code> için Google OAuth kaydı tamamlandı ancak Antigravity üzerinden henüz canlı oturum/kota verisi alınmadı. İlk geçişte Antigravity açılıp hesap/cihaz onayı isteyebilir; onayı tamamladıktan sonra <strong>Yenile</strong> butonuna basın.
+                </p>
+              </div>
+            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={runningCommand}
+              onClick={() => onRefreshAccount(account.email)}
+              className="h-7 shrink-0 gap-1 px-2.5 text-[11px]"
+            >
+              <RefreshCw className="h-3 w-3" />
+              <span>Doğrulamayı Kontrol Et</span>
+            </Button>
+          </div>
+        ) : null}
+
         {isValidation ? (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-warning/55 bg-warning/10 px-3.5 py-3 text-xs">
             <div className="flex min-w-0 flex-1 items-start gap-2.5">

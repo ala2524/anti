@@ -39,6 +39,7 @@ import {
   getAccountAuthState,
   getAccountResetBreakdown,
   getTierMeta,
+  isAccountFirstUseUnverified,
   parseAccountStatusTags,
   splitActiveAndOptimalAccounts,
   type NavTabId,
@@ -149,6 +150,7 @@ function SidebarAccountCard({
   const isBlocked = authState === "blocked";
   const isPaidOff = authState === "paid_disabled";
   const isReauth = authState === "reauth_required";
+  const isFirstUse = isAccountFirstUseUnverified(acc);
   const isExpired = Boolean(
     !isPending && (acc.token_expired || tags.includes("token-exp")),
   );
@@ -253,6 +255,15 @@ function SidebarAccountCard({
                 className="h-4 px-1 text-[9px] uppercase"
               >
                 Onay Gerekli
+              </Badge>
+            ) : null}
+            {isFirstUse ? (
+              <Badge
+                variant="warning"
+                title="Bu hesap bu cihazda Antigravity ile ilk kez kullanılacak — ilk geçişte doğrulama/onay isteyebilir"
+                className="h-4 px-1 text-[9px]"
+              >
+                İlk Doğrulama
               </Badge>
             ) : null}
             {isBlocked ? (

@@ -18,6 +18,7 @@ import {
   findActiveTargetAccounts,
   getAccountAuthState,
   getAccountResetBreakdown,
+  isAccountFirstUseUnverified,
   sortAccounts,
   stripAnsi,
   type ConfirmOptions,
@@ -667,6 +668,9 @@ export default function App() {
       const needsAccountValidation = Boolean(
         targetAcc && getAccountAuthState(targetAcc) === "validation_required",
       );
+      const isFirstUseAccount = Boolean(
+        targetAcc && isAccountFirstUseUnverified(targetAcc),
+      );
 
       const executeFastSwitch = (restartIDE: boolean) => {
         setSelectedEmail(email);
@@ -720,9 +724,14 @@ export default function App() {
         const verifyNote = needsDeviceVerify
           ? ` Ayrıca bu cihazda ilk CLI cihaz onayı henüz yapılmadığı için önce tarayıcıda onay penceresi açılacaktır.`
           : "";
+        const firstUseNote = isFirstUseAccount
+          ? ` Not: ${email} bu cihazda Antigravity ile ilk kez kullanılacak; açıldığında hesap/cihaz doğrulaması istenebilir (tamamladıktan sonra Yenile'ye basın).`
+          : "";
         setConfirmState({
-          title: "Antigravity Açık — Güvenli CLI Geçişi",
-          description: `Antigravity şu an çalışıyor ve CLI ile aynı kimlik deposunu paylaşıyor. Açıkken geçiş yapmak token çakışmasına veya oturum karışmasına yol açabilir. Önerilen yöntem: Antigravity'yi kapatıp ${email} hesabına geçmek ve yeniden açmaktır.${verifyNote}`,
+          title: isFirstUseAccount
+            ? "İlk Kullanım & Güvenli CLI Geçişi"
+            : "Antigravity Açık — Güvenli CLI Geçişi",
+          description: `Antigravity şu an çalışıyor ve CLI ile aynı kimlik deposunu paylaşıyor. Açıkken geçiş yapmak token çakışmasına veya oturum karışmasına yol açabilir. Önerilen yöntem: Antigravity'yi kapatıp ${email} hesabına geçmek ve yeniden açmaktır.${verifyNote}${firstUseNote}`,
           commandPreview: `anti switch ${email} --target cli --restart-ide --no-sync`,
           confirmLabel: "Kapat, Geç ve Yeniden Aç",
           secondaryLabel: "Açık Bırak, Sadece CLI",
@@ -739,6 +748,18 @@ export default function App() {
           description: `Bu bilgisayarda Antigravity CLI ilk giriş & cihaz onayı henüz yapılmamış (${info?.device_verification?.reason || "agy login gerekli"}). Önce tarayıcıda resmi onay penceresi açılacak, ardından otomatik olarak ${email} hesabına geçilecektir.`,
           commandPreview: `anti switch ${email} --target cli --no-sync`,
           confirmLabel: "Tarayıcıda Doğrula ve Geçiş Yap",
+          variant: "default",
+          onConfirm: () => executeFastSwitch(false),
+        });
+        return;
+      }
+
+      if (isFirstUseAccount) {
+        setConfirmState({
+          title: "İlk Kullanım — Antigravity Doğrulaması Gerekebilir",
+          description: `${email} hesabı bu cihazda Antigravity ile daha önce hiç doğrulanmamış görünüyor (canlı kullanım verisi yok). Geçiş yaptıktan sonra Antigravity açıldığında ilk hesap/cihaz onayı istenebilir; onayı tamamlayıp 'Yenile' butonuna bastığınızda bu uyarı kalkacaktır.`,
+          commandPreview: `anti switch ${email} --target cli --no-sync`,
+          confirmLabel: "Anladım, CLI'a Geç",
           variant: "default",
           onConfirm: () => executeFastSwitch(false),
         });

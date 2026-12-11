@@ -480,6 +480,19 @@ export function getAccountAuthState(acc: AccountSummary): AccountAuthState {
   return "logged_in";
 }
 
+/**
+ * Reports whether a logged-in account has never completed a live Antigravity/CLI
+ * usage sync on this machine yet, meaning its first switch may trigger
+ * Antigravity's first-time account/device confirmation screen.
+ */
+export function isAccountFirstUseUnverified(acc: AccountSummary): boolean {
+  if (getAccountAuthState(acc) !== "logged_in") {
+    return false;
+  }
+  const hasGroups = Array.isArray(acc.usage_groups) && acc.usage_groups.length > 0;
+  return !acc.has_live_usage && !hasGroups;
+}
+
 function accountAuthRank(acc: AccountSummary): number {
   const st = getAccountAuthState(acc);
   if (st === "logged_in") {

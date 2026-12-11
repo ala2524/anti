@@ -44,6 +44,7 @@ import {
   getAccountAuthState,
   getAccountResetBreakdown,
   getTierMeta,
+  isAccountFirstUseUnverified,
   parseAccountStatusTags,
   type ConfirmOptions,
   type RunCommandOptions,
@@ -371,6 +372,12 @@ export function AccountsPage({
       const targetAcc = accounts.find(
         (a) => a.email.toLowerCase() === email.toLowerCase(),
       );
+      const isFirstUseAccount = Boolean(
+        targetAcc && isAccountFirstUseUnverified(targetAcc),
+      );
+      const firstUseNote = isFirstUseAccount
+        ? ` Not: ${email} bu cihazda Antigravity ile ilk kez kullanılacak; açıldığında hesap/cihaz doğrulaması istenebilir (onay sonrası Yenile'ye basın).`
+        : "";
       if (targetAcc && getAccountAuthState(targetAcc) === "validation_required") {
         const ideRunning = Boolean(appStatus?.running);
         const ideNote = ideRunning
@@ -398,8 +405,10 @@ export function AccountsPage({
           ? ` Ayrıca bu cihazda ilk CLI cihaz onayı henüz yapılmadığı için önce tarayıcıda onay penceresi açılacaktır.`
           : "";
         onConfirm({
-          title: "Antigravity Açık — Güvenli CLI Geçişi",
-          description: `Antigravity şu an çalışıyor ve CLI ile aynı kimlik deposunu paylaşıyor. Açıkken geçiş yapmak token çakışmasına veya oturum karışmasına yol açabilir. Önerilen yöntem: Antigravity'yi kapatıp ${email} hesabına geçmek ve yeniden açmaktır.${verifyNote}`,
+          title: isFirstUseAccount
+            ? "İlk Kullanım & Güvenli CLI Geçişi"
+            : "Antigravity Açık — Güvenli CLI Geçişi",
+          description: `Antigravity şu an çalışıyor ve CLI ile aynı kimlik deposunu paylaşıyor. Açıkken geçiş yapmak token çakışmasına veya oturum karışmasına yol açabilir. Önerilen yöntem: Antigravity'yi kapatıp ${email} hesabına geçmek ve yeniden açmaktır.${verifyNote}${firstUseNote}`,
           commandPreview: `anti switch ${email} --target cli --restart-ide --no-sync`,
           confirmLabel: "Kapat, Geç ve Yeniden Aç",
           secondaryLabel: "Açık Bırak, Sadece CLI",
@@ -413,7 +422,7 @@ export function AccountsPage({
       if (needsDeviceVerify) {
         onConfirm({
           title: "Önce Cihaz Doğrulaması Gerekli",
-          description: `Bu cihazda Antigravity CLI ilk giriş & cihaz onayı henüz yapılmamış (${deviceVerification?.reason || "agy login gerekli"}). Devam ettiğinizde önce tarayıcıda resmi giriş ve cihaz onayı açılacak, ardından otomatik olarak ${email} hesabına geçiş yapılacaktır.`,
+          description: `Bu cihazda Antigravity CLI ilk giriş & cihaz onayı henüz yapılmamış (${deviceVerification?.reason || "agy login gerekli"}). Devam ettiğinizde önce tarayıcıda resmi giriş ve cihaz onayı açılacak, ardından otomatik olarak ${email} hesabına geçiş yapılacaktır.${firstUseNote}`,
           commandPreview: `anti switch ${email} --target ${cliTarget}${target === "agy" ? " --no-sync" : ""}`,
           confirmLabel: "Tarayıcıda Doğrula ve Geçiş Yap",
           variant: "default",
@@ -428,10 +437,22 @@ export function AccountsPage({
             target === "ide"
               ? "Antigravity IDE Hesabı Değiştirilsin mi?"
               : "CLI ve Antigravity IDE Hesabı Değiştirilsin mi?",
-          description: `Açık olan Antigravity IDE penceresi kapatılıp ${email} hesabıyla yeniden başlatılacak. Kaydedilmemiş açık işiniz varsa önce kaydedin.`,
+          description: `Açık olan Antigravity IDE penceresi kapatılıp ${email} hesabıyla yeniden başlatılacak. Kaydedilmemiş açık işiniz varsa önce kaydedin.${firstUseNote}`,
           commandPreview: `anti switch ${email} --target ${cliTarget}`,
           confirmLabel: "Geç ve Yeniden Başlat",
           variant: "destructive",
+          onConfirm: () => executeSwitch(false),
+        });
+        return;
+      }
+
+      if (isFirstUseAccount) {
+        onConfirm({
+          title: "İlk Kullanım — Antigravity Doğrulaması Gerekebilir",
+          description: `${email} hesabı bu cihazda Antigravity ile daha önce hiç doğrulanmamış görünüyor (canlı kullanım verisi yok). Geçiş yaptıktan sonra Antigravity açıldığında ilk hesap/cihaz onayı istenebilir; onayı tamamlayıp 'Yenile' butonuna bastığınızda bu uyarı kalkacaktır.`,
+          commandPreview: `anti switch ${email} --target ${cliTarget}${target === "agy" ? " --no-sync" : ""}`,
+          confirmLabel: "Anladım, Geçiş Yap",
+          variant: "default",
           onConfirm: () => executeSwitch(false),
         });
         return;
