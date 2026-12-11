@@ -75,6 +75,7 @@ func (a *CodexAdapter) DiscoverModels(ctx context.Context, conn *db.ProviderConn
 			if req, rErr := http.NewRequestWithContext(reqCtx, http.MethodGet, codexModelsURLFn(), nil); rErr == nil {
 				req.Header.Set("Authorization", "Bearer "+auth.AccessToken)
 				req.Header.Set("Accept", "application/json")
+				req.Header.Set("OpenAI-Beta", "responses=experimental")
 				req.Header.Set("originator", "codex_cli_rs")
 				req.Header.Set("User-Agent", "codex_cli_rs/"+codexCLIVersion)
 				req.Header.Set("version", codexCLIVersion)

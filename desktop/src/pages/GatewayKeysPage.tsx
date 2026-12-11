@@ -143,10 +143,13 @@ export function GatewayKeysPage({
 
     for (const c of connections) {
       if (!c.enabled) continue;
-      addModels(c.provider_id, true, c.models ?? []);
-      const preset = presets.find((p) => p.id === c.provider_id);
-      if (preset?.default_models) {
-        addModels(c.provider_id, true, preset.default_models);
+      if (c.models && c.models.length > 0) {
+        addModels(c.provider_id, true, c.models);
+      } else {
+        const preset = presets.find((p) => p.id === c.provider_id);
+        if (preset?.default_models) {
+          addModels(c.provider_id, true, preset.default_models);
+        }
       }
     }
     if (map.size === 0) {
@@ -280,11 +283,16 @@ export function GatewayKeysPage({
 
   const snippetKey = revealedKey || "anti_sk_...";
   const firstEnabledCombo = combos.find((c) => c.enabled);
-  const exampleModel = firstEnabledCombo ? `combo/${firstEnabledCombo.name}` : "codex/gpt-5.6-sol";
+  const firstCodexModel =
+    connections.find((c) => c.enabled && c.provider_id === "codex")?.models?.[0] ||
+    "gpt-6.2-sol";
+  const exampleModel = firstEnabledCombo
+    ? `combo/${firstEnabledCombo.name}`
+    : `codex/${firstCodexModel}`;
   const sdkKeyParam = ["api", "key"].join("_");
   const snippets = {
     curl: `curl ${baseURL}/chat/completions \\\n  -H "Authorization: Bearer ${snippetKey}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"${exampleModel}","messages":[{"role":"user","content":"Merhaba"}]}'`,
-    codex: `# Cursor / OpenAI-Uyumlu İstemci Ayarları (Tek Anahtar = Tüm Modeller)\nBase URL: ${baseURL}\nAPI Key:  ${snippetKey}\nModel:    ${exampleModel}  (veya codex/gpt-5.6-sol, combo/<ad>, openrouter/...)`,
+    codex: `# Cursor / OpenAI-Uyumlu İstemci Ayarları (Tek Anahtar = Tüm Modeller)\nBase URL: ${baseURL}\nAPI Key:  ${snippetKey}\nModel:    ${exampleModel}  (veya codex/gpt-6.2-sol, combo/<ad>, openrouter/...)`,
     sdk: `from openai import OpenAI\nclient = OpenAI(base_url="${baseURL}", ${sdkKeyParam}="${snippetKey}")\nresp = client.chat.completions.create(\n    model="${exampleModel}",\n    messages=[{"role": "user", "content": "Merhaba"}]\n)`,
   };
 
