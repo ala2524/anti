@@ -861,6 +861,30 @@ func (a *App) handleGatewayUsage(w http.ResponseWriter, r *http.Request) {
 	if logs == nil {
 		logs = []db.ProxyUsageLog{}
 	}
+	var totalCost float64
+	for i := range sum.ByModel {
+		cost, pricing := provider.EstimateModelCostUSD(
+			sum.ByModel[i].ProviderID,
+			sum.ByModel[i].Model,
+			sum.ByModel[i].PromptTokens,
+			sum.ByModel[i].CompletionTokens,
+		)
+		sum.ByModel[i].EstimatedCostUSD = cost
+		sum.ByModel[i].InputPricePerM = pricing.InputPerMillion
+		sum.ByModel[i].OutputPricePerM = pricing.OutputPerMillion
+		sum.ByModel[i].IsSubscription = pricing.IsSubscription
+		totalCost += cost
+	}
+	sum.EstimatedCostUSD = totalCost
+	for i := range logs {
+		cost, _ := provider.EstimateModelCostUSD(
+			logs[i].ProviderID,
+			logs[i].Model,
+			logs[i].PromptTokens,
+			logs[i].CompletionTokens,
+		)
+		logs[i].EstimatedCostUSD = cost
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"summary": sum,
 		"logs":    logs,

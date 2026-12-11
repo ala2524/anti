@@ -105,22 +105,38 @@ type ProxyUsageLog struct {
 	Model            string `json:"model"`
 	Endpoint         string `json:"endpoint"`
 	StatusCode       int    `json:"status_code"`
-	PromptTokens     int    `json:"prompt_tokens"`
-	CompletionTokens int    `json:"completion_tokens"`
-	LatencyMS        int64  `json:"latency_ms"`
-	ErrorCode        string `json:"error_code,omitempty"`
+	PromptTokens     int     `json:"prompt_tokens"`
+	CompletionTokens int     `json:"completion_tokens"`
+	LatencyMS        int64   `json:"latency_ms"`
+	ErrorCode        string  `json:"error_code,omitempty"`
+	EstimatedCostUSD float64 `json:"estimated_cost_usd,omitempty"`
 }
 
-// UsageBucketSummary holds aggregated stats for a key, provider, or connection.
+// UsageBucketSummary holds aggregated stats for a key, provider, model, or connection.
 type UsageBucketSummary struct {
-	ID               string `json:"id"`
-	TotalRequests    int    `json:"total_requests"`
-	SuccessRequests  int    `json:"success_requests"`
-	ErrorRequests    int    `json:"error_requests"`
-	RateLimitedCount int    `json:"rate_limited_count"`
-	PromptTokens     int    `json:"prompt_tokens"`
-	CompletionTokens int    `json:"completion_tokens"`
-	AvgLatencyMS     int64  `json:"avg_latency_ms"`
+	ID               string  `json:"id"`
+	ProviderID       string  `json:"provider_id,omitempty"`
+	Model            string  `json:"model,omitempty"`
+	TotalRequests    int     `json:"total_requests"`
+	SuccessRequests  int     `json:"success_requests"`
+	ErrorRequests    int     `json:"error_requests"`
+	RateLimitedCount int     `json:"rate_limited_count"`
+	PromptTokens     int     `json:"prompt_tokens"`
+	CompletionTokens int     `json:"completion_tokens"`
+	AvgLatencyMS     int64   `json:"avg_latency_ms"`
+	EstimatedCostUSD float64 `json:"estimated_cost_usd,omitempty"`
+	InputPricePerM   float64 `json:"input_price_per_m,omitempty"`
+	OutputPricePerM  float64 `json:"output_price_per_m,omitempty"`
+	IsSubscription   bool    `json:"is_subscription,omitempty"`
+}
+
+// UsageTimeBucket holds aggregated request and token counts for a time window bucket.
+type UsageTimeBucket struct {
+	BucketUnix       int64 `json:"bucket_unix"`
+	Requests         int   `json:"requests"`
+	ErrorRequests    int   `json:"error_requests"`
+	PromptTokens     int   `json:"prompt_tokens"`
+	CompletionTokens int   `json:"completion_tokens"`
 }
 
 // UsageSummary summarizes gateway activity since a timestamp.
@@ -133,8 +149,11 @@ type UsageSummary struct {
 	PromptTokens     int                  `json:"prompt_tokens"`
 	CompletionTokens int                  `json:"completion_tokens"`
 	AvgLatencyMS     int64                `json:"avg_latency_ms"`
+	EstimatedCostUSD float64              `json:"estimated_cost_usd,omitempty"`
 	ByProvider       []UsageBucketSummary `json:"by_provider,omitempty"`
+	ByModel          []UsageBucketSummary `json:"by_model,omitempty"`
 	ByKey            []UsageBucketSummary `json:"by_key,omitempty"`
+	TimeSeries       []UsageTimeBucket    `json:"time_series,omitempty"`
 }
 
 func marshalStringSlice(items []string) string {
@@ -1298,6 +1317,54 @@ func QueryProxyUsageSummary(sinceUnix int64, keyID string) (*UsageSummary, error
 			var b UsageBucketSummary
 			if krows.Scan(&b.ID, &b.TotalRequests, &b.SuccessRequests, &b.ErrorRequests, &b.RateLimitedCount, &b.PromptTokens, &b.CompletionTokens, &b.AvgLatencyMS) == nil {
 				out.ByKey = append(out.ByKey, b)
+			}
+		}
+	}
+
+	mrows, err := conn.Query(`
+		SELECT
+			COALESCE(provider_id, 'unknown'),
+			COALESCE(model, 'unknown'),
+			COUNT(*),
+			COALESCE(SUM(CASE WHEN status_code >= 200 AND status_code < 300 THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN status_code >= 400 THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN status_code = 429 THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(prompt_tokens), 0),
+			COALESCE(SUM(completion_tokens), 0),
+			COALESCE(CAST(AVG(latency_ms) AS INTEGER), 0)
+		FROM proxy_usage_logs `+where+` GROUP BY provider_id, model ORDER BY (COALESCE(SUM(prompt_tokens),0) + COALESCE(SUM(completion_tokens),0)) DESC, COUNT(*) DESC`, args...,
+	)
+	if err == nil {
+		defer mrows.Close()
+		for mrows.Next() {
+			var b UsageBucketSummary
+			if mrows.Scan(&b.ProviderID, &b.Model, &b.TotalRequests, &b.SuccessRequests, &b.ErrorRequests, &b.RateLimitedCount, &b.PromptTokens, &b.CompletionTokens, &b.AvgLatencyMS) == nil {
+				b.ID = b.ProviderID + "/" + b.Model
+				out.ByModel = append(out.ByModel, b)
+			}
+		}
+	}
+
+	bucketSecs := int64(3600)
+	if time.Now().Unix()-sinceUnix > 48*3600 {
+		bucketSecs = 86400
+	}
+	tsArgs := append([]any{bucketSecs, bucketSecs}, args...)
+	tsRows, err := conn.Query(`
+		SELECT
+			(timestamp / ?) * ? AS bucket_unix,
+			COUNT(*),
+			COALESCE(SUM(CASE WHEN status_code >= 400 THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(prompt_tokens), 0),
+			COALESCE(SUM(completion_tokens), 0)
+		FROM proxy_usage_logs `+where+` GROUP BY bucket_unix ORDER BY bucket_unix ASC`, tsArgs...,
+	)
+	if err == nil {
+		defer tsRows.Close()
+		for tsRows.Next() {
+			var tb UsageTimeBucket
+			if tsRows.Scan(&tb.BucketUnix, &tb.Requests, &tb.ErrorRequests, &tb.PromptTokens, &tb.CompletionTokens) == nil {
+				out.TimeSeries = append(out.TimeSeries, tb)
 			}
 		}
 	}

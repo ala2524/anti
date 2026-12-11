@@ -1,5 +1,11 @@
 import * as React from "react";
-import { Activity, RefreshCw } from "lucide-react";
+import {
+  Activity,
+  BarChart3,
+  Coins,
+  Cpu,
+  RefreshCw,
+} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -19,6 +25,28 @@ interface GatewayUsagePageProps {
   onRefresh: (hours: number, keyId?: string) => void;
 }
 
+function formatCompactTokens(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return "0";
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
+  return String(n);
+}
+
+function formatUSD(v?: number): string {
+  const n = v ?? 0;
+  if (!Number.isFinite(n) || n <= 0) return "$0.00";
+  if (n < 0.01) return `$${n.toFixed(4)}`;
+  return `$${n.toFixed(2)}`;
+}
+
+function formatBucketLabel(unix: number, isDaily: boolean): string {
+  const d = new Date(unix * 1000);
+  if (isDaily) {
+    return d.toLocaleDateString("tr-TR", { day: "2-digit", month: "2-digit" });
+  }
+  return d.toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit" });
+}
+
 export function GatewayUsagePage({
   usage,
   keys,
@@ -27,24 +55,55 @@ export function GatewayUsagePage({
 }: GatewayUsagePageProps) {
   const [hours, setHours] = React.useState(24);
   const [keyFilter, setKeyFilter] = React.useState("");
+  const [chartMetric, setChartMetric] = React.useState<"tokens" | "requests">("tokens");
 
   const sum = usage?.summary;
   const logs = usage?.logs ?? [];
+  const byModel = sum?.by_model ?? [];
+  const timeSeries = sum?.time_series ?? [];
+  const isDailyChart = hours > 48;
+
   const keyNameById = React.useMemo(() => {
     const m = new Map<string, string>();
     for (const k of keys) m.set(k.id, k.name);
     return m;
   }, [keys]);
 
+  const promptTokens = sum?.prompt_tokens ?? 0;
+  const completionTokens = sum?.completion_tokens ?? 0;
+  const totalTokens = promptTokens + completionTokens;
+  const totalCost = sum?.estimated_cost_usd ?? 0;
+
+  const maxSeriesVal = React.useMemo(() => {
+    let max = 1;
+    for (const pt of timeSeries) {
+      const val =
+        chartMetric === "tokens"
+          ? pt.prompt_tokens + pt.completion_tokens
+          : pt.requests;
+      if (val > max) max = val;
+    }
+    return max;
+  }, [timeSeries, chartMetric]);
+
+  const maxModelTokens = React.useMemo(() => {
+    let max = 1;
+    for (const m of byModel) {
+      const t = m.prompt_tokens + m.completion_tokens;
+      if (t > max) max = t;
+    }
+    return max;
+  }, [byModel]);
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h1 className="text-lg font-semibold tracking-tight text-foreground">
-            Gateway Kullanımı & Denetim Logları
+            Gateway Kullanımı, Token & Maliyet Analizi
           </h1>
           <p className="text-xs text-muted-foreground">
-            Yalnızca istek sayısı, token ve durum kodu kaydedilir; prompt içerikleri ve gizli anahtarlar asla saklanmaz.
+            Model bazlı Girdi (Input) / Çıktı (Output) token tüketimi, tahmini API eşdeğer değeri ($) ve zaman grafikleri. Prompt içerikleri asla saklanmaz.
           </p>
         </div>
 
@@ -93,8 +152,8 @@ export function GatewayUsagePage({
         </div>
       </div>
 
-      {/* Summary metrics */}
-      <div className="grid gap-3 sm:grid-cols-4">
+      {/* Summary KPI Cards */}
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
         <Card>
           <CardHeader className="pb-1">
             <CardDescription className="text-[11px]">Toplam İstek</CardDescription>
@@ -103,46 +162,250 @@ export function GatewayUsagePage({
             </CardTitle>
           </CardHeader>
           <CardContent className="text-[11px] text-muted-foreground">
-            Başarılı: {sum?.success_requests ?? 0} · Hata: {sum?.error_requests ?? 0}
+            Başarılı: <strong className="text-foreground">{sum?.success_requests ?? 0}</strong> · Hata: {sum?.error_requests ?? 0}
           </CardContent>
         </Card>
 
         <Card>
           <CardHeader className="pb-1">
-            <CardDescription className="text-[11px]">429 / Limit Koruması</CardDescription>
-            <CardTitle className="font-mono text-xl">
-              {sum?.rate_limited_count ?? 0}
+            <CardDescription className="text-[11px]">Girdi Token (Input)</CardDescription>
+            <CardTitle className="font-mono text-xl text-sky-500 dark:text-sky-400">
+              {formatCompactTokens(promptTokens)}
             </CardTitle>
           </CardHeader>
-          <CardContent className="text-[11px] text-muted-foreground">
-            RPM veya upstream 429 engelleri
+          <CardContent className="font-mono text-[10.5px] text-muted-foreground">
+            {promptTokens.toLocaleString("tr-TR")} token
           </CardContent>
         </Card>
 
         <Card>
           <CardHeader className="pb-1">
-            <CardDescription className="text-[11px]">Toplam Token</CardDescription>
-            <CardTitle className="font-mono text-xl">
-              {(sum?.prompt_tokens ?? 0) + (sum?.completion_tokens ?? 0)}
+            <CardDescription className="text-[11px]">Çıktı Token (Output)</CardDescription>
+            <CardTitle className="font-mono text-xl text-emerald-500 dark:text-emerald-400">
+              {formatCompactTokens(completionTokens)}
             </CardTitle>
           </CardHeader>
-          <CardContent className="text-[11px] text-muted-foreground">
-            {sum?.prompt_tokens ?? 0} girdi · {sum?.completion_tokens ?? 0} çıktı
+          <CardContent className="font-mono text-[10.5px] text-muted-foreground">
+            {completionTokens.toLocaleString("tr-TR")} token
           </CardContent>
         </Card>
 
         <Card>
           <CardHeader className="pb-1">
-            <CardDescription className="text-[11px]">Ort. Gecikme</CardDescription>
+            <CardDescription className="flex items-center gap-1 text-[11px]">
+              <Coins className="h-3 w-3 text-amber-500" />
+              Tahmini API Değeri
+            </CardDescription>
+            <CardTitle className="font-mono text-xl text-amber-500 dark:text-amber-400">
+              {formatUSD(totalCost)}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="text-[10.5px] text-muted-foreground">
+            Toplam {formatCompactTokens(totalTokens)} token eşdeğeri
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="pb-1">
+            <CardDescription className="text-[11px]">Gecikme & 429</CardDescription>
             <CardTitle className="font-mono text-xl">
               {sum?.avg_latency_ms ?? 0} ms
             </CardTitle>
           </CardHeader>
           <CardContent className="text-[11px] text-muted-foreground">
-            Yerel proxy uçtan uca süresi
+            429 / Limit engeli: <strong className="text-foreground">{sum?.rate_limited_count ?? 0}</strong>
           </CardContent>
         </Card>
       </div>
+
+      {/* Time-Series Bar Chart */}
+      <Card>
+        <CardHeader className="pb-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle className="flex items-center gap-1.5 text-sm">
+                <BarChart3 className="h-4 w-4 text-primary" />
+                Kullanım Grafiği ({isDailyChart ? "Günlük" : "Saatlik"})
+              </CardTitle>
+              <CardDescription className="text-[11px]">
+                {chartMetric === "tokens"
+                  ? "Mavi: Girdi (Input) Token · Yeşil: Çıktı (Output) Token"
+                  : "Zaman dilimine göre toplam istek sayısı"}
+              </CardDescription>
+            </div>
+            <div className="flex items-center gap-1 rounded-md border border-border bg-surface-sunken p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setChartMetric("tokens")}
+                className={cn(
+                  "rounded px-2 py-0.5 font-medium transition-colors",
+                  chartMetric === "tokens"
+                    ? "bg-primary/15 text-primary"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                Token (Girdi / Çıktı)
+              </button>
+              <button
+                type="button"
+                onClick={() => setChartMetric("requests")}
+                className={cn(
+                  "rounded px-2 py-0.5 font-medium transition-colors",
+                  chartMetric === "requests"
+                    ? "bg-primary/15 text-primary"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                İstek Sayısı
+              </button>
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent>
+          {timeSeries.length === 0 ? (
+            <p className="py-6 text-center text-xs text-muted-foreground">
+              Grafik için henüz kayıtlı veri yok. Gateway üzerinden istek gönderdiğinizde otomatik oluşur.
+            </p>
+          ) : (
+            <div className="space-y-2">
+              <div className="flex h-36 items-end gap-1.5 overflow-x-auto rounded-md border border-border/70 bg-surface-sunken/30 px-3 pb-2 pt-4">
+                {timeSeries.map((pt) => {
+                  const totalPtTokens = pt.prompt_tokens + pt.completion_tokens;
+                  const val = chartMetric === "tokens" ? totalPtTokens : pt.requests;
+                  const pct = Math.max(4, Math.round((val / maxSeriesVal) * 100));
+                  const inRatio =
+                    totalPtTokens > 0
+                      ? Math.round((pt.prompt_tokens / totalPtTokens) * 100)
+                      : 50;
+                  const outRatio = 100 - inRatio;
+                  const label = formatBucketLabel(pt.bucket_unix, isDailyChart);
+                  const tooltipText = `${label} — ${pt.requests} istek · Girdi: ${pt.prompt_tokens.toLocaleString("tr-TR")} · Çıktı: ${pt.completion_tokens.toLocaleString("tr-TR")}${pt.error_requests > 0 ? ` · Hata: ${pt.error_requests}` : ""}`;
+
+                  return (
+                    <div
+                      key={pt.bucket_unix}
+                      title={tooltipText}
+                      className="group flex h-full min-w-[26px] flex-1 flex-col items-center justify-end gap-1"
+                    >
+                      <span className="font-mono text-[9px] text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100">
+                        {chartMetric === "tokens" ? formatCompactTokens(val) : val}
+                      </span>
+                      <div
+                        className="flex w-full max-w-[34px] flex-col overflow-hidden rounded-t bg-surface-elevated transition-all"
+                        style={{ height: `${pct}%` }}
+                      >
+                        {chartMetric === "tokens" ? (
+                          <>
+                            <div
+                              className="w-full bg-emerald-500/85"
+                              style={{ height: `${outRatio}%` }}
+                            />
+                            <div
+                              className="w-full bg-sky-500/85"
+                              style={{ height: `${inRatio}%` }}
+                            />
+                          </>
+                        ) : (
+                          <div className="h-full w-full bg-primary/80" />
+                        )}
+                      </div>
+                      <span className="truncate font-mono text-[9px] text-muted-foreground">
+                        {label}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="flex flex-wrap items-center gap-4 text-[10.5px] text-muted-foreground">
+                <span className="flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-sm bg-sky-500/85" />
+                  Girdi (Input): {formatCompactTokens(promptTokens)}
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-sm bg-emerald-500/85" />
+                  Çıktı (Output): {formatCompactTokens(completionTokens)}
+                </span>
+              </div>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Per-Model Usage, Token & Pricing Breakdown */}
+      <Card>
+        <CardHeader className="pb-2">
+          <CardTitle className="flex items-center gap-1.5 text-sm">
+            <Cpu className="h-4 w-4 text-primary" />
+            Model Bazlı Token & Fiyat Dağılımı ({byModel.length})
+          </CardTitle>
+          <CardDescription className="text-[11px]">
+            Her model için 1M token referans birim fiyatı ($Girdi / $Çıktı), yakılan token ve tahmini API karşılığı. Codex OAuth abonelik içi kullanımda tasarruf değerini gösterir.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="overflow-x-auto text-xs">
+          {byModel.length === 0 ? (
+            <p className="py-4 text-center text-muted-foreground">
+              Henüz model bazlı kullanım kaydı yok.
+            </p>
+          ) : (
+            <table className="w-full border-collapse text-left font-mono text-[11px]">
+              <thead>
+                <tr className="border-b border-border text-muted-foreground">
+                  <th className="py-1.5 pr-3">Model</th>
+                  <th className="py-1.5 pr-3">İstek</th>
+                  <th className="py-1.5 pr-3">Girdi (Input)</th>
+                  <th className="py-1.5 pr-3">Çıktı (Output)</th>
+                  <th className="py-1.5 pr-3">Birim Fiyat (1M)</th>
+                  <th className="py-1.5 pr-3">Tahmini $</th>
+                  <th className="py-1.5 w-32">Dağılım</th>
+                </tr>
+              </thead>
+              <tbody>
+                {byModel.map((m) => {
+                  const mTotal = m.prompt_tokens + m.completion_tokens;
+                  const barPct = Math.max(4, Math.round((mTotal / maxModelTokens) * 100));
+                  const inPct = mTotal > 0 ? Math.round((m.prompt_tokens / mTotal) * 100) : 50;
+                  return (
+                    <tr key={m.id} className="border-b border-border/50">
+                      <td className="py-2 pr-3">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-foreground">{m.id}</span>
+                          {m.is_subscription ? (
+                            <Badge variant="outline" className="h-4 px-1 text-[9px] text-emerald-600 dark:text-emerald-300 border-emerald-500/35">
+                              Abonelik
+                            </Badge>
+                          ) : null}
+                        </div>
+                      </td>
+                      <td className="py-2 pr-3">{m.total_requests}</td>
+                      <td className="py-2 pr-3 text-sky-600 dark:text-sky-400">
+                        {formatCompactTokens(m.prompt_tokens)}
+                      </td>
+                      <td className="py-2 pr-3 text-emerald-600 dark:text-emerald-400">
+                        {formatCompactTokens(m.completion_tokens)}
+                      </td>
+                      <td className="py-2 pr-3 text-muted-foreground">
+                        ${(m.input_price_per_m ?? 0).toFixed(2)} / ${(m.output_price_per_m ?? 0).toFixed(2)}
+                      </td>
+                      <td className="py-2 pr-3 font-semibold text-amber-600 dark:text-amber-400">
+                        {formatUSD(m.estimated_cost_usd)}
+                      </td>
+                      <td className="py-2">
+                        <div className="h-2 w-full overflow-hidden rounded-full bg-surface-sunken">
+                          <div className="flex h-full" style={{ width: `${barPct}%` }}>
+                            <div className="h-full bg-sky-500/85" style={{ width: `${inPct}%` }} />
+                            <div className="h-full bg-emerald-500/85" style={{ width: `${100 - inPct}%` }} />
+                          </div>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </CardContent>
+      </Card>
 
       {/* Recent Logs */}
       <Card>
@@ -166,7 +429,8 @@ export function GatewayUsagePage({
                   <th className="py-1.5 pr-3">Sağlayıcı</th>
                   <th className="py-1.5 pr-3">Model</th>
                   <th className="py-1.5 pr-3">Durum</th>
-                  <th className="py-1.5 pr-3">Token</th>
+                  <th className="py-1.5 pr-3">Girdi / Çıktı</th>
+                  <th className="py-1.5 pr-3">Tahmini $</th>
                   <th className="py-1.5">Süre</th>
                 </tr>
               </thead>
@@ -174,7 +438,7 @@ export function GatewayUsagePage({
                 {logs.map((l) => (
                   <tr key={l.id} className="border-b border-border/50">
                     <td className="py-1.5 pr-3 text-muted-foreground">
-                      {new Date(l.timestamp * 1000).toLocaleTimeString()}
+                      {new Date(l.timestamp * 1000).toLocaleTimeString("tr-TR")}
                     </td>
                     <td className="py-1.5 pr-3">
                       {keyNameById.get(l.api_key_id) || l.api_key_id.slice(0, 8)}
@@ -200,7 +464,16 @@ export function GatewayUsagePage({
                       </Badge>
                     </td>
                     <td className="py-1.5 pr-3">
-                      {l.prompt_tokens + l.completion_tokens}
+                      <span className="text-sky-600 dark:text-sky-400">
+                        {formatCompactTokens(l.prompt_tokens)}
+                      </span>
+                      {" / "}
+                      <span className="text-emerald-600 dark:text-emerald-400">
+                        {formatCompactTokens(l.completion_tokens)}
+                      </span>
+                    </td>
+                    <td className="py-1.5 pr-3 text-amber-600 dark:text-amber-400">
+                      {formatUSD(l.estimated_cost_usd)}
                     </td>
                     <td className="py-1.5 text-muted-foreground">{l.latency_ms} ms</td>
                   </tr>

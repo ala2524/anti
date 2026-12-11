@@ -504,3 +504,19 @@ func TestCodexLiveDiscoverModels(t *testing.T) {
 		t.Fatalf("expected 2 visible live models, got %#v", models)
 	}
 }
+
+func TestEstimateModelCostUSD(t *testing.T) {
+	cost, p := EstimateModelCostUSD("codex", "gpt-6.2-sol", 100_000, 20_000)
+	if !p.IsSubscription || p.InputPerMillion != 2.50 || p.OutputPerMillion != 15.00 {
+		t.Fatalf("unexpected gpt-6.2-sol pricing: %#v", p)
+	}
+	// 0.1M * 2.50 + 0.02M * 15.00 = 0.25 + 0.30 = 0.55
+	if cost != 0.55 {
+		t.Fatalf("expected $0.55, got $%v", cost)
+	}
+
+	localCost, _ := EstimateModelCostUSD("ollama", "qwen2.5-coder", 500_000, 100_000)
+	if localCost != 0 {
+		t.Fatalf("expected $0 for local ollama, got $%v", localCost)
+	}
+}

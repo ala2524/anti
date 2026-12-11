@@ -429,6 +429,8 @@ export interface GatewayProxyStatusResponse {
 
 export interface GatewayUsageBucket {
   id: string;
+  provider_id?: string;
+  model?: string;
   total_requests: number;
   success_requests: number;
   error_requests: number;
@@ -436,6 +438,18 @@ export interface GatewayUsageBucket {
   prompt_tokens: number;
   completion_tokens: number;
   avg_latency_ms: number;
+  estimated_cost_usd?: number;
+  input_price_per_m?: number;
+  output_price_per_m?: number;
+  is_subscription?: boolean;
+}
+
+export interface GatewayUsageTimeBucket {
+  bucket_unix: number;
+  requests: number;
+  error_requests: number;
+  prompt_tokens: number;
+  completion_tokens: number;
 }
 
 export interface GatewayUsageSummary {
@@ -447,8 +461,11 @@ export interface GatewayUsageSummary {
   prompt_tokens: number;
   completion_tokens: number;
   avg_latency_ms: number;
+  estimated_cost_usd?: number;
   by_provider?: GatewayUsageBucket[];
+  by_model?: GatewayUsageBucket[];
   by_key?: GatewayUsageBucket[];
+  time_series?: GatewayUsageTimeBucket[];
 }
 
 export interface GatewayUsageLog {
@@ -465,6 +482,7 @@ export interface GatewayUsageLog {
   completion_tokens: number;
   latency_ms: number;
   error_code?: string;
+  estimated_cost_usd?: number;
 }
 
 export interface GatewayUsageResponse {
