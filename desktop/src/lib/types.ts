@@ -321,6 +321,7 @@ export interface GatewayComboStep {
   provider_id: string;
   model: string;
   connection_id?: string;
+  role?: "plan" | "code" | "debug" | "fast" | "" | string;
 }
 
 export interface GatewayModelPricing {

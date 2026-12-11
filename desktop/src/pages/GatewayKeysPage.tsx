@@ -225,32 +225,38 @@ export function GatewayKeysPage({
     setCustomStepModel("");
   };
 
+  const setComboStepRole = (idx: number, role: string) => {
+    setComboSteps((prev) =>
+      prev.map((s, i) => (i === idx ? { ...s, role: role || undefined } : s)),
+    );
+  };
+
   const applyRecommendedSmartChain = () => {
-    const preferredOrder = [
-      "gpt-6.3-astra",
-      "gpt-6.2-astra",
-      "gpt-6.2-sol",
-      "gpt-6.1-terra",
-      "gpt-6-luna",
+    const preferredOrder: Array<{ model: string; role: string }> = [
+      { model: "gpt-6.3-astra", role: "plan" },
+      { model: "gpt-6.2-astra", role: "plan" },
+      { model: "gpt-6.2-sol", role: "code" },
+      { model: "gpt-6.1-terra", role: "debug" },
+      { model: "gpt-6-luna", role: "fast" },
     ];
     const next: GatewayComboStep[] = [];
     const codexEntry = availableCatalog.find((e) => e.providerId === "codex");
     if (codexEntry) {
-      for (const m of preferredOrder) {
+      for (const item of preferredOrder) {
         if (
-          codexEntry.models.some((cm) => cm.toLowerCase() === m) &&
-          !next.some((s) => s.model === m)
+          codexEntry.models.some((cm) => cm.toLowerCase() === item.model) &&
+          !next.some((s) => s.model === item.model)
         ) {
-          // Pick only one astra flagship if both 6.3 and 6.2 exist
-          if (m === "gpt-6.2-astra" && next.some((s) => s.model === "gpt-6.3-astra")) {
+          if (item.model === "gpt-6.2-astra" && next.some((s) => s.model === "gpt-6.3-astra")) {
             continue;
           }
-          next.push({ provider_id: "codex", model: m });
+          next.push({ provider_id: "codex", model: item.model, role: item.role });
         }
       }
       if (next.length === 0) {
-        for (const m of codexEntry.models.slice(0, 4)) {
-          next.push({ provider_id: "codex", model: m });
+        const roles = ["plan", "code", "debug", "fast"];
+        for (let i = 0; i < Math.min(4, codexEntry.models.length); i++) {
+          next.push({ provider_id: "codex", model: codexEntry.models[i], role: roles[i] });
         }
       }
     }
@@ -837,6 +843,20 @@ export function GatewayKeysPage({
                       <span>
                         {st.provider_id}/{st.model}
                       </span>
+                      {comboStrategy === "smart_orchestrate" ? (
+                        <select
+                          aria-label={`${st.model} görevi`}
+                          value={st.role ?? ""}
+                          onChange={(e) => setComboStepRole(idx, e.target.value)}
+                          className="h-5 rounded border border-border/80 bg-surface px-1 font-sans text-[10px] text-foreground"
+                        >
+                          <option value="">Oto</option>
+                          <option value="plan">Plan / Düşünme</option>
+                          <option value="code">Kod Yazma</option>
+                          <option value="debug">Debug / İnceleme</option>
+                          <option value="fast">Hızlı / Basit</option>
+                        </select>
+                      ) : null}
                       <button
                         type="button"
                         disabled={idx === 0}
@@ -1064,6 +1084,21 @@ export function GatewayKeysPage({
                         <React.Fragment key={`${st.provider_id}-${st.model}-${idx}`}>
                           {idx > 0 ? <span className="text-primary">→</span> : null}
                           <span className="rounded border border-border bg-surface px-1.5 py-0.5 text-foreground">
+                            {st.role ? (
+                              <span className="mr-1 font-sans text-[9.5px] font-semibold text-primary">
+                                [
+                                {st.role === "plan"
+                                  ? "Plan"
+                                  : st.role === "code"
+                                    ? "Kod"
+                                    : st.role === "debug"
+                                      ? "Debug"
+                                      : st.role === "fast"
+                                        ? "Hızlı"
+                                        : st.role}
+                                ]
+                              </span>
+                            ) : null}
                             {st.provider_id}/{st.model}
                           </span>
                         </React.Fragment>

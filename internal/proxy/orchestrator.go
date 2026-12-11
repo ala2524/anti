@@ -27,6 +27,128 @@ var lightKeywords = []string{
 	"commit message", "what is", "nedir", "kısaca", "explain briefly", "hello", "merhaba",
 }
 
+var planRoleKeywords = []string{
+	"plan", "mimari", "architect", "architecture", "tasarla", "design", "strateji",
+	"roadmap", "analiz", "nasıl yapmalı", "karşılaştır", "trade-off", "system design",
+	"düşün", "think through", "specification", "spec",
+}
+
+var debugRoleKeywords = []string{
+	"error", "hata", "bug", "exception", "stack trace", "traceback", "panic",
+	"fail", "fix", "düzelt", "debug", "neden çalışmıyor", "review", "audit",
+	"security", "güvenlik", "root cause", "kök neden", "crash",
+}
+
+var codeRoleKeywords = []string{
+	"implement", "kod yaz", "code", "create", "ekle", "refactor", "function",
+	"component", "endpoint", "test yaz", "write a ", "build ", "script", "class ",
+	"fonksiyon", "uygula", "değiştir",
+}
+
+// DetectRequestIntent classifies an OpenAI Chat/Responses request into a semantic task role:
+// "plan" (architecture/planning/deep thinking), "debug" (errors/fixes/review),
+// "code" (implementation/refactoring/tools), or "fast" (short/simple Q&A, summary, translation).
+func DetectRequestIntent(rawBody []byte) string {
+	var payload struct {
+		Messages []struct {
+			Role    string `json:"role"`
+			Content any    `json:"content"`
+		} `json:"messages"`
+		Input           any    `json:"input"`
+		Tools           []any  `json:"tools"`
+		Functions       []any  `json:"functions"`
+		ReasoningEffort string `json:"reasoning_effort"`
+		Reasoning       *struct {
+			Effort string `json:"effort"`
+		} `json:"reasoning"`
+	}
+	if err := json.Unmarshal(rawBody, &payload); err != nil {
+		return "code"
+	}
+
+	var allText strings.Builder
+	var lastUserText string
+	for _, m := range payload.Messages {
+		txt := extractTextAny(m.Content)
+		allText.WriteString(txt)
+		allText.WriteByte('\n')
+		if strings.EqualFold(m.Role, "user") && strings.TrimSpace(txt) != "" {
+			lastUserText = txt
+		}
+	}
+	if payload.Input != nil {
+		txt := extractTextAny(payload.Input)
+		allText.WriteString(txt)
+		if lastUserText == "" {
+			lastUserText = txt
+		}
+	}
+
+	lowPrompt := strings.ToLower(strings.TrimSpace(lastUserText))
+	fullStr := allText.String()
+	hasCodeBlocks := strings.Contains(fullStr, "```")
+	hasTools := len(payload.Tools) > 0 || len(payload.Functions) > 0
+
+	planScore := 0
+	debugScore := 0
+	codeScore := 0
+	fastScore := 0
+
+	for _, kw := range planRoleKeywords {
+		if strings.Contains(lowPrompt, kw) {
+			planScore += 2
+		}
+	}
+	for _, kw := range debugRoleKeywords {
+		if strings.Contains(lowPrompt, kw) {
+			debugScore += 2
+		}
+	}
+	for _, kw := range codeRoleKeywords {
+		if strings.Contains(lowPrompt, kw) {
+			codeScore += 2
+		}
+	}
+	for _, kw := range lightKeywords {
+		if strings.Contains(lowPrompt, kw) {
+			fastScore += 2
+		}
+	}
+
+	effort := strings.ToLower(strings.TrimSpace(payload.ReasoningEffort))
+	if effort == "" && payload.Reasoning != nil {
+		effort = strings.ToLower(strings.TrimSpace(payload.Reasoning.Effort))
+	}
+	if effort == "high" || effort == "max" || effort == "ultra" {
+		planScore += 2
+	} else if effort == "low" || effort == "minimal" {
+		fastScore += 2
+	}
+
+	if hasTools || hasCodeBlocks {
+		codeScore += 2
+	}
+	if len(fullStr) < 300 && !hasTools && !hasCodeBlocks && planScore == 0 && debugScore == 0 && codeScore == 0 {
+		fastScore += 3
+	}
+
+	bestRole := "code"
+	bestScore := codeScore
+	if planScore > bestScore {
+		bestRole = "plan"
+		bestScore = planScore
+	}
+	if debugScore > bestScore {
+		bestRole = "debug"
+		bestScore = debugScore
+	}
+	if fastScore > bestScore {
+		bestRole = "fast"
+		bestScore = fastScore
+	}
+	return bestRole
+}
+
 // ScoreRequestComplexity inspects an OpenAI Chat/Responses JSON payload offline (zero latency,
 // zero extra API calls) and classifies it into tierLight (0), tierBalanced (1), or tierHeavy (2).
 func ScoreRequestComplexity(rawBody []byte) int {
@@ -204,25 +326,49 @@ func OrderComboStepsForSmartOrchestration(steps []db.ComboStep, rawBody []byte, 
 		return primary[i].orig < primary[j].orig
 	})
 
-	targetTier := ScoreRequestComplexity(rawBody)
+	// 1. Check for explicit user-configured step roles (plan / code / debug / fast).
+	detectedRole := DetectRequestIntent(rawBody)
+	remQuota, hasQuota := bestRemainingQuotaForProvider(primaryProv, conns, key)
+	// If quota is critically low (<25%), gently prefer "fast" role if configured.
+	effectiveRole := detectedRole
+	if hasQuota && remQuota < 25 {
+		effectiveRole = "fast"
+	}
 
-	// Quota-aware automatic downshift on the primary provider's active/highest remaining quota.
-	if rem, ok := bestRemainingQuotaForProvider(primaryProv, conns, key); ok {
-		if rem < 25 {
-			targetTier = tierLight
-		} else if rem < 40 && targetTier == tierHeavy {
-			targetTier = tierBalanced
+	chosenIdx := -1
+	for i, ps := range primary {
+		if strings.EqualFold(ps.step.Role, effectiveRole) {
+			chosenIdx = i
+			break
+		}
+	}
+	if chosenIdx < 0 && effectiveRole != detectedRole {
+		for i, ps := range primary {
+			if strings.EqualFold(ps.step.Role, detectedRole) {
+				chosenIdx = i
+				break
+			}
 		}
 	}
 
-	var chosenIdx int
-	switch targetTier {
-	case tierLight:
-		chosenIdx = 0
-	case tierHeavy:
-		chosenIdx = len(primary) - 1
-	default:
-		chosenIdx = len(primary) / 2
+	// 2. Fallback to automatic complexity + quota-aware tiering when no explicit role matched.
+	if chosenIdx < 0 {
+		targetTier := ScoreRequestComplexity(rawBody)
+		if hasQuota {
+			if remQuota < 25 {
+				targetTier = tierLight
+			} else if remQuota < 40 && targetTier == tierHeavy {
+				targetTier = tierBalanced
+			}
+		}
+		switch targetTier {
+		case tierLight:
+			chosenIdx = 0
+		case tierHeavy:
+			chosenIdx = len(primary) - 1
+		default:
+			chosenIdx = len(primary) / 2
+		}
 	}
 
 	out := make([]db.ComboStep, 0, len(steps))

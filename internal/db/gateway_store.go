@@ -1417,10 +1417,12 @@ func ListRecentProxyUsageLogs(limit int, keyID string) ([]ProxyUsageLog, error) 
 }
 
 // ComboStep defines a single ordered target in a 9Router-style model combo chain.
+// Role is optional ("plan", "code", "debug", "fast", or "" for auto) used by smart_orchestrate.
 type ComboStep struct {
 	ProviderID   string `json:"provider_id"`
 	Model        string `json:"model"`
 	ConnectionID string `json:"connection_id,omitempty"`
+	Role         string `json:"role,omitempty"`
 }
 
 // ComboRecord defines a named virtual model (exposed as combo/<name>) that chains multiple
@@ -1467,6 +1469,7 @@ func UpsertCombo(c *ComboRecord) (*ComboRecord, error) {
 			ProviderID:   prov,
 			Model:        mod,
 			ConnectionID: strings.TrimSpace(st.ConnectionID),
+			Role:         strings.ToLower(strings.TrimSpace(st.Role)),
 		})
 	}
 	if len(cleanedSteps) == 0 {

@@ -766,4 +766,28 @@ func TestSmartOrchestrateComplexityAndQuotaDownshift(t *testing.T) {
 	if lowQuotaOrder[0].Model != "gpt-6-luna" {
 		t.Fatalf("expected quota < 25%% downshift to gpt-6-luna, got %s", lowQuotaOrder[0].Model)
 	}
+
+	// 5. Explicit user-defined roles (plan / code / debug / fast) route directly to assigned models!
+	roleSteps := []db.ComboStep{
+		{ProviderID: "codex", Model: "gpt-6.3-astra", Role: "plan"},
+		{ProviderID: "codex", Model: "gpt-6.2-sol", Role: "code"},
+		{ProviderID: "codex", Model: "gpt-6.1-terra", Role: "debug"},
+		{ProviderID: "codex", Model: "gpt-6-luna", Role: "fast"},
+	}
+	planReq := []byte(`{"model":"combo/coding-pro","messages":[{"role":"user","content":"Bu proje için kapsamlı mimari plan tasarla"}]}`)
+	if got := OrderComboStepsForSmartOrchestration(roleSteps, planReq, mkConn(90), key)[0].Model; got != "gpt-6.3-astra" {
+		t.Fatalf("expected plan intent -> gpt-6.3-astra, got %s", got)
+	}
+	debugReq := []byte(`{"model":"combo/coding-pro","messages":[{"role":"user","content":"Bu Go servisinde nil pointer panic error var, kök neden debug edip fix et"}]}`)
+	if got := OrderComboStepsForSmartOrchestration(roleSteps, debugReq, mkConn(90), key)[0].Model; got != "gpt-6.1-terra" {
+		t.Fatalf("expected debug intent -> gpt-6.1-terra, got %s", got)
+	}
+	codeReq := []byte(`{"model":"combo/coding-pro","messages":[{"role":"user","content":"Yeni bir HTTP endpoint fonksiyonu implement et ve unit test yaz"}]}`)
+	if got := OrderComboStepsForSmartOrchestration(roleSteps, codeReq, mkConn(90), key)[0].Model; got != "gpt-6.2-sol" {
+		t.Fatalf("expected code intent -> gpt-6.2-sol, got %s", got)
+	}
+	fastReq := []byte(`{"model":"combo/coding-pro","messages":[{"role":"user","content":"Şu cümleyi İngilizceye kısaca çevir"}]}`)
+	if got := OrderComboStepsForSmartOrchestration(roleSteps, fastReq, mkConn(90), key)[0].Model; got != "gpt-6-luna" {
+		t.Fatalf("expected fast intent -> gpt-6-luna, got %s", got)
+	}
 }
