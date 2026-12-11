@@ -14,7 +14,7 @@ import (
 	"github.com/ala2524/anti/internal/db"
 )
 
-const codexCLIVersion = "0.167.1"
+const codexCLIVersion = "0.177.1"
 
 var (
 	codexResponsesURLFn = func() string { return "https://chatgpt.com/backend-api/codex/responses" }
@@ -79,7 +79,16 @@ func (a *CodexAdapter) DiscoverModels(ctx context.Context, conn *db.ProviderConn
 				req.Header.Set("originator", "codex_cli_rs")
 				req.Header.Set("User-Agent", "codex_cli_rs/"+codexCLIVersion)
 				req.Header.Set("version", codexCLIVersion)
-				if wsID := strings.TrimSpace(conn.WorkspaceID); wsID != "" {
+				wsID := strings.TrimSpace(conn.WorkspaceID)
+				if wsID == "" || strings.HasPrefix(wsID, "org-") {
+					for _, ws := range conn.Workspaces {
+						if !ws.Hidden && ws.Enabled && ws.ID != "" && !strings.HasPrefix(ws.ID, "org-") {
+							wsID = ws.ID
+							break
+						}
+					}
+				}
+				if wsID != "" && !strings.HasPrefix(wsID, "org-") {
 					req.Header.Set("ChatGPT-Account-ID", wsID)
 				}
 				if resp, doErr := a.httpClient().Do(req); doErr == nil {
@@ -109,10 +118,13 @@ func (a *CodexAdapter) DiscoverModels(ctx context.Context, conn *db.ProviderConn
 
 	if len(live) > 0 {
 		appendUnique(live)
-	} else if conn != nil && len(conn.Models) > 0 {
-		appendUnique(conn.Models)
 	} else {
+		// Always lead with the latest built-in defaults when live discovery is unavailable
+		// so older DB-cached snapshots (e.g. gpt-5.6-*) never mask newer GPT-6 models.
 		appendUnique(preset.DefaultModels)
+		if conn != nil && len(conn.Models) > 0 {
+			appendUnique(conn.Models)
+		}
 	}
 
 	out := make([]ModelInfo, 0, len(merged))

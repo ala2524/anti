@@ -160,12 +160,31 @@ func (a *App) handleGatewayConnectionsList(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	out := make([]gatewayConnectionDTO, 0, len(conns))
+	pricingMap := map[string]provider.ModelPricing{}
 	for _, c := range conns {
 		out = append(out, toConnectionDTO(c))
+		models := c.Models
+		if len(models) == 0 {
+			if p, ok := provider.GetPreset(c.ProviderID); ok {
+				models = p.DefaultModels
+			}
+		}
+		for _, m := range models {
+			pricingMap[c.ProviderID+"/"+m] = provider.LookupModelPricing(c.ProviderID, m)
+		}
+	}
+	for _, p := range provider.ListPresets() {
+		for _, m := range p.DefaultModels {
+			key := p.ID + "/" + m
+			if _, exists := pricingMap[key]; !exists {
+				pricingMap[key] = provider.LookupModelPricing(p.ID, m)
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"connections":       out,
 		"sticky_workspaces": proxy.SnapshotStickyWorkspaces(),
+		"model_pricing":     pricingMap,
 	})
 }
 

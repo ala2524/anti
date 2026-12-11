@@ -14,6 +14,7 @@ import type {
   GatewayComboStep,
   GatewayConnection,
   GatewayKeyRecord,
+  GatewayModelPricing,
   GatewayProxyStatusResponse,
   GatewayRoutingMode,
   GatewayUsageResponse,
@@ -287,11 +288,13 @@ export const bridge = {
     getConnections(provider?: string): Promise<{
       connections: GatewayConnection[];
       sticky_workspaces?: Record<string, string>;
+      model_pricing?: Record<string, GatewayModelPricing>;
     }> {
       const qs = provider ? `?provider=${encodeURIComponent(provider)}` : "";
       return fetchJSON<{
         connections: GatewayConnection[];
         sticky_workspaces?: Record<string, string>;
+        model_pricing?: Record<string, GatewayModelPricing>;
       }>(`/api/gateway/connections${qs}`);
     },
 

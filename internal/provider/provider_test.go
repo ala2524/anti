@@ -507,12 +507,17 @@ func TestCodexLiveDiscoverModels(t *testing.T) {
 
 func TestEstimateModelCostUSD(t *testing.T) {
 	cost, p := EstimateModelCostUSD("codex", "gpt-6.2-sol", 100_000, 20_000)
-	if !p.IsSubscription || p.InputPerMillion != 2.50 || p.OutputPerMillion != 15.00 {
+	if !p.IsSubscription || p.InputPerMillion != 2.00 || p.OutputPerMillion != 10.00 {
 		t.Fatalf("unexpected gpt-6.2-sol pricing: %#v", p)
 	}
-	// 0.1M * 2.50 + 0.02M * 15.00 = 0.25 + 0.30 = 0.55
-	if cost != 0.55 {
-		t.Fatalf("expected $0.55, got $%v", cost)
+	// 0.1M * 2.00 + 0.02M * 10.00 = 0.20 + 0.20 = 0.40
+	if cost != 0.40 {
+		t.Fatalf("expected $0.40, got $%v", cost)
+	}
+
+	astraCost, ap := EstimateModelCostUSD("codex", "gpt-6.3-astra", 100_000, 10_000)
+	if ap.InputPerMillion != 8.00 || ap.OutputPerMillion != 40.00 || astraCost != 1.20 {
+		t.Fatalf("unexpected gpt-6.3-astra pricing/cost: %#v cost=%v", ap, astraCost)
 	}
 
 	localCost, _ := EstimateModelCostUSD("ollama", "qwen2.5-coder", 500_000, 100_000)

@@ -323,6 +323,13 @@ export interface GatewayComboStep {
   connection_id?: string;
 }
 
+export interface GatewayModelPricing {
+  input_per_million: number;
+  cached_input_per_million?: number;
+  output_per_million: number;
+  is_subscription?: boolean;
+}
+
 export interface GatewayComboRecord {
   id: string;
   name: string;

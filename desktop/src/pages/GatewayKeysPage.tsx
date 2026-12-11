@@ -33,6 +33,7 @@ import type {
   GatewayComboStep,
   GatewayConnection,
   GatewayKeyRecord,
+  GatewayModelPricing,
   GatewayProxyStatus,
   GatewayRoutingMode,
   ProviderPreset,
@@ -45,6 +46,7 @@ interface GatewayKeysPageProps {
   proxyBusy: boolean;
   presets: ProviderPreset[];
   connections: GatewayConnection[];
+  modelPricing?: Record<string, GatewayModelPricing>;
   keys: GatewayKeyRecord[];
   combos: GatewayComboRecord[];
   busy: boolean;
@@ -81,6 +83,7 @@ export function GatewayKeysPage({
   proxyBusy,
   presets,
   connections,
+  modelPricing,
   keys,
   combos,
   busy,
@@ -596,12 +599,12 @@ export function GatewayKeysPage({
 
             <div className="space-y-1 sm:col-span-2">
               <label className="font-medium text-foreground">
-                İzin Verilen Modeller (virgülle, boş=tümü, ör. gpt-5.6-*)
+                İzin Verilen Modeller (virgülle, boş=tümü, ör. gpt-6.2-*)
               </label>
               <input
                 value={allowedModels}
                 onChange={(e) => setAllowedModels(e.target.value)}
-                placeholder="gpt-5.6-sol, gpt-5.6-*"
+                placeholder="gpt-6.2-sol, gpt-6.*"
                 className="h-8 w-full rounded-md border border-border bg-surface-sunken px-2.5 font-mono text-xs"
               />
             </div>
@@ -868,13 +871,24 @@ export function GatewayKeysPage({
                             (s) => s.provider_id === entry.providerId && s.model === mod,
                           );
                           const selected = stepIdx >= 0;
+                          const price = modelPricing?.[`${entry.providerId}/${mod}`];
+                          const priceShort =
+                            price && (price.input_per_million > 0 || price.output_per_million > 0)
+                              ? `$${price.input_per_million}/$${price.output_per_million}`
+                              : price
+                                ? "Ücretsiz"
+                                : "";
+                          const priceTitle = price
+                            ? `1M Girdi: $${price.input_per_million.toFixed(2)}${price.cached_input_per_million ? ` · Önbellek: $${price.cached_input_per_million.toFixed(2)}` : ""} · 1M Çıktı: $${price.output_per_million.toFixed(2)}${price.is_subscription ? " (Codex Aboneliğine Dahil)" : ""}`
+                            : `${entry.providerId}/${mod}`;
                           return (
                             <button
                               key={`${entry.providerId}/${mod}`}
                               type="button"
+                              title={priceTitle}
                               onClick={() => toggleComboStep(entry.providerId, mod)}
                               className={cn(
-                                "flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-[11px] transition-colors",
+                                "flex items-center gap-1.5 rounded-md border px-2 py-1 font-mono text-[11px] transition-colors",
                                 selected
                                   ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
                                   : "border-border bg-surface text-foreground hover:border-primary/60 hover:bg-primary/5",
@@ -888,6 +902,11 @@ export function GatewayKeysPage({
                                 <Plus className="h-3 w-3 text-muted-foreground" />
                               )}
                               <span>{mod}</span>
+                              {priceShort ? (
+                                <span className="text-[9.5px] text-muted-foreground">
+                                  {priceShort}
+                                </span>
+                              ) : null}
                             </button>
                           );
                         })}

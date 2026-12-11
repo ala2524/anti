@@ -44,6 +44,7 @@ import type {
   GatewayComboStep,
   GatewayConnection,
   GatewayKeyRecord,
+  GatewayModelPricing,
   GatewayProxyStatus,
   GatewayRoutingMode,
   GatewayTabId,
@@ -71,6 +72,7 @@ export default function App() {
   const [gwPresets, setGwPresets] = React.useState<ProviderPreset[]>([]);
   const [gwConnections, setGwConnections] = React.useState<GatewayConnection[]>([]);
   const [gwStickyWorkspaces, setGwStickyWorkspaces] = React.useState<Record<string, string>>({});
+  const [gwModelPricing, setGwModelPricing] = React.useState<Record<string, GatewayModelPricing>>({});
   const [selectedGwConnId, setSelectedGwConnId] = React.useState<string | null>(null);
   const [gwKeys, setGwKeys] = React.useState<GatewayKeyRecord[]>([]);
   const [gwCombos, setGwCombos] = React.useState<GatewayComboRecord[]>([]);
@@ -267,6 +269,7 @@ export default function App() {
       const conns = connsRes.connections ?? [];
       setGwConnections(conns);
       setGwStickyWorkspaces(connsRes.sticky_workspaces ?? {});
+      setGwModelPricing(connsRes.model_pricing ?? {});
       setSelectedGwConnId((prev) =>
         prev && conns.some((c) => c.id === prev) ? prev : (conns[0]?.id ?? null),
       );
@@ -2096,6 +2099,7 @@ export default function App() {
                     proxyBusy={proxyBusy}
                     presets={gwPresets}
                     connections={gwConnections}
+                    modelPricing={gwModelPricing}
                     keys={gwKeys}
                     combos={gwCombos}
                     busy={gwBusy}
