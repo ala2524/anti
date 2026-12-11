@@ -131,8 +131,12 @@ function StatusTagBadge({ tag }: { tag: string }) {
       );
     case "token-exp":
       return (
-        <Badge variant="destructive" className="h-5 px-1.5 text-[10px]">
-          Token Süresi Doldu
+        <Badge
+          variant="outline"
+          title="1 saatlik Google erişim bileti beklemede; geçiş veya yenilemede refresh_token ile otomatik yenilenir"
+          className="h-5 whitespace-nowrap px-1.5 text-[10px] text-muted-foreground"
+        >
+          Oto-Yenilenir
         </Badge>
       );
     case "cooldown":
@@ -422,11 +426,11 @@ export function AccountAnalyticsPanel({
           : inCooldown
             ? `Soğuma (${cooldownRel})`
             : isExpired
-              ? "Token Süresi Doldu"
+              ? "Sağlıklı (Oto-Yenilenir)"
               : "Sağlıklı";
 
   const healthClass =
-    isBlocked || isReauth || isExpired
+    isBlocked || isReauth
       ? "text-destructive"
       : isPaidOff || isPending || inCooldown
         ? "text-warning"
@@ -1005,11 +1009,13 @@ export function AccountAnalyticsPanel({
               {healthLabel}
             </p>
             <p className="mt-0.5 truncate font-mono text-[10.5px] text-muted-foreground">
-              {account.token_expiry
-                ? `Token: ${formatShortDate(account.token_expiry)}`
-                : account.quota_updated_at
-                  ? `Kota: ${formatShortDate(account.quota_updated_at)}`
-                  : "Tarih bilgisi yok"}
+              {isExpired
+                ? "Geçiş/yenilemede oto-yenilenir (refresh_token aktif)"
+                : account.token_expiry
+                  ? `Token: ${formatShortDate(account.token_expiry)}`
+                  : account.quota_updated_at
+                    ? `Kota: ${formatShortDate(account.quota_updated_at)}`
+                    : "Tarih bilgisi yok"}
             </p>
           </div>
         </div>

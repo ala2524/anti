@@ -285,9 +285,12 @@ function SidebarAccountCard({
               </Badge>
             ) : null}
             {!isPending && !isBlocked && !isPaidOff && !isReauth && isExpired ? (
-              <Badge variant="destructive" className="h-4 px-1 text-[9px]">
-                Süre Doldu
-              </Badge>
+              <span
+                title="1 saatlik erişim bileti beklemede; geçiş veya yenilemede refresh_token ile otomatik yenilenir"
+                className="sr-only"
+              >
+                Oto-Yenilenir
+              </span>
             ) : null}
             {!isPending && typeof h5 === "number" ? (
               <span
@@ -494,74 +497,63 @@ export function Sidebar({
 
   return (
     <aside className="flex w-60 shrink-0 flex-col overflow-hidden border-r border-border bg-surface/75 p-2.5 lg:w-64">
-      {/* Top Navigation */}
-      <nav aria-label="Ana menü" className="shrink-0 space-y-1">
-        {NAV_ITEMS.map((item) => {
-          const Icon = TAB_ICONS[item.id];
-          const isActive = activeTab === item.id;
+      {/* Top: Project Quick Actions */}
+      <div className="shrink-0 rounded-lg border border-border bg-surface-elevated/50 p-2">
+        <button
+          type="button"
+          onClick={() => setActionsOpen((prev) => !prev)}
+          aria-expanded={actionsOpen}
+          className="flex w-full items-center justify-between gap-1.5 rounded px-0.5 py-0.5 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        >
+          <span className="truncate text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+            Proje İşlemleri
+          </span>
+          {actionsOpen ? (
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+          ) : (
+            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+          )}
+        </button>
 
-          return (
-            <Tooltip key={item.id}>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  onClick={() => onSelectTab(item.id)}
-                  className={cn(
-                    "relative flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-                    isActive
-                      ? "text-foreground"
-                      : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
-                  )}
-                >
-                  {isActive ? (
-                    <motion.div
-                      layoutId="sidebar-active-pill"
-                      transition={{
-                        type: "spring",
-                        stiffness: 440,
-                        damping: 36,
-                      }}
-                      className="absolute inset-0 rounded-md border border-border bg-surface-elevated shadow-sm"
-                    />
-                  ) : null}
-
-                  <span className="relative z-10 flex min-w-0 items-center gap-2">
-                    <Icon
+        {actionsOpen ? (
+          <div className="mt-1.5 grid grid-cols-2 gap-1">
+            {PROJECT_QUICK_ACTIONS.map((action) => {
+              const Icon = ACTION_ICONS[action.id] ?? Terminal;
+              return (
+                <Tooltip key={action.id}>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      disabled={runningCommand}
+                      onClick={() => onRunProjectAction(action)}
+                      title={action.description}
                       className={cn(
-                        "h-4 w-4 shrink-0 transition-colors",
-                        isActive ? "text-primary" : "text-muted-foreground",
+                        "flex h-7 min-w-0 items-center gap-1 rounded border border-border/80 bg-surface-sunken/70 px-1.5 text-left text-[10px] font-medium text-foreground transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50",
+                        action.dangerous
+                          ? "hover:border-warning/60 hover:bg-warning/10"
+                          : "hover:border-primary/50 hover:bg-surface-elevated",
                       )}
-                    />
-                    <span className="truncate">{item.label}</span>
-                  </span>
-
-                  <span className="relative z-10 flex shrink-0 items-center gap-1">
-                    {item.id === "setup" &&
-                    ((info?.path_supported && !info.path_installed) ||
-                      Boolean(info?.device_verification?.needs_verification)) ? (
-                      <span
-                        className="h-2 w-2 rounded-full bg-warning"
-                        title="PATH kurulumu veya ilk cihaz onayı gerekiyor"
+                    >
+                      <Icon
+                        className={cn(
+                          "h-3 w-3 shrink-0",
+                          action.dangerous
+                            ? "text-warning"
+                            : "text-muted-foreground",
+                        )}
                       />
-                    ) : null}
-                    {item.id === "accounts" && accounts.length > 0 ? (
-                      <span className="rounded bg-surface-sunken px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                        {accounts.length}
-                      </span>
-                    ) : null}
-                    <kbd className="hidden rounded border border-border/80 bg-surface-sunken px-1 py-0.5 font-mono text-[10px] text-muted-foreground lg:inline-block">
-                      {item.shortcut}
-                    </kbd>
-                  </span>
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="right">
-                {item.label} ({item.shortcut})
-              </TooltipContent>
-            </Tooltip>
-          );
-        })}
-      </nav>
+                      <span className="truncate">{action.label}</span>
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="right" className="max-w-[220px]">
+                    {action.description}
+                  </TooltipContent>
+                </Tooltip>
+              );
+            })}
+          </div>
+        ) : null}
+      </div>
 
       <Separator className="my-2 shrink-0 bg-border/70" />
 
@@ -652,63 +644,76 @@ export function Sidebar({
         </section>
       </div>
 
-      {/* Project Quick Actions */}
-      <div className="mt-2 shrink-0 rounded-lg border border-border bg-surface-elevated/50 p-2">
-        <button
-          type="button"
-          onClick={() => setActionsOpen((prev) => !prev)}
-          aria-expanded={actionsOpen}
-          className="flex w-full items-center justify-between gap-1.5 rounded px-0.5 py-0.5 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-        >
-          <span className="truncate text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-            Proje İşlemleri
-          </span>
-          {actionsOpen ? (
-            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-          ) : (
-            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-          )}
-        </button>
+      <Separator className="my-2 shrink-0 bg-border/70" />
 
-        {actionsOpen ? (
-          <div className="mt-1.5 grid grid-cols-2 gap-1">
-            {PROJECT_QUICK_ACTIONS.map((action) => {
-              const Icon = ACTION_ICONS[action.id] ?? Terminal;
-              return (
-                <Tooltip key={action.id}>
-                  <TooltipTrigger asChild>
-                    <button
-                      type="button"
-                      disabled={runningCommand}
-                      onClick={() => onRunProjectAction(action)}
-                      title={action.description}
+      {/* Navigation Pages (moved below account list) */}
+      <nav aria-label="Ana menü" className="shrink-0 space-y-0.5">
+        {NAV_ITEMS.map((item) => {
+          const Icon = TAB_ICONS[item.id];
+          const isActive = activeTab === item.id;
+
+          return (
+            <Tooltip key={item.id}>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  onClick={() => onSelectTab(item.id)}
+                  className={cn(
+                    "relative flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1 text-left text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                    isActive
+                      ? "text-foreground"
+                      : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+                  )}
+                >
+                  {isActive ? (
+                    <motion.div
+                      layoutId="sidebar-active-pill"
+                      transition={{
+                        type: "spring",
+                        stiffness: 440,
+                        damping: 36,
+                      }}
+                      className="absolute inset-0 rounded-md border border-border bg-surface-elevated shadow-sm"
+                    />
+                  ) : null}
+
+                  <span className="relative z-10 flex min-w-0 items-center gap-2">
+                    <Icon
                       className={cn(
-                        "flex h-7 min-w-0 items-center gap-1 rounded border border-border/80 bg-surface-sunken/70 px-1.5 text-left text-[10px] font-medium text-foreground transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50",
-                        action.dangerous
-                          ? "hover:border-warning/60 hover:bg-warning/10"
-                          : "hover:border-primary/50 hover:bg-surface-elevated",
+                        "h-3.5 w-3.5 shrink-0 transition-colors",
+                        isActive ? "text-primary" : "text-muted-foreground",
                       )}
-                    >
-                      <Icon
-                        className={cn(
-                          "h-3 w-3 shrink-0",
-                          action.dangerous
-                            ? "text-warning"
-                            : "text-muted-foreground",
-                        )}
+                    />
+                    <span className="truncate">{item.label}</span>
+                  </span>
+
+                  <span className="relative z-10 flex shrink-0 items-center gap-1">
+                    {item.id === "setup" &&
+                    ((info?.path_supported && !info.path_installed) ||
+                      Boolean(info?.device_verification?.needs_verification)) ? (
+                      <span
+                        className="h-2 w-2 rounded-full bg-warning"
+                        title="PATH kurulumu veya ilk cihaz onayı gerekiyor"
                       />
-                      <span className="truncate">{action.label}</span>
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent side="right" className="max-w-[220px]">
-                    {action.description}
-                  </TooltipContent>
-                </Tooltip>
-              );
-            })}
-          </div>
-        ) : null}
-      </div>
+                    ) : null}
+                    {item.id === "accounts" && accounts.length > 0 ? (
+                      <span className="rounded bg-surface-sunken px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                        {accounts.length}
+                      </span>
+                    ) : null}
+                    <kbd className="hidden rounded border border-border/80 bg-surface-sunken px-1 py-0.5 font-mono text-[10px] text-muted-foreground lg:inline-block">
+                      {item.shortcut}
+                    </kbd>
+                  </span>
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="right">
+                {item.label} ({item.shortcut})
+              </TooltipContent>
+            </Tooltip>
+          );
+        })}
+      </nav>
 
       {/* Bottom Compact Status & Antigravity Aç/Kapa */}
       <div className="mt-2 shrink-0 space-y-2 rounded-lg border border-border bg-surface-elevated/60 p-2.5">

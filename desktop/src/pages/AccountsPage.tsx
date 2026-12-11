@@ -137,8 +137,12 @@ function StatusBadge({ tag }: { tag: string }) {
       );
     case "token-exp":
       return (
-        <Badge variant="destructive" className="h-5 whitespace-nowrap px-1.5 text-[10px]">
-          token süresi doldu
+        <Badge
+          variant="outline"
+          title="1 saatlik erişim bileti beklemede; geçiş veya yenilemede refresh_token ile otomatik yenilenir"
+          className="h-5 whitespace-nowrap px-1.5 text-[10px] text-muted-foreground"
+        >
+          oto-yenilenir
         </Badge>
       );
     case "cooldown":
