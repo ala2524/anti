@@ -40,17 +40,43 @@ import type {
   AppStatusResponse,
   BrowserInfo,
   CommandSpec,
+  GatewayConnection,
+  GatewayKeyRecord,
+  GatewayProxyStatus,
+  GatewayRoutingMode,
+  GatewayTabId,
+  GatewayUsageResponse,
   InfoResponse,
+  ProviderPreset,
   RegisterAccountEntry,
+  TopWorkspaceMode,
 } from "@/lib/types";
+import { GatewaySidebar } from "@/components/GatewaySidebar";
 import { AccountsPage } from "@/pages/AccountsPage";
 import { AliasesPage } from "@/pages/AliasesPage";
 import { CommandsPage } from "@/pages/CommandsPage";
+import { GatewayConnectionsPage } from "@/pages/GatewayConnectionsPage";
+import { GatewayKeysPage } from "@/pages/GatewayKeysPage";
+import { GatewayUsagePage } from "@/pages/GatewayUsagePage";
 import { PortablePage } from "@/pages/PortablePage";
 
 export default function App() {
   const { toggleTheme } = useTheme();
   const { toast } = useToast();
+
+  const [topMode, setTopMode] = React.useState<TopWorkspaceMode>("antigravity");
+  const [gatewayTab, setGatewayTab] = React.useState<GatewayTabId>("connections");
+  const [gwPresets, setGwPresets] = React.useState<ProviderPreset[]>([]);
+  const [gwConnections, setGwConnections] = React.useState<GatewayConnection[]>([]);
+  const [selectedGwConnId, setSelectedGwConnId] = React.useState<string | null>(null);
+  const [gwKeys, setGwKeys] = React.useState<GatewayKeyRecord[]>([]);
+  const [proxyStatus, setProxyStatus] = React.useState<GatewayProxyStatus | null>(null);
+  const [proxyAutostart, setProxyAutostart] = React.useState(false);
+  const [proxyBusy, setProxyBusy] = React.useState(false);
+  const [gwBusy, setGwBusy] = React.useState(false);
+  const [gwLoading, setGwLoading] = React.useState(false);
+  const [gwUsage, setGwUsage] = React.useState<GatewayUsageResponse | null>(null);
+  const [gwAddCompatOpen, setGwAddCompatOpen] = React.useState(false);
 
   const [activeTab, setActiveTab] = React.useState<NavTabId>("accounts");
   const initialTabResolvedRef = React.useRef(false);
@@ -209,6 +235,405 @@ export default function App() {
     }
   }, []);
 
+  const loadGatewayUsage = React.useCallback(
+    async (hours = 24, keyId?: string) => {
+      try {
+        const res = await bridge.gateway.getUsage(hours, keyId);
+        setGwUsage(res);
+      } catch {
+        // ignore transient usage load error
+      }
+    },
+    [],
+  );
+
+  const loadGatewayAll = React.useCallback(async () => {
+    setGwLoading(true);
+    try {
+      const [presetsRes, connsRes, keysRes, proxyRes, usageRes] =
+        await Promise.all([
+          bridge.gateway.getPresets(),
+          bridge.gateway.getConnections(),
+          bridge.gateway.getKeys(),
+          bridge.gateway.getProxyStatus(),
+          bridge.gateway.getUsage(24),
+        ]);
+      setGwPresets(presetsRes.presets ?? []);
+      const conns = connsRes.connections ?? [];
+      setGwConnections(conns);
+      setSelectedGwConnId((prev) =>
+        prev && conns.some((c) => c.id === prev) ? prev : (conns[0]?.id ?? null),
+      );
+      setGwKeys(keysRes.keys ?? []);
+      setProxyStatus(proxyRes.status);
+      setProxyAutostart(Boolean(proxyRes.autostart));
+      setGwUsage(usageRes);
+    } catch {
+      // ignore if gateway backend is unavailable
+    } finally {
+      setGwLoading(false);
+    }
+  }, []);
+
+  const handleOpenCodexLoginDialog = React.useCallback((email = "") => {
+    setTopMode("gateway");
+    setGatewayTab("connections");
+    setLoginDialog({ open: true, purpose: "codex_login", email });
+  }, []);
+
+  const handleImportCodexCLI = React.useCallback(async () => {
+    setGwBusy(true);
+    try {
+      const res = await bridge.gateway.importCodexCLI();
+      await loadGatewayAll();
+      setSelectedGwConnId(res.connection.id);
+      toast({
+        title: "Codex CLI oturumu içe aktarıldı",
+        description: res.connection.label,
+        variant: "success",
+      });
+    } catch (err) {
+      toast({
+        title: "Codex CLI içe aktarılamadı",
+        description: err instanceof Error ? err.message : String(err),
+        variant: "destructive",
+      });
+    } finally {
+      setGwBusy(false);
+    }
+  }, [loadGatewayAll, toast]);
+
+  const handleCreateCompatConnection = React.useCallback(
+    async (payload: {
+      provider_id: string;
+      label: string;
+      base_url?: string;
+      credential?: string;
+      models?: string[];
+      priority?: number;
+    }) => {
+      setGwBusy(true);
+      try {
+        const res = await bridge.gateway.createConnection(payload);
+        await loadGatewayAll();
+        setSelectedGwConnId(res.connection.id);
+        toast({
+          title: "Sağlayıcı eklendi",
+          description: `${res.connection.label} (${res.connection.provider_id})`,
+          variant: "success",
+        });
+      } catch (err) {
+        toast({
+          title: "Sağlayıcı eklenemedi",
+          description: err instanceof Error ? err.message : String(err),
+          variant: "destructive",
+        });
+      } finally {
+        setGwBusy(false);
+      }
+    },
+    [loadGatewayAll, toast],
+  );
+
+  const handleSelectGatewayWorkspace = React.useCallback(
+    async (connId: string, workspaceId: string) => {
+      setGwBusy(true);
+      try {
+        const res = await bridge.gateway.setConnectionWorkspace(connId, workspaceId);
+        setGwConnections((prev) =>
+          prev.map((c) => (c.id === connId ? res.connection : c)),
+        );
+        toast({
+          title: "Çalışma alanı güncellendi",
+          description: res.connection.workspace_name || res.connection.workspace_id,
+          variant: "success",
+        });
+      } catch (err) {
+        toast({
+          title: "Çalışma alanı değiştirilemedi",
+          description: err instanceof Error ? err.message : String(err),
+          variant: "destructive",
+        });
+      } finally {
+        setGwBusy(false);
+      }
+    },
+    [toast],
+  );
+
+  const handleRefreshGatewayConnection = React.useCallback(
+    async (connId: string) => {
+      setGwBusy(true);
+      try {
+        const res = await bridge.gateway.refreshConnection(connId);
+        setGwConnections((prev) =>
+          prev.map((c) => (c.id === connId ? res.connection : c)),
+        );
+        toast({
+          title: "Bağlantı kotası yenilendi",
+          description: res.connection.label,
+          variant: "success",
+        });
+      } catch (err) {
+        toast({
+          title: "Yenileme başarısız",
+          description: err instanceof Error ? err.message : String(err),
+          variant: "destructive",
+        });
+      } finally {
+        setGwBusy(false);
+      }
+    },
+    [toast],
+  );
+
+  const handleRefreshAllGatewayConnections = React.useCallback(async () => {
+    setGwBusy(true);
+    try {
+      for (const c of gwConnections) {
+        try {
+          await bridge.gateway.refreshConnection(c.id);
+        } catch {
+          // continue refreshing remaining connections
+        }
+      }
+      await loadGatewayAll();
+      toast({ title: "Gateway bağlantıları yenilendi", variant: "success" });
+    } finally {
+      setGwBusy(false);
+    }
+  }, [gwConnections, loadGatewayAll, toast]);
+
+  const handleTestGatewayConnection = React.useCallback(
+    async (connId: string) => {
+      setGwBusy(true);
+      try {
+        const res = await bridge.gateway.testConnection(connId);
+        await loadGatewayAll();
+        toast({
+          title: "Bağlantı başarılı",
+          description: `${res.count} model doğrulandı`,
+          variant: "success",
+        });
+      } catch (err) {
+        toast({
+          title: "Bağlantı testi başarısız",
+          description: err instanceof Error ? err.message : String(err),
+          variant: "destructive",
+        });
+      } finally {
+        setGwBusy(false);
+      }
+    },
+    [loadGatewayAll, toast],
+  );
+
+  const handleToggleGatewayConnection = React.useCallback(
+    async (conn: GatewayConnection) => {
+      setGwBusy(true);
+      try {
+        const res = await bridge.gateway.updateConnection(conn.id, {
+          enabled: !conn.enabled,
+        });
+        setGwConnections((prev) =>
+          prev.map((c) => (c.id === conn.id ? res.connection : c)),
+        );
+      } catch (err) {
+        toast({
+          title: "Durum güncellenemedi",
+          description: err instanceof Error ? err.message : String(err),
+          variant: "destructive",
+        });
+      } finally {
+        setGwBusy(false);
+      }
+    },
+    [toast],
+  );
+
+  const handleClearGatewayCooldown = React.useCallback(
+    async (connId: string) => {
+      setGwBusy(true);
+      try {
+        const res = await bridge.gateway.updateConnection(connId, {
+          clear_cooldown: true,
+        });
+        setGwConnections((prev) =>
+          prev.map((c) => (c.id === connId ? res.connection : c)),
+        );
+      } finally {
+        setGwBusy(false);
+      }
+    },
+    [],
+  );
+
+  const handleUpdateGatewayPriority = React.useCallback(
+    async (connId: string, priority: number) => {
+      setGwBusy(true);
+      try {
+        const res = await bridge.gateway.updateConnection(connId, { priority });
+        await loadGatewayAll();
+        setSelectedGwConnId(res.connection.id);
+        toast({ title: "Öncelik güncellendi", variant: "success" });
+      } finally {
+        setGwBusy(false);
+      }
+    },
+    [loadGatewayAll, toast],
+  );
+
+  const handleDeleteGatewayConnection = React.useCallback(
+    (conn: GatewayConnection) => {
+      setConfirmState({
+        title: "Sağlayıcı Bağlantısını Sil",
+        description: `${conn.label} (${conn.provider_id}) yerel kasadan kalıcı olarak kaldırılacak.`,
+        commandPreview: `anti provider remove ${conn.id} -y`,
+        confirmLabel: "Sil",
+        variant: "destructive",
+        onConfirm: () => {
+          void (async () => {
+            setGwBusy(true);
+            try {
+              await bridge.gateway.deleteConnection(conn.id);
+              await loadGatewayAll();
+              toast({ title: "Bağlantı silindi", variant: "success" });
+            } finally {
+              setGwBusy(false);
+            }
+          })();
+        },
+      });
+    },
+    [loadGatewayAll, toast],
+  );
+
+  const handleStartProxy = React.useCallback(
+    async (port = 20128) => {
+      setProxyBusy(true);
+      try {
+        const res = await bridge.gateway.startProxy(port);
+        setProxyStatus(res.status);
+        setProxyAutostart(res.autostart);
+        toast({
+          title: "API Gateway başlatıldı",
+          description: res.status.base_url,
+          variant: "success",
+        });
+      } catch (err) {
+        toast({
+          title: "API Gateway başlatılamadı",
+          description: err instanceof Error ? err.message : String(err),
+          variant: "destructive",
+        });
+      } finally {
+        setProxyBusy(false);
+      }
+    },
+    [toast],
+  );
+
+  const handleStopProxy = React.useCallback(async () => {
+    setProxyBusy(true);
+    try {
+      const res = await bridge.gateway.stopProxy();
+      setProxyStatus(res.status);
+      toast({ title: "API Gateway durduruldu", variant: "warning" });
+    } finally {
+      setProxyBusy(false);
+    }
+  }, [toast]);
+
+  const handleToggleProxy = React.useCallback(async () => {
+    if (proxyStatus?.running) {
+      await handleStopProxy();
+    } else {
+      await handleStartProxy(proxyStatus?.port || 20128);
+    }
+  }, [handleStartProxy, handleStopProxy, proxyStatus]);
+
+  const handleToggleProxyAutostart = React.useCallback(
+    async (next: boolean) => {
+      const res = await bridge.gateway.setProxyAutostart(next);
+      setProxyAutostart(Boolean(res.autostart));
+    },
+    [],
+  );
+
+  const handleCreateGatewayKey = React.useCallback(
+    async (payload: {
+      name: string;
+      routing_mode: GatewayRoutingMode;
+      pinned_connection_id?: string;
+      pinned_workspace_id?: string;
+      allowed_providers?: string[];
+      allowed_models?: string[];
+      rpm_limit: number;
+      daily_req_limit: number;
+      min_quota_pct: number;
+    }): Promise<string | null> => {
+      setGwBusy(true);
+      try {
+        const res = await bridge.gateway.createKey(payload);
+        await loadGatewayAll();
+        toast({
+          title: "Yerel API anahtarı oluşturuldu",
+          description: `${res.key.name} (${res.key.key_prefix}...)`,
+          variant: "success",
+        });
+        return res.plaintext;
+      } catch (err) {
+        toast({
+          title: "API anahtarı oluşturulamadı",
+          description: err instanceof Error ? err.message : String(err),
+          variant: "destructive",
+        });
+        return null;
+      } finally {
+        setGwBusy(false);
+      }
+    },
+    [loadGatewayAll, toast],
+  );
+
+  const handleToggleGatewayKey = React.useCallback(
+    async (rec: GatewayKeyRecord) => {
+      setGwBusy(true);
+      try {
+        await bridge.gateway.updateKey(rec.id, { enabled: !rec.enabled });
+        await loadGatewayAll();
+      } finally {
+        setGwBusy(false);
+      }
+    },
+    [loadGatewayAll],
+  );
+
+  const handleDeleteGatewayKey = React.useCallback(
+    (rec: GatewayKeyRecord) => {
+      setConfirmState({
+        title: "API Anahtarını İptal Et",
+        description: `${rec.name} (${rec.key_prefix}...) kalıcı olarak silinecek ve artık istek atamayacak.`,
+        commandPreview: `anti key revoke ${rec.name}`,
+        confirmLabel: "İptal Et",
+        variant: "destructive",
+        onConfirm: () => {
+          void (async () => {
+            setGwBusy(true);
+            try {
+              await bridge.gateway.deleteKey(rec.id);
+              await loadGatewayAll();
+              toast({ title: "API anahtarı iptal edildi", variant: "success" });
+            } finally {
+              setGwBusy(false);
+            }
+          })();
+        },
+      });
+    },
+    [loadGatewayAll, toast],
+  );
+
   React.useEffect(() => {
     void loadInfo();
     void loadAccounts(false).then((res) => {
@@ -221,7 +646,8 @@ export default function App() {
     void loadCommands(false);
     void loadAppStatus();
     void loadBrowsers();
-  }, [loadAccounts, loadAppStatus, loadBrowsers, loadCommands, loadInfo]);
+    void loadGatewayAll();
+  }, [loadAccounts, loadAppStatus, loadBrowsers, loadCommands, loadGatewayAll, loadInfo]);
 
   // Keep a lightweight SSE lifecycle connection open so closing the OS window
   // automatically stops the background `anti-gui.exe` server after a short reload grace period.
@@ -781,6 +1207,85 @@ export default function App() {
       }
       setActiveTab("accounts");
 
+      if (opts.purpose === "codex_login") {
+        setTopMode("gateway");
+        setGatewayTab("connections");
+        if (activeJobUnsubRef.current) {
+          activeJobUnsubRef.current();
+          activeJobUnsubRef.current = null;
+        }
+        try {
+          const res = await bridge.gateway.startCodexOAuth({
+            email: opts.email || undefined,
+            browser: opts.browser === "auto" ? undefined : opts.browser,
+            profile_dir: opts.profileDir || undefined,
+            incognito: opts.incognito,
+            no_open: opts.noOpen,
+          });
+          setTerminal({
+            jobId: res.job_id,
+            commandLine: res.command_line,
+            output: "",
+            status: "running",
+            exitCode: null,
+            error: null,
+          });
+          const unsub = bridge.subscribeJobEvents(res.job_id, (evt) => {
+            if (evt.kind === "clear") {
+              setTerminal((prev) => ({ ...prev, output: "" }));
+              return;
+            }
+            if (evt.kind === "output" && evt.text) {
+              const clean = stripAnsi(evt.text);
+              setTerminal((prev) => ({ ...prev, output: prev.output + clean }));
+              return;
+            }
+            if (evt.kind === "done") {
+              if (activeJobUnsubRef.current === unsub) {
+                activeJobUnsubRef.current = null;
+              }
+              unsub();
+              const exitCode = evt.exit_code ?? 0;
+              const stopped = evt.error === "stopped";
+              setTerminal((prev) => ({
+                ...prev,
+                jobId: null,
+                status: stopped ? "stopped" : exitCode === 0 ? "success" : "error",
+                exitCode,
+                error: evt.error ?? null,
+              }));
+              if (exitCode === 0) {
+                void bridge.gateway.getConnections().then((r) => {
+                  const list = r.connections ?? [];
+                  setGwConnections(list);
+                  if (list.length > 0) {
+                    setSelectedGwConnId(list[0].id);
+                  }
+                });
+                toast({
+                  title: "Codex OAuth hesabı bağlandı",
+                  variant: "success",
+                });
+              } else if (!stopped) {
+                toast({
+                  title: "Codex OAuth tamamlanamadı",
+                  description: evt.error || "Oturum açılamadı",
+                  variant: "destructive",
+                });
+              }
+            }
+          });
+          activeJobUnsubRef.current = unsub;
+        } catch (err) {
+          toast({
+            title: "Codex OAuth başlatılamadı",
+            description: err instanceof Error ? err.message : String(err),
+            variant: "destructive",
+          });
+        }
+        return;
+      }
+
       if (opts.purpose === "verify_account") {
         if (!opts.noOpen && opts.validationUrl) {
           try {
@@ -1234,7 +1739,14 @@ export default function App() {
 
       if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
         const idx = Number(e.key) - 1;
-        if (idx >= 0 && idx < NAV_ITEMS.length) {
+        if (topMode === "gateway") {
+          const gwTabs: GatewayTabId[] = ["connections", "keys", "usage"];
+          if (idx >= 0 && idx < gwTabs.length) {
+            e.preventDefault();
+            setGatewayTab(gwTabs[idx]);
+            return;
+          }
+        } else if (idx >= 0 && idx < NAV_ITEMS.length) {
           e.preventDefault();
           setActiveTab(NAV_ITEMS[idx].id);
           return;
@@ -1252,7 +1764,7 @@ export default function App() {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [confirmState, paletteOpen, toggleTheme]);
+  }, [confirmState, paletteOpen, toggleTheme, topMode]);
 
   // Disable browser context menu outside selectable / input areas for native feel
   const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -1277,159 +1789,251 @@ export default function App() {
       className="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground"
     >
       <Titlebar
+        topMode={topMode}
+        onChangeTopMode={setTopMode}
         info={info}
         appStatus={appStatus}
         appBusy={appBusy}
         onControlApp={handleControlApp}
+        proxyStatus={proxyStatus}
+        proxyBusy={proxyBusy}
+        onToggleProxy={() => void handleToggleProxy()}
+        gatewayConnectionCount={gwConnections.length}
         onOpenCommandPalette={() => setPaletteOpen(true)}
       />
 
-      <PathAlertBanner
-        info={info}
-        dismissed={pathBannerDismissed}
-        onDismiss={() => setPathBannerDismissed(true)}
-        onInstallPath={handleInstallPath}
-      />
+      {topMode === "antigravity" ? (
+        <>
+          <PathAlertBanner
+            info={info}
+            dismissed={pathBannerDismissed}
+            onDismiss={() => setPathBannerDismissed(true)}
+            onInstallPath={handleInstallPath}
+          />
 
-      <DeviceVerifyBanner
-        status={info?.device_verification}
-        dismissed={deviceBannerDismissed}
-        runningCommand={terminal.status === "running"}
-        onDismiss={() => setDeviceBannerDismissed(true)}
-        onVerify={() => handleVerifyDevice(false)}
-        onRefresh={() => void loadInfo()}
-      />
+          <DeviceVerifyBanner
+            status={info?.device_verification}
+            dismissed={deviceBannerDismissed}
+            runningCommand={terminal.status === "running"}
+            onDismiss={() => setDeviceBannerDismissed(true)}
+            onVerify={() => handleVerifyDevice(false)}
+            onRefresh={() => void loadInfo()}
+          />
+        </>
+      ) : null}
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        <Sidebar
-          activeTab={activeTab}
-          onSelectTab={setActiveTab}
-          accounts={sortedAccounts}
-          selectedEmail={selectedEmail}
-          onSelectAccount={(email) => {
-            setSelectedEmail(email);
-            setActiveTab("accounts");
-          }}
-          onQuickSwitchCLI={handleFastSwitchCLI}
-          onQuickLoginEmail={handleQuickLoginEmail}
-          onRunProjectAction={handleRunProjectAction}
-          sortMode={sortMode}
-          onSortModeChange={setSortMode}
-          info={info}
-          appStatus={appStatus}
-          appBusy={appBusy}
-          onControlApp={handleControlApp}
-          runningCommand={terminal.status === "running"}
-          warmupRunning={
-            terminal.status === "running" &&
-            isWarmupCommandLine(terminal.commandLine)
-          }
-        />
+        {topMode === "gateway" ? (
+          <>
+            <GatewaySidebar
+              activeTab={gatewayTab}
+              onSelectTab={setGatewayTab}
+              connections={gwConnections}
+              selectedConnId={selectedGwConnId}
+              onSelectConn={setSelectedGwConnId}
+              proxyStatus={proxyStatus}
+              keyCount={gwKeys.length}
+              busy={gwBusy}
+              onOpenCodexLogin={() => handleOpenCodexLoginDialog("")}
+              onImportCodexCLI={() => void handleImportCodexCLI()}
+              onOpenNewCompat={() => {
+                setGatewayTab("connections");
+                setGwAddCompatOpen(true);
+              }}
+              onRefreshAll={() => void handleRefreshAllGatewayConnections()}
+              onToggleProxy={() => void handleToggleProxy()}
+            />
 
-        <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
-          <div className="min-h-0 flex-1 overflow-y-auto p-4 lg:p-5">
-            {activeTab === "setup" ? (
-              <PortablePage
-                info={info}
-                loadingInfo={loadingInfo}
-                runningCommand={terminal.status === "running"}
-                onRefreshInfo={loadInfo}
-                onRefreshAccounts={() => void loadAccounts()}
-                onInstallPath={handleInstallPath}
-                onUninstallPath={handleUninstallPath}
-                onVerifyDevice={handleVerifyDevice}
-                onRunCommand={runCliCommand}
-                onConfirm={setConfirmState}
-              />
-            ) : null}
+            <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
+              <div className="min-h-0 flex-1 overflow-y-auto p-4 lg:p-5">
+                {gatewayTab === "connections" ? (
+                  <GatewayConnectionsPage
+                    presets={gwPresets}
+                    connections={gwConnections}
+                    selectedConn={
+                      gwConnections.find((c) => c.id === selectedGwConnId) ??
+                      gwConnections[0] ??
+                      null
+                    }
+                    loading={gwLoading}
+                    busy={gwBusy}
+                    addCompatOpen={gwAddCompatOpen}
+                    onSetAddCompatOpen={setGwAddCompatOpen}
+                    onOpenCodexOAuth={handleOpenCodexLoginDialog}
+                    onImportCodexCLI={() => void handleImportCodexCLI()}
+                    onCreateCompatConnection={handleCreateCompatConnection}
+                    onSelectWorkspace={handleSelectGatewayWorkspace}
+                    onRefreshConnection={handleRefreshGatewayConnection}
+                    onTestConnection={handleTestGatewayConnection}
+                    onToggleConnection={handleToggleGatewayConnection}
+                    onClearCooldown={handleClearGatewayCooldown}
+                    onUpdatePriority={handleUpdateGatewayPriority}
+                    onDeleteConnection={handleDeleteGatewayConnection}
+                    onGoToKeys={() => setGatewayTab("keys")}
+                  />
+                ) : null}
 
-            {activeTab === "accounts" ? (
-              <AccountsPage
-                accounts={sortedAccounts}
-                selectedEmail={selectedEmail}
-                onSelectEmail={setSelectedEmail}
-                sortMode={sortMode}
-                onSortModeChange={setSortMode}
-                appStatus={appStatus}
-                deviceVerification={info?.device_verification}
-                appBusy={appBusy}
-                onControlApp={handleControlApp}
-                loading={loadingAccounts}
-                error={accountsError}
-                terminal={terminal}
-                onReloadAccounts={(live = false) => {
-                  void loadAccounts(live);
-                  void loadAppStatus();
-                }}
-                onRefreshInfo={() => void loadInfo()}
-                onSetTier={handleSetAccountTier}
-                onRegisterAccounts={handleRegisterAccounts}
-                onQuickLoginEmail={handleQuickLoginEmail}
-                onOpenLoginDialog={handleOpenLoginDialog}
-                onVerifyAccount={handleVerifyAccount}
-                onOpenGoogleService={handleOpenGoogleService}
-                sequentialLogin={sequentialLogin}
-                onStartSequentialLogin={handleStartSequentialLogin}
-                onCancelSequentialLogin={handleCancelSequentialLogin}
-                onRunCommand={runCliCommand}
-                onStopJob={handleStopJob}
-                onClearTerminal={handleClearTerminal}
-                onConfirm={setConfirmState}
-              />
-            ) : null}
+                {gatewayTab === "keys" ? (
+                  <GatewayKeysPage
+                    proxyStatus={proxyStatus}
+                    autostart={proxyAutostart}
+                    proxyBusy={proxyBusy}
+                    connections={gwConnections}
+                    keys={gwKeys}
+                    busy={gwBusy}
+                    onStartProxy={handleStartProxy}
+                    onStopProxy={handleStopProxy}
+                    onToggleAutostart={handleToggleProxyAutostart}
+                    onCreateKey={handleCreateGatewayKey}
+                    onToggleKey={handleToggleGatewayKey}
+                    onDeleteKey={handleDeleteGatewayKey}
+                  />
+                ) : null}
 
-            {activeTab === "commands" ? (
-              <CommandsPage
-                commands={commands}
-                loadingCommands={loadingCommands}
-                commandsError={commandsError}
-                accounts={accounts}
-                selectedCommandName={selectedCommandName}
-                onClearSelectedCommand={() => setSelectedCommandName(null)}
-                onRefreshCommands={loadCommands}
-                terminal={terminal}
-                onRunCommand={runCliCommand}
-                onStopJob={handleStopJob}
-                onClearTerminal={handleClearTerminal}
-                onConfirm={setConfirmState}
-              />
-            ) : null}
+                {gatewayTab === "usage" ? (
+                  <GatewayUsagePage
+                    usage={gwUsage}
+                    keys={gwKeys}
+                    loading={gwLoading}
+                    onRefresh={(h, kid) => void loadGatewayUsage(h, kid)}
+                  />
+                ) : null}
+              </div>
+            </main>
+          </>
+        ) : (
+          <>
+            <Sidebar
+              activeTab={activeTab}
+              onSelectTab={setActiveTab}
+              accounts={sortedAccounts}
+              selectedEmail={selectedEmail}
+              onSelectAccount={(email) => {
+                setSelectedEmail(email);
+                setActiveTab("accounts");
+              }}
+              onQuickSwitchCLI={handleFastSwitchCLI}
+              onQuickLoginEmail={handleQuickLoginEmail}
+              onRunProjectAction={handleRunProjectAction}
+              sortMode={sortMode}
+              onSortModeChange={setSortMode}
+              info={info}
+              appStatus={appStatus}
+              appBusy={appBusy}
+              onControlApp={handleControlApp}
+              runningCommand={terminal.status === "running"}
+              warmupRunning={
+                terminal.status === "running" &&
+                isWarmupCommandLine(terminal.commandLine)
+              }
+            />
 
-            {activeTab === "aliases" ? (
-              <AliasesPage
-                accounts={accounts}
-                runningCommand={terminal.status === "running"}
-                onReloadAccounts={() => void loadAccounts()}
-                onRunCommand={runCliCommand}
-                onConfirm={setConfirmState}
-              />
-            ) : null}
-          </div>
+            <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
+              <div className="min-h-0 flex-1 overflow-y-auto p-4 lg:p-5">
+                {activeTab === "setup" ? (
+                  <PortablePage
+                    info={info}
+                    loadingInfo={loadingInfo}
+                    runningCommand={terminal.status === "running"}
+                    onRefreshInfo={loadInfo}
+                    onRefreshAccounts={() => void loadAccounts()}
+                    onInstallPath={handleInstallPath}
+                    onUninstallPath={handleUninstallPath}
+                    onVerifyDevice={handleVerifyDevice}
+                    onRunCommand={runCliCommand}
+                    onConfirm={setConfirmState}
+                  />
+                ) : null}
 
-          {/* Collapsible Live Output Drawer for non-Commands/non-Accounts pages */}
-          <AnimatePresence initial={false}>
-            {activeTab !== "commands" && activeTab !== "accounts" && drawerOpen ? (
-              <motion.div
-                key="live-output-drawer"
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: 210 }}
-                exit={{ opacity: 0, height: 0 }}
-                transition={{ duration: 0.18, ease: "easeOut" }}
-                className="shrink-0 overflow-hidden border-t border-border bg-surface/60 px-4 py-2.5"
-              >
-                <LiveTerminal
-                  terminal={terminal}
-                  onStop={handleStopJob}
-                  onClear={handleClearTerminal}
-                  onClose={() => setDrawerOpen(false)}
-                  title="İşlem Çıktısı"
-                  className="h-full"
-                  bodyClassName="min-h-0"
-                />
-              </motion.div>
-            ) : null}
-          </AnimatePresence>
-        </main>
+                {activeTab === "accounts" ? (
+                  <AccountsPage
+                    accounts={sortedAccounts}
+                    selectedEmail={selectedEmail}
+                    onSelectEmail={setSelectedEmail}
+                    sortMode={sortMode}
+                    onSortModeChange={setSortMode}
+                    appStatus={appStatus}
+                    deviceVerification={info?.device_verification}
+                    appBusy={appBusy}
+                    onControlApp={handleControlApp}
+                    loading={loadingAccounts}
+                    error={accountsError}
+                    terminal={terminal}
+                    onReloadAccounts={(live = false) => {
+                      void loadAccounts(live);
+                      void loadAppStatus();
+                    }}
+                    onRefreshInfo={() => void loadInfo()}
+                    onSetTier={handleSetAccountTier}
+                    onRegisterAccounts={handleRegisterAccounts}
+                    onQuickLoginEmail={handleQuickLoginEmail}
+                    onOpenLoginDialog={handleOpenLoginDialog}
+                    onVerifyAccount={handleVerifyAccount}
+                    onOpenGoogleService={handleOpenGoogleService}
+                    sequentialLogin={sequentialLogin}
+                    onStartSequentialLogin={handleStartSequentialLogin}
+                    onCancelSequentialLogin={handleCancelSequentialLogin}
+                    onRunCommand={runCliCommand}
+                    onStopJob={handleStopJob}
+                    onClearTerminal={handleClearTerminal}
+                    onConfirm={setConfirmState}
+                  />
+                ) : null}
+
+                {activeTab === "commands" ? (
+                  <CommandsPage
+                    commands={commands}
+                    loadingCommands={loadingCommands}
+                    commandsError={commandsError}
+                    accounts={accounts}
+                    selectedCommandName={selectedCommandName}
+                    onClearSelectedCommand={() => setSelectedCommandName(null)}
+                    onRefreshCommands={loadCommands}
+                    terminal={terminal}
+                    onRunCommand={runCliCommand}
+                    onStopJob={handleStopJob}
+                    onClearTerminal={handleClearTerminal}
+                    onConfirm={setConfirmState}
+                  />
+                ) : null}
+
+                {activeTab === "aliases" ? (
+                  <AliasesPage
+                    accounts={accounts}
+                    runningCommand={terminal.status === "running"}
+                    onReloadAccounts={() => void loadAccounts()}
+                    onRunCommand={runCliCommand}
+                    onConfirm={setConfirmState}
+                  />
+                ) : null}
+              </div>
+
+              {/* Collapsible Live Output Drawer for non-Commands/non-Accounts pages */}
+              <AnimatePresence initial={false}>
+                {activeTab !== "commands" && activeTab !== "accounts" && drawerOpen ? (
+                  <motion.div
+                    key="live-output-drawer"
+                    initial={{ opacity: 0, height: 0 }}
+                    animate={{ opacity: 1, height: 210 }}
+                    exit={{ opacity: 0, height: 0 }}
+                    transition={{ duration: 0.18, ease: "easeOut" }}
+                    className="shrink-0 overflow-hidden border-t border-border bg-surface/60 px-4 py-2.5"
+                  >
+                    <LiveTerminal
+                      terminal={terminal}
+                      onStop={handleStopJob}
+                      onClear={handleClearTerminal}
+                      onClose={() => setDrawerOpen(false)}
+                      title="İşlem Çıktısı"
+                      className="h-full"
+                      bodyClassName="min-h-0"
+                    />
+                  </motion.div>
+                ) : null}
+              </AnimatePresence>
+            </main>
+          </>
+        )}
       </div>
 
       <CommandPalette
@@ -1438,7 +2042,12 @@ export default function App() {
         commands={commands}
         accounts={sortedAccounts}
         info={info}
-        onNavigate={setActiveTab}
+        onNavigate={(tab) => {
+          setTopMode("antigravity");
+          setActiveTab(tab);
+        }}
+        onSwitchTopMode={(mode) => setTopMode(mode)}
+        onOpenCodexLogin={() => handleOpenCodexLoginDialog("")}
         onSelectCliCommand={handleSelectCliCommandFromPalette}
         onQuickSwitchCLI={handleFastSwitchCLI}
         onQuickLoginEmail={handleQuickLoginEmail}

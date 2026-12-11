@@ -312,3 +312,134 @@ export type AccountSortMode =
   | "five_hour"
   | "weekly_reset"
   | "expiry";
+
+export type TopWorkspaceMode = "antigravity" | "gateway";
+export type GatewayTabId = "connections" | "keys" | "usage";
+export type GatewayRoutingMode = "pinned" | "quota_aware" | "round_robin" | "fallback";
+
+export interface ProviderPreset {
+  id: string;
+  adapter: string;
+  display_name: string;
+  default_base_url: string;
+  auth_kind: "oauth_pkce" | "api_key" | "none" | string;
+  supports_workspaces: boolean;
+  supports_live_quota: boolean;
+  default_models?: string[];
+  description?: string;
+  risk_note?: string;
+}
+
+export interface WorkspaceInfo {
+  id: string;
+  name?: string;
+  role?: string;
+  plan_type?: string;
+  is_default?: boolean;
+}
+
+export interface GatewayConnection {
+  id: string;
+  provider_id: string;
+  adapter: string;
+  label: string;
+  email?: string;
+  base_url?: string;
+  workspace_id?: string;
+  workspace_name?: string;
+  workspaces?: WorkspaceInfo[];
+  plan_type?: string;
+  auth_type: string;
+  has_auth: boolean;
+  quota?: {
+    models?: Record<string, { percentage: number; resetTime?: string }>;
+    usage_groups?: QuotaGroup[];
+    updated_at?: string;
+  };
+  models?: string[];
+  status: string;
+  status_reason?: string;
+  priority: number;
+  enabled: boolean;
+  cooldown_until: number;
+  last_refresh_at: number;
+  last_used_at: number;
+  created_at: number;
+}
+
+export interface GatewayKeyRecord {
+  id: string;
+  name: string;
+  key_prefix: string;
+  routing_mode: GatewayRoutingMode;
+  allowed_providers?: string[];
+  allowed_connections?: string[];
+  pinned_connection_id?: string;
+  pinned_workspace_id?: string;
+  allowed_models?: string[];
+  rpm_limit: number;
+  daily_req_limit: number;
+  min_quota_pct: number;
+  enabled: boolean;
+  expires_at: number;
+  created_at: number;
+  last_used_at: number;
+}
+
+export interface GatewayProxyStatus {
+  running: boolean;
+  host: string;
+  port: number;
+  base_url: string;
+  started_at?: string;
+}
+
+export interface GatewayProxyStatusResponse {
+  status: GatewayProxyStatus;
+  autostart: boolean;
+}
+
+export interface GatewayUsageBucket {
+  id: string;
+  total_requests: number;
+  success_requests: number;
+  error_requests: number;
+  rate_limited_count: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  avg_latency_ms: number;
+}
+
+export interface GatewayUsageSummary {
+  since_unix: number;
+  total_requests: number;
+  success_requests: number;
+  error_requests: number;
+  rate_limited_count: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  avg_latency_ms: number;
+  by_provider?: GatewayUsageBucket[];
+  by_key?: GatewayUsageBucket[];
+}
+
+export interface GatewayUsageLog {
+  id: number;
+  timestamp: number;
+  api_key_id: string;
+  connection_id: string;
+  provider_id: string;
+  workspace_id?: string;
+  model: string;
+  endpoint: string;
+  status_code: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  latency_ms: number;
+  error_code?: string;
+}
+
+export interface GatewayUsageResponse {
+  summary: GatewayUsageSummary;
+  logs: GatewayUsageLog[];
+}

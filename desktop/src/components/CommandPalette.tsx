@@ -25,7 +25,7 @@ import {
   type NavTabId,
 } from "@/components/shared";
 import { useTheme } from "@/lib/theme";
-import type { AccountSummary, CommandSpec, InfoResponse } from "@/lib/types";
+import type { AccountSummary, CommandSpec, InfoResponse, TopWorkspaceMode } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 interface CommandPaletteProps {
@@ -35,6 +35,8 @@ interface CommandPaletteProps {
   accounts: AccountSummary[];
   info: InfoResponse | null;
   onNavigate: (tab: NavTabId) => void;
+  onSwitchTopMode?: (mode: TopWorkspaceMode) => void;
+  onOpenCodexLogin?: () => void;
   onSelectCliCommand: (cmd: CommandSpec) => void;
   onQuickSwitchCLI: (email: string) => void;
   onQuickLoginEmail: (email: string) => void;
@@ -65,6 +67,8 @@ export function CommandPalette({
   accounts,
   info,
   onNavigate,
+  onSwitchTopMode,
+  onOpenCodexLogin,
   onSelectCliCommand,
   onQuickSwitchCLI,
   onQuickLoginEmail,
@@ -150,6 +154,36 @@ export function CommandPalette({
         keywords: `${nav.label} ${nav.description} ${nav.id}`,
         onSelect: () => {
           onNavigate(nav.id);
+          onOpenChange(false);
+        },
+      });
+    }
+
+    if (onSwitchTopMode) {
+      items.push({
+        id: "action-switch-gateway",
+        group: "Ekranlar",
+        title: "API Gateway (Codex & OpenAI-Uyumlu Proxy)",
+        subtitle: "Codex OAuth, çalışma alanları, yerel API anahtarları ve kullanım logları",
+        icon: "nav",
+        keywords: "gateway codex openai proxy api key workspace",
+        onSelect: () => {
+          onSwitchTopMode("gateway");
+          onOpenChange(false);
+        },
+      });
+    }
+
+    if (onOpenCodexLogin) {
+      items.push({
+        id: "action-codex-login",
+        group: "Hızlı İşlemler",
+        title: "Codex OAuth Hesabı Ekle",
+        subtitle: "Mail ve tarayıcı profili seçerek OpenAI Codex hesabı bağla",
+        icon: "login",
+        keywords: "codex oauth chatgpt login mail workspace",
+        onSelect: () => {
+          onOpenCodexLogin();
           onOpenChange(false);
         },
       });

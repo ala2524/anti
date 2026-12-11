@@ -25,6 +25,7 @@ import (
 	"github.com/ala2524/anti/internal/browser"
 	"github.com/ala2524/anti/internal/device"
 	"github.com/ala2524/anti/internal/process"
+	"github.com/ala2524/anti/internal/proxy"
 	"github.com/ala2524/anti/internal/target"
 )
 
@@ -217,6 +218,8 @@ type App struct {
 	lifecycleMu     sync.Mutex
 	activeClients   int
 	disconnectTimer *time.Timer
+
+	proxyMgr *proxy.Manager
 }
 
 func NewApp(cfg AppConfig) *App {
@@ -234,6 +237,7 @@ func NewApp(cfg AppConfig) *App {
 		cmdMap:               make(map[string]CommandSpec),
 		cmdDetails:           make(map[string]CommandDetail),
 		jobs:                 make(map[string]*Job),
+		proxyMgr:             proxy.NewManager(),
 	}
 
 	if p, err := resolveAntiPath(cfg.AntiPath); err != nil {
@@ -243,6 +247,7 @@ func NewApp(cfg AppConfig) *App {
 	}
 
 	a.refreshPortableStateLocked()
+	a.maybeAutostartGateway()
 	return a
 }
 
@@ -706,6 +711,7 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/lifecycle", a.handleLifecycle)
 	mux.HandleFunc("POST /api/client-bye", a.handleClientBye)
 	mux.HandleFunc("POST /api/shutdown", a.handleShutdown)
+	a.registerGatewayRoutes(mux)
 }
 
 func (a *App) handleInfo(w http.ResponseWriter, r *http.Request) {
@@ -1189,6 +1195,11 @@ func (a *App) stopAllJobs() {
 	a.jobsMu.RUnlock()
 	for _, j := range jobs {
 		j.stop()
+	}
+	if a.proxyMgr != nil {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = a.proxyMgr.Stop(shutCtx)
+		cancel()
 	}
 }
 

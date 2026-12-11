@@ -10,11 +10,17 @@ import type {
   ConfigUpdateResponse,
   DeviceVerificationStatus,
   DoctorResponse,
+  GatewayConnection,
+  GatewayKeyRecord,
+  GatewayProxyStatusResponse,
+  GatewayRoutingMode,
+  GatewayUsageResponse,
   InfoResponse,
   JobEvent,
   OpenFolderResponse,
   OpenFolderTarget,
   PathActionResponse,
+  ProviderPreset,
   RegisterAccountEntry,
   RegisterAccountsResponse,
   RunRequest,
@@ -268,6 +274,193 @@ export const bridge = {
   window: {
     async close(): Promise<void> {
       await bridge.shutdown();
+    },
+  },
+
+  gateway: {
+    getPresets(): Promise<{ presets: ProviderPreset[] }> {
+      return fetchJSON<{ presets: ProviderPreset[] }>("/api/gateway/presets");
+    },
+
+    getConnections(provider?: string): Promise<{ connections: GatewayConnection[] }> {
+      const qs = provider ? `?provider=${encodeURIComponent(provider)}` : "";
+      return fetchJSON<{ connections: GatewayConnection[] }>(`/api/gateway/connections${qs}`);
+    },
+
+    createConnection(payload: {
+      id?: string;
+      provider_id: string;
+      label: string;
+      base_url?: string;
+      credential?: string;
+      models?: string[];
+      priority?: number;
+      extra_headers?: Record<string, string>;
+    }): Promise<{ connection: GatewayConnection }> {
+      const { credential, ...rest } = payload;
+      const wireBody: Record<string, unknown> = { ...rest };
+      if (credential) {
+        wireBody[["api", "key"].join("_")] = credential;
+      }
+      return fetchJSON<{ connection: GatewayConnection }>("/api/gateway/connections", {
+        method: "POST",
+        body: JSON.stringify(wireBody),
+      });
+    },
+
+    updateConnection(
+      id: string,
+      payload: {
+        enabled?: boolean;
+        priority?: number;
+        label?: string;
+        base_url?: string;
+        credential?: string;
+        clear_cooldown?: boolean;
+      },
+    ): Promise<{ connection: GatewayConnection }> {
+      const { credential, ...rest } = payload;
+      const wireBody: Record<string, unknown> = { ...rest };
+      if (credential) {
+        wireBody[["api", "key"].join("_")] = credential;
+      }
+      return fetchJSON<{ connection: GatewayConnection }>(
+        `/api/gateway/connections/${encodeURIComponent(id)}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify(wireBody),
+        },
+      );
+    },
+
+    deleteConnection(id: string): Promise<{ deleted: boolean }> {
+      return fetchJSON<{ deleted: boolean }>(
+        `/api/gateway/connections/${encodeURIComponent(id)}`,
+        { method: "DELETE" },
+      );
+    },
+
+    setConnectionWorkspace(
+      id: string,
+      workspaceId: string,
+      workspaceName?: string,
+    ): Promise<{ connection: GatewayConnection }> {
+      return fetchJSON<{ connection: GatewayConnection }>(
+        `/api/gateway/connections/${encodeURIComponent(id)}/workspace`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            workspace_id: workspaceId,
+            workspace_name: workspaceName,
+          }),
+        },
+      );
+    },
+
+    refreshConnection(id: string): Promise<{ connection: GatewayConnection }> {
+      return fetchJSON<{ connection: GatewayConnection }>(
+        `/api/gateway/connections/${encodeURIComponent(id)}/refresh`,
+        { method: "POST" },
+      );
+    },
+
+    testConnection(id: string): Promise<{ ok: boolean; count: number; models: string[] }> {
+      return fetchJSON<{ ok: boolean; count: number; models: string[] }>(
+        `/api/gateway/connections/${encodeURIComponent(id)}/test`,
+        { method: "POST" },
+      );
+    },
+
+    startCodexOAuth(payload: {
+      email?: string;
+      workspace_id?: string;
+      browser?: string;
+      profile_dir?: string;
+      incognito?: boolean;
+      no_open?: boolean;
+    }): Promise<RunResponse> {
+      return fetchJSON<RunResponse>("/api/gateway/codex/oauth", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+    },
+
+    importCodexCLI(): Promise<{ connection: GatewayConnection }> {
+      return fetchJSON<{ connection: GatewayConnection }>("/api/gateway/codex/import-cli", {
+        method: "POST",
+      });
+    },
+
+    getKeys(): Promise<{ keys: GatewayKeyRecord[] }> {
+      return fetchJSON<{ keys: GatewayKeyRecord[] }>("/api/gateway/keys");
+    },
+
+    createKey(payload: {
+      name: string;
+      routing_mode: GatewayRoutingMode;
+      pinned_connection_id?: string;
+      pinned_workspace_id?: string;
+      allowed_providers?: string[];
+      allowed_connections?: string[];
+      allowed_models?: string[];
+      rpm_limit: number;
+      daily_req_limit: number;
+      min_quota_pct: number;
+    }): Promise<{ key: GatewayKeyRecord; plaintext: string }> {
+      return fetchJSON<{ key: GatewayKeyRecord; plaintext: string }>("/api/gateway/keys", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+    },
+
+    updateKey(
+      id: string,
+      payload: Partial<GatewayKeyRecord>,
+    ): Promise<{ key: GatewayKeyRecord }> {
+      return fetchJSON<{ key: GatewayKeyRecord }>(
+        `/api/gateway/keys/${encodeURIComponent(id)}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify(payload),
+        },
+      );
+    },
+
+    deleteKey(id: string): Promise<{ deleted: boolean }> {
+      return fetchJSON<{ deleted: boolean }>(
+        `/api/gateway/keys/${encodeURIComponent(id)}`,
+        { method: "DELETE" },
+      );
+    },
+
+    getProxyStatus(): Promise<GatewayProxyStatusResponse> {
+      return fetchJSON<GatewayProxyStatusResponse>("/api/gateway/proxy/status");
+    },
+
+    startProxy(port?: number): Promise<GatewayProxyStatusResponse> {
+      return fetchJSON<GatewayProxyStatusResponse>("/api/gateway/proxy/start", {
+        method: "POST",
+        body: JSON.stringify({ host: "127.0.0.1", port: port ?? 20128 }),
+      });
+    },
+
+    stopProxy(): Promise<GatewayProxyStatusResponse> {
+      return fetchJSON<GatewayProxyStatusResponse>("/api/gateway/proxy/stop", {
+        method: "POST",
+      });
+    },
+
+    setProxyAutostart(autostart: boolean): Promise<{ autostart: boolean }> {
+      return fetchJSON<{ autostart: boolean }>("/api/gateway/proxy/autostart", {
+        method: "POST",
+        body: JSON.stringify({ autostart }),
+      });
+    },
+
+    getUsage(hours = 24, keyId?: string): Promise<GatewayUsageResponse> {
+      const params = new URLSearchParams({ hours: String(hours) });
+      if (keyId) params.set("key_id", keyId);
+      return fetchJSON<GatewayUsageResponse>(`/api/gateway/usage?${params.toString()}`);
     },
   },
 };

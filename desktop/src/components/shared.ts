@@ -3,6 +3,7 @@ import type {
   AccountSortMode,
   AccountSummary,
   AccountTier,
+  GatewayTabId,
 } from "@/lib/types";
 
 export interface AccountTierMeta {
@@ -199,6 +200,30 @@ export function getCommandRiskMeta(
     };
   }
 
+  if (key === "provider-codex") {
+    return {
+      level: "medium",
+      shortLabel: "Orta Risk (Codex OAuth)",
+      label: "Orta Risk — ChatGPT / Codex OAuth & Workspace",
+      summary: "Resmi OpenAI OAuth PKCE ile tek oturum alır; kontrollü RPM & 429 cooldown aktif.",
+      detail:
+        "ChatGPT/Codex uç noktaları dahili servislerdir. Sabitlenmiş hesap/workspace, single-flight token yenileme ve sıkı hız limitleri ile güvenli kullanım sağlar.",
+      pillClass: "border-warning/40 bg-warning/10 text-warning",
+    };
+  }
+
+  if (key === "provider-compat" || key === "api-key" || key === "gateway-proxy") {
+    return {
+      level: "low",
+      shortLabel: "En Güvenli (Yerel Gateway)",
+      label: "En Güvenli — Yerel 127.0.0.1 OpenAI-Uyumlu Proxy",
+      summary: "Yalnızca localhost üzerinde dinler; tüm anahtarlar .mk ile şifrelenir.",
+      detail:
+        "Harici ağa açılmaz. Tüm API anahtarları SHA-256 ile saklanır; RPM, günlük istek tavanı ve minimum kota eşiği ile tam kontrollü çalışır.",
+      pillClass: "border-success/40 bg-success/10 text-success",
+    };
+  }
+
   return {
     level: "low",
     shortLabel: "Düşük Risk (Yerel)",
@@ -296,6 +321,34 @@ export const PROJECT_QUICK_ACTIONS: ProjectQuickAction[] = [
 ];
 
 export type NavTabId = "setup" | "accounts" | "commands" | "aliases";
+
+export interface GatewayNavItemMeta {
+  id: GatewayTabId;
+  label: string;
+  shortcut: string;
+  description: string;
+}
+
+export const GATEWAY_NAV_ITEMS: GatewayNavItemMeta[] = [
+  {
+    id: "connections",
+    label: "Bağlantılar & Workspace",
+    shortcut: "Alt+1",
+    description: "Codex OAuth çalışma alanları ve OpenAI-uyumlu sağlayıcılar",
+  },
+  {
+    id: "keys",
+    label: "API Anahtarları & Proxy",
+    shortcut: "Alt+2",
+    description: "Yerel 127.0.0.1 OpenAI-uyumlu proxy, anti_sk_ anahtarları ve hız limitleri",
+  },
+  {
+    id: "usage",
+    label: "Kullanım & Loglar",
+    shortcut: "Alt+3",
+    description: "Anahtar, sağlayıcı ve workspace bazlı istek, token ve gecikme özeti",
+  },
+];
 
 export interface NavItemMeta {
   id: NavTabId;

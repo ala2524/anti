@@ -27,7 +27,11 @@ import { bridge } from "@/lib/bridge";
 import type { BrowserInfo, BrowserProfileInfo } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-export type BrowserDialogPurpose = "login" | "verify_account" | "verify_device";
+export type BrowserDialogPurpose =
+  | "login"
+  | "codex_login"
+  | "verify_account"
+  | "verify_device";
 
 export interface BrowserLoginLaunchOptions {
   purpose: BrowserDialogPurpose;
@@ -176,10 +180,10 @@ export function BrowserLoginDialog({
   React.useEffect(() => {
     if (
       open &&
-      purpose === "login" &&
+      (purpose === "login" || purpose === "codex_login") &&
       twoStepStarted &&
       terminal.status === "success" &&
-      /(?:^|\s)login(?:\s|$)/i.test(terminal.commandLine)
+      /(?:^|\s)(login|add-codex)(?:\s|$)/i.test(terminal.commandLine)
     ) {
       setTwoStepStarted(false);
       onOpenChange(false);
@@ -247,10 +251,10 @@ export function BrowserLoginDialog({
       return;
     }
 
-    if (purpose === "login" && (!running || !effectiveTargetUrl)) {
+    if ((purpose === "login" || purpose === "codex_login") && (!running || !effectiveTargetUrl)) {
       setTwoStepStarted(true);
       onStartLogin({
-        purpose: "login",
+        purpose,
         email: cleanEmail,
         browser: selectedBrowser,
         profileDir: selectedProfile,
@@ -313,21 +317,27 @@ export function BrowserLoginDialog({
       ? "Tarayıcı & Profil Seçerek Hesap Doğrulama"
       : purpose === "verify_device"
         ? "Tarayıcı & Profil Seçerek Cihaz Onayı (agy login)"
-        : "Tarayıcı & Profil Seçerek Google Girişi";
+        : purpose === "codex_login"
+          ? "Tarayıcı & Profil Seçerek Codex / ChatGPT OAuth"
+          : "Tarayıcı & Profil Seçerek Google Girişi";
 
   const dialogDesc =
     purpose === "verify_account"
       ? "Google / Antigravity hesap doğrulama sayfasını hesabın kendi Chrome/Edge profilinde veya 2 adımlı (önce mail girişi) olarak açın."
       : purpose === "verify_device"
         ? "Bu bilgisayarın ilk Antigravity CLI cihaz onayını (agy login) seçtiğiniz tarayıcı profilinde veya isteğe bağlı gizli pencerede tamamlayın."
-        : "Hesabın kendi Chrome/Edge profilinde normal modda açıldığında Google oturumu zaten güvende olduğu için şifre/çoklu hesap hatası oluşmaz.";
+        : purpose === "codex_login"
+          ? "OpenAI Codex / ChatGPT hesabınızı e-posta ile tarayıcı profilinde veya gizli pencerede OAuth PKCE ile bağlayın; çalışma alanları (workspace) otomatik keşfedilir."
+          : "Hesabın kendi Chrome/Edge profilinde normal modda açıldığında Google oturumu zaten güvende olduğu için şifre/çoklu hesap hatası oluşmaz.";
 
   const directBtnLabel =
     purpose === "verify_account"
       ? "Profilde Doğrulamayı Aç"
       : purpose === "verify_device"
         ? "Cihaz Onayını Başlat (agy login)"
-        : "Profilde Giriş Başlat";
+        : purpose === "codex_login"
+          ? "Codex OAuth Girişi Başlat"
+          : "Profilde Giriş Başlat";
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
