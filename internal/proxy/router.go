@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/ala2524/anti/internal/apikey"
@@ -24,6 +25,64 @@ func (e *RouterError) Error() string {
 }
 
 var rrCounter atomic.Uint64
+
+type stickyTarget struct {
+	ConnID      string
+	WorkspaceID string
+}
+
+var (
+	stickyMu    sync.RWMutex
+	stickyLocks = map[string]stickyTarget{}
+)
+
+func stickyMapKey(keyID, providerID string) string {
+	return strings.TrimSpace(keyID) + "|" + strings.ToLower(strings.TrimSpace(providerID))
+}
+
+// RecordStickyChoice locks a key+provider pair onto the active connection/workspace for sticky_drain mode.
+func RecordStickyChoice(keyID, providerID, connID, wsID string) {
+	if strings.TrimSpace(connID) == "" {
+		return
+	}
+	stickyMu.Lock()
+	stickyLocks[stickyMapKey(keyID, providerID)] = stickyTarget{
+		ConnID:      strings.TrimSpace(connID),
+		WorkspaceID: strings.TrimSpace(wsID),
+	}
+	stickyMu.Unlock()
+}
+
+// GetStickyChoice returns the currently locked connection/workspace for a key+provider pair.
+func GetStickyChoice(keyID, providerID string) (string, string) {
+	stickyMu.RLock()
+	t, ok := stickyLocks[stickyMapKey(keyID, providerID)]
+	stickyMu.RUnlock()
+	if !ok {
+		return "", ""
+	}
+	return t.ConnID, t.WorkspaceID
+}
+
+// ClearStickyChoices clears all in-memory sticky locks (used in tests or manual resets).
+func ClearStickyChoices() {
+	stickyMu.Lock()
+	stickyLocks = map[string]stickyTarget{}
+	stickyMu.Unlock()
+}
+
+// SnapshotStickyWorkspaces returns a map of connection_id -> active sticky workspace_id.
+func SnapshotStickyWorkspaces() map[string]string {
+	stickyMu.RLock()
+	defer stickyMu.RUnlock()
+	out := make(map[string]string, len(stickyLocks))
+	for _, t := range stickyLocks {
+		if t.ConnID != "" && t.WorkspaceID != "" {
+			out[t.ConnID] = t.WorkspaceID
+		}
+	}
+	return out
+}
 
 // ResolveTargetModel splits an optional `provider/model` prefix and infers the target provider
 // from the API key's pinning/allowlist or configured connections.
@@ -209,6 +268,40 @@ func SelectCandidates(key *db.APIKeyRecord, providerID, bareModel string, conns 
 				}
 				return false
 			})
+		}
+	case "sticky_drain":
+		// Sort eligible candidates by highest remaining quota first (tie-break by priority),
+		// then pin the currently locked sticky workspace to index 0 if it is still eligible.
+		sort.SliceStable(candidates, func(i, j int) bool {
+			qi, hasI := minRemainingQuotaPct(candidates[i].Quota)
+			qj, hasJ := minRemainingQuotaPct(candidates[j].Quota)
+			if hasI != hasJ {
+				return hasI
+			}
+			if hasI && qi != qj {
+				return qi > qj
+			}
+			return candidates[i].Priority < candidates[j].Priority
+		})
+		lockProv := providerID
+		if lockProv == "" && len(candidates) > 0 {
+			lockProv = candidates[0].ProviderID
+		}
+		lockedConn, lockedWS := GetStickyChoice(key.ID, lockProv)
+		if lockedConn != "" {
+			for idx, cand := range candidates {
+				if cand.ID == lockedConn && cand.WorkspaceID == lockedWS {
+					if idx > 0 {
+						picked := candidates[idx]
+						copy(candidates[1:idx+1], candidates[0:idx])
+						candidates[0] = picked
+					}
+					break
+				}
+			}
+		}
+		if len(candidates) > 0 {
+			RecordStickyChoice(key.ID, lockProv, candidates[0].ID, candidates[0].WorkspaceID)
 		}
 	case "quota_aware":
 		sort.SliceStable(candidates, func(i, j int) bool {

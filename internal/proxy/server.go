@@ -409,6 +409,9 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 			}
 			_ = db.TouchConnectionUsed(cand.ID)
 			_ = db.TouchAPIKeyUsed(key.ID)
+			if strings.EqualFold(strings.TrimSpace(key.RoutingMode), "sticky_drain") {
+				RecordStickyChoice(key.ID, cand.ProviderID, cand.ID, cand.WorkspaceID)
+			}
 			if out.ObservedQuota != nil {
 				if cand.ProviderID == "codex" && strings.TrimSpace(cand.WorkspaceID) != "" {
 					_ = db.UpdateWorkspaceQuota(cand.ID, cand.WorkspaceID, out.ObservedQuota, cand.PlanType)

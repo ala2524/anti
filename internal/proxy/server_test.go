@@ -508,3 +508,64 @@ func TestPassiveQuotaPersistenceAndConcurrencyGuard(t *testing.T) {
 		t.Fatalf("expected passive ObservedQuota persisted on ws-1 (77%%), got %#v", updated.Workspaces[0].Quota)
 	}
 }
+
+func TestStickyDrainRoutingAndThresholdShift(t *testing.T) {
+	ClearStickyChoices()
+	t.Cleanup(ClearStickyChoices)
+
+	mkQuota := func(pct int) *db.Quota {
+		return &db.Quota{
+			UsageGroups: []db.QuotaGroup{{
+				Name:    "Codex",
+				Buckets: []db.QuotaBucket{{ID: "codex_5h", Window: "5h", RemainingPct: pct}},
+			}},
+		}
+	}
+
+	conns := []db.ProviderConnection{
+		{
+			ID:         "conn-codex",
+			ProviderID: "codex",
+			Label:      "Main Codex",
+			Enabled:    true,
+			Priority:   10,
+			Workspaces: []db.WorkspaceInfo{
+				{ID: "ws-1", Name: "Sop07", Enabled: true, Quota: mkQuota(90)},
+				{ID: "ws-2", Name: "Sop11", Enabled: true, Quota: mkQuota(85)},
+				{ID: "ws-3", Name: "Sop32", Enabled: true, Quota: mkQuota(80)},
+			},
+		},
+	}
+
+	key := &db.APIKeyRecord{
+		ID:          "key-sticky-1",
+		RoutingMode: "sticky_drain",
+		MinQuotaPct: 15,
+	}
+
+	// 1. First pick locks onto highest quota (ws-1 at 90%).
+	cands, err := SelectCandidates(key, "codex", "gpt-5.6-sol", conns)
+	if err != nil || len(cands) != 3 || cands[0].WorkspaceID != "ws-1" {
+		t.Fatalf("expected initial sticky lock on ws-1, got %#v err=%v", cands, err)
+	}
+
+	// 2. ws-1 drops to 40% (below ws-2's 85%, but STILL above min_quota_pct=15%).
+	// sticky_drain MUST stay locked on ws-1 instead of hopping to ws-2!
+	conns[0].Workspaces[0].Quota = mkQuota(40)
+	cands, err = SelectCandidates(key, "codex", "gpt-5.6-sol", conns)
+	if err != nil || cands[0].WorkspaceID != "ws-1" {
+		t.Fatalf("expected sticky_drain to stay on ws-1 at 40%%, got %s", cands[0].WorkspaceID)
+	}
+
+	// 3. ws-1 drops to 10% (below min_quota_pct=15%).
+	// sticky_drain smoothly drains to ws-2 (85%) and updates lock!
+	conns[0].Workspaces[0].Quota = mkQuota(10)
+	cands, err = SelectCandidates(key, "codex", "gpt-5.6-sol", conns)
+	if err != nil || len(cands) != 2 || cands[0].WorkspaceID != "ws-2" {
+		t.Fatalf("expected smooth shift to ws-2 when ws-1 < 15%%, got %#v err=%v", cands, err)
+	}
+	_, lockedWS := GetStickyChoice(key.ID, "codex")
+	if lockedWS != "ws-2" {
+		t.Fatalf("expected sticky lock updated to ws-2, got %q", lockedWS)
+	}
+}
