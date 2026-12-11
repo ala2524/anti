@@ -388,9 +388,11 @@ export interface ConfirmOptions {
   description: string;
   commandPreview?: string;
   confirmLabel?: string;
+  secondaryLabel?: string;
   cancelLabel?: string;
   variant?: "destructive" | "default";
   onConfirm: () => Promise<void> | void;
+  onSecondary?: () => Promise<void> | void;
 }
 
 export interface RunCommandOptions {

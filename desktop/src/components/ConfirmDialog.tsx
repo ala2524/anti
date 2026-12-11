@@ -17,11 +17,12 @@ interface ConfirmDialogProps {
 }
 
 export function ConfirmDialog({ state, onClose }: ConfirmDialogProps) {
-  const [busy, setBusy] = React.useState(false);
+  const [busyAction, setBusyAction] = React.useState<"confirm" | "secondary" | null>(null);
+  const busy = busyAction !== null;
 
   React.useEffect(() => {
     if (!state) {
-      setBusy(false);
+      setBusyAction(null);
     }
   }, [state]);
 
@@ -29,20 +30,40 @@ export function ConfirmDialog({ state, onClose }: ConfirmDialogProps) {
     if (!state || busy) {
       return;
     }
-    setBusy(true);
+    setBusyAction("confirm");
     try {
       await state.onConfirm();
       onClose();
     } finally {
-      setBusy(false);
+      setBusyAction(null);
+    }
+  };
+
+  const handleSecondary = async () => {
+    if (!state?.onSecondary || busy) {
+      return;
+    }
+    setBusyAction("secondary");
+    try {
+      await state.onSecondary();
+      onClose();
+    } finally {
+      setBusyAction(null);
     }
   };
 
   const isDestructive = state?.variant !== "default";
+  const hasSecondary = Boolean(state?.secondaryLabel && state?.onSecondary);
 
   return (
     <Dialog open={Boolean(state)} onOpenChange={(open) => !open && !busy && onClose()}>
-      <DialogContent className="max-w-md border-border bg-popover p-5">
+      <DialogContent
+        className={
+          hasSecondary
+            ? "max-w-lg border-border bg-popover p-5"
+            : "max-w-md border-border bg-popover p-5"
+        }
+      >
         <DialogHeader className="space-y-2">
           <div className="flex items-center gap-2.5">
             <div
@@ -69,7 +90,7 @@ export function ConfirmDialog({ state, onClose }: ConfirmDialogProps) {
           </div>
         ) : null}
 
-        <DialogFooter className="mt-1 gap-2 sm:gap-2">
+        <DialogFooter className="mt-1 flex-wrap gap-2 sm:gap-2">
           <Button
             variant="outline"
             size="sm"
@@ -78,13 +99,28 @@ export function ConfirmDialog({ state, onClose }: ConfirmDialogProps) {
           >
             {state?.cancelLabel ?? "İptal"}
           </Button>
+          {hasSecondary ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={handleSecondary}
+              disabled={busy}
+            >
+              {busyAction === "secondary" ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : null}
+              {state?.secondaryLabel}
+            </Button>
+          ) : null}
           <Button
             variant={isDestructive ? "destructive" : "default"}
             size="sm"
             onClick={handleConfirm}
             disabled={busy}
           >
-            {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+            {busyAction === "confirm" ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : null}
             {state?.confirmLabel ?? "Onayla"}
           </Button>
         </DialogFooter>

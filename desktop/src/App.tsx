@@ -503,13 +503,22 @@ export default function App() {
       const needsDeviceVerify = Boolean(
         info?.device_verification?.needs_verification,
       );
-      const executeFastSwitch = () => {
+      const ideRunning = Boolean(appStatus?.running);
+
+      const executeFastSwitch = (restartIDE: boolean) => {
         setSelectedEmail(email);
         setActiveTab("accounts");
+        const flags: Record<string, unknown> = {
+          target: "cli",
+          "no-sync": true,
+        };
+        if (restartIDE) {
+          flags["restart-ide"] = true;
+        }
         void runCliCommand({
           command: "switch",
           args: [email],
-          flags: { target: "cli", "no-sync": true },
+          flags,
           showOutputDrawer: needsDeviceVerify,
           onDone: (code) => {
             if (needsDeviceVerify) {
@@ -525,6 +534,23 @@ export default function App() {
         });
       };
 
+      if (ideRunning) {
+        const verifyNote = needsDeviceVerify
+          ? ` Ayrıca bu cihazda ilk CLI cihaz onayı henüz yapılmadığı için önce tarayıcıda onay penceresi açılacaktır.`
+          : "";
+        setConfirmState({
+          title: "Antigravity Açık — Güvenli CLI Geçişi",
+          description: `Antigravity şu an çalışıyor ve CLI ile aynı kimlik deposunu paylaşıyor. Açıkken geçiş yapmak token çakışmasına veya oturum karışmasına yol açabilir. Önerilen yöntem: Antigravity'yi kapatıp ${email} hesabına geçmek ve yeniden açmaktır.${verifyNote}`,
+          commandPreview: `anti switch ${email} --target cli --restart-ide --no-sync`,
+          confirmLabel: "Kapat, Geç ve Yeniden Aç",
+          secondaryLabel: "Açık Bırak, Sadece CLI",
+          variant: "default",
+          onConfirm: () => executeFastSwitch(true),
+          onSecondary: () => executeFastSwitch(false),
+        });
+        return;
+      }
+
       if (needsDeviceVerify) {
         setConfirmState({
           title: "Önce Cihaz Doğrulaması Gerekli",
@@ -532,14 +558,21 @@ export default function App() {
           commandPreview: `anti switch ${email} --target cli --no-sync`,
           confirmLabel: "Tarayıcıda Doğrula ve Geçiş Yap",
           variant: "default",
-          onConfirm: executeFastSwitch,
+          onConfirm: () => executeFastSwitch(false),
         });
         return;
       }
 
-      executeFastSwitch();
+      executeFastSwitch(false);
     },
-    [info?.device_verification?.needs_verification, info?.device_verification?.reason, loadAccounts, loadInfo, runCliCommand],
+    [
+      appStatus?.running,
+      info?.device_verification?.needs_verification,
+      info?.device_verification?.reason,
+      loadAccounts,
+      loadInfo,
+      runCliCommand,
+    ],
   );
 
   const handleVerifyDevice = React.useCallback(

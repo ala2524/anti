@@ -27,6 +27,7 @@ var (
 	switchTarget          string
 	switchNoSync          bool
 	switchSkipDeviceCheck bool
+	switchRestartIDE      bool
 	removeYes             bool
 	listJSON              bool
 	listLive              bool
@@ -35,6 +36,9 @@ var (
 	refreshAllSpacing     = 350 * time.Millisecond
 	validateEligibilityFn = api.CheckAccountEligibility
 	switchOneFn           = switchOne
+	getIDEStatusFn        = process.GetIDEStatus
+	killIDEFn             = func() error { return process.KillForTarget(target.IDE) }
+	startIDEFn            = func() error { return process.StartForTarget(target.IDE) }
 )
 
 func init() {
@@ -47,6 +51,7 @@ func init() {
 	switchCmd.Flags().StringVarP(&switchTarget, "target", "t", "all", "Apply account to target product(s) (agy|ide|all)")
 	switchCmd.Flags().BoolVar(&switchNoSync, "no-sync", false, "Skip live usage sync after switching CLI for instant response")
 	switchCmd.Flags().BoolVar(&switchSkipDeviceCheck, "skip-device-check", false, "Skip pre-switch Antigravity CLI device verification check")
+	switchCmd.Flags().BoolVar(&switchRestartIDE, "restart-ide", false, "If Antigravity is running during a CLI switch, close it before switching and reopen it afterward")
 	_ = switchCmd.RegisterFlagCompletionFunc("target", func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 		return []string{"all", "ide", "agy"}, cobra.ShellCompDirectiveNoFileComp
 	})
@@ -794,7 +799,11 @@ var switchCmd = &cobra.Command{
 		if v, err := cmd.Flags().GetBool("skip-device-check"); err == nil {
 			skipDeviceCheck = v
 		}
-		return switchAccountToTargetFull(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), cmd.InOrStdin(), acc, tgt, noSync, skipDeviceCheck)
+		restartIDE := switchRestartIDE
+		if v, err := cmd.Flags().GetBool("restart-ide"); err == nil {
+			restartIDE = v
+		}
+		return switchAccountToTargetEx(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), cmd.InOrStdin(), acc, tgt, noSync, skipDeviceCheck, restartIDE)
 	},
 }
 
@@ -807,6 +816,16 @@ func switchAccountToTargetWithOptions(acc *db.Account, tgt target.Target, noSync
 }
 
 func switchAccountToTargetFull(ctx context.Context, out, errOut io.Writer, in io.Reader, acc *db.Account, tgt target.Target, noSync bool, skipDeviceCheck bool) error {
+	return switchAccountToTargetEx(ctx, out, errOut, in, acc, tgt, noSync, skipDeviceCheck, false)
+}
+
+func switchAccountToTargetEx(ctx context.Context, out, errOut io.Writer, in io.Reader, acc *db.Account, tgt target.Target, noSync bool, skipDeviceCheck bool, restartIDE bool) error {
+	if out == nil {
+		out = os.Stdout
+	}
+	if errOut == nil {
+		errOut = os.Stderr
+	}
 	if acc == nil {
 		return fmt.Errorf("account is nil")
 	}
@@ -818,15 +837,15 @@ func switchAccountToTargetFull(ctx context.Context, out, errOut io.Writer, in io
 		if reason == "" {
 			reason = "account blocked/restricted by Antigravity"
 		}
-		fmt.Printf("⚠ Warning: %s is marked BLOCKED (%s)\n", acc.Email, reason)
+		fmt.Fprintf(out, "⚠ Warning: %s is marked BLOCKED (%s)\n", acc.Email, reason)
 	} else if acc.Status == "paid_disabled" {
-		fmt.Printf("⚠ Warning: %s has paid features disabled (Free tier)\n", acc.Email)
+		fmt.Fprintf(out, "⚠ Warning: %s has paid features disabled (Free tier)\n", acc.Email)
 	}
 	if acc.Token == nil {
 		return fmt.Errorf("could not decrypt token for %s (run anti doctor)", acc.Email)
 	}
 	if db.IsTokenExpired(acc.Token) {
-		fmt.Println("Token expired; refreshing…")
+		fmt.Fprintln(out, "Token expired; refreshing…")
 		if _, _, err := api.ValidateAccount(acc); err != nil {
 			return fmt.Errorf("refresh before switch: %w", err)
 		}
@@ -848,7 +867,26 @@ func switchAccountToTargetFull(ctx context.Context, out, errOut io.Writer, in io
 		}
 	}
 
-	fmt.Printf("Switching %s → %s\n", acc.Email, target.Label(tgt))
+	// Safety guard: Antigravity 2.0 Desktop shares the OS credential store with agy CLI.
+	// When switching CLI while Antigravity is running, either close->switch->reopen (--restart-ide)
+	// or warn the user without breaking existing scripts.
+	restartedIDEForCLI := false
+	if tgt == target.Agy {
+		ideSt := getIDEStatusFn()
+		if ideSt.Running {
+			if restartIDE {
+				fmt.Fprintln(out, "Antigravity is running; closing before CLI switch to prevent credential conflicts…")
+				if err := killIDEFn(); err != nil {
+					return fmt.Errorf("stop Antigravity before CLI switch: %w", err)
+				}
+				restartedIDEForCLI = true
+			} else {
+				fmt.Fprintln(out, "⚠ Warning: Antigravity is currently running and shares the CLI credential store; close/reopen Antigravity or pass --restart-ide for a conflict-free switch.")
+			}
+		}
+	}
+
+	fmt.Fprintf(out, "Switching %s → %s\n", acc.Email, target.Label(tgt))
 	targets := target.Expand(tgt)
 	var errs []string
 	succeeded := 0
@@ -856,15 +894,25 @@ func switchAccountToTargetFull(ctx context.Context, out, errOut io.Writer, in io
 		usedV2DesktopFallback := t == target.IDE && paths.FindIDEStateDB() == "" && process.FindExecutable(target.IDE) != ""
 		if err := switchOneFn(acc, t); err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v", target.Label(t), err))
-			fmt.Printf("  ✗ %s: %v\n", target.Label(t), err)
+			fmt.Fprintf(out, "  ✗ %s: %v\n", target.Label(t), err)
 			continue
 		}
-		fmt.Printf("  ✓ %s\n", target.Label(t))
+		fmt.Fprintf(out, "  ✓ %s\n", target.Label(t))
 		succeeded++
 		if acc.ID != "" {
 			_ = db.SetActiveForTarget(string(t), acc.ID)
 			if usedV2DesktopFallback {
 				_ = db.SetActiveForTarget(string(target.Agy), acc.ID)
+			}
+		}
+	}
+	if restartedIDEForCLI {
+		if err := startIDEFn(); err != nil {
+			fmt.Fprintf(errOut, "Warning: switched CLI token, but failed to reopen Antigravity: %v\n", err)
+		} else {
+			fmt.Fprintln(out, "  ✓ Reopened Antigravity with updated credentials")
+			if succeeded > 0 && acc.ID != "" && paths.FindIDEStateDB() == "" {
+				_ = db.SetActiveForTarget(string(target.IDE), acc.ID)
 			}
 		}
 	}

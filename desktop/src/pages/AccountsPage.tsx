@@ -314,11 +314,14 @@ export function AccountsPage({
       const needsDeviceVerify =
         target !== "ide" && Boolean(deviceVerification?.needs_verification);
 
-      const executeSwitch = () => {
+      const executeSwitch = (restartIDE = false) => {
         onSelectEmail(email);
         const flags: Record<string, unknown> = { target: cliTarget };
         if (target === "agy") {
           flags["no-sync"] = true;
+          if (restartIDE) {
+            flags["restart-ide"] = true;
+          }
         }
         runAndRefresh({
           command: "switch",
@@ -336,6 +339,23 @@ export function AccountsPage({
         });
       };
 
+      if (target === "agy" && appStatus?.running) {
+        const verifyNote = needsDeviceVerify
+          ? ` Ayrıca bu cihazda ilk CLI cihaz onayı henüz yapılmadığı için önce tarayıcıda onay penceresi açılacaktır.`
+          : "";
+        onConfirm({
+          title: "Antigravity Açık — Güvenli CLI Geçişi",
+          description: `Antigravity şu an çalışıyor ve CLI ile aynı kimlik deposunu paylaşıyor. Açıkken geçiş yapmak token çakışmasına veya oturum karışmasına yol açabilir. Önerilen yöntem: Antigravity'yi kapatıp ${email} hesabına geçmek ve yeniden açmaktır.${verifyNote}`,
+          commandPreview: `anti switch ${email} --target cli --restart-ide --no-sync`,
+          confirmLabel: "Kapat, Geç ve Yeniden Aç",
+          secondaryLabel: "Açık Bırak, Sadece CLI",
+          variant: "default",
+          onConfirm: () => executeSwitch(true),
+          onSecondary: () => executeSwitch(false),
+        });
+        return;
+      }
+
       if (needsDeviceVerify) {
         onConfirm({
           title: "Önce Cihaz Doğrulaması Gerekli",
@@ -343,7 +363,7 @@ export function AccountsPage({
           commandPreview: `anti switch ${email} --target ${cliTarget}${target === "agy" ? " --no-sync" : ""}`,
           confirmLabel: "Tarayıcıda Doğrula ve Geçiş Yap",
           variant: "default",
-          onConfirm: executeSwitch,
+          onConfirm: () => executeSwitch(false),
         });
         return;
       }
@@ -358,12 +378,12 @@ export function AccountsPage({
           commandPreview: `anti switch ${email} --target ${cliTarget}`,
           confirmLabel: "Geç ve Yeniden Başlat",
           variant: "destructive",
-          onConfirm: executeSwitch,
+          onConfirm: () => executeSwitch(false),
         });
         return;
       }
 
-      executeSwitch();
+      executeSwitch(false);
     },
     [
       appStatus?.running,
