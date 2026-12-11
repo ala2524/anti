@@ -1,0 +1,513 @@
+package proxy
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ala2524/anti/internal/apikey"
+	"github.com/ala2524/anti/internal/db"
+	"github.com/ala2524/anti/internal/provider"
+)
+
+const (
+	DefaultHost      = "127.0.0.1"
+	DefaultPort      = 20128
+	maxProxyReqBytes = 16 << 20
+)
+
+// ProxyStatus describes the live state of the local OpenAI-compatible proxy server.
+type ProxyStatus struct {
+	Running   bool   `json:"running"`
+	Host      string `json:"host"`
+	Port      int    `json:"port"`
+	BaseURL   string `json:"base_url"`
+	StartedAt string `json:"started_at,omitempty"`
+}
+
+// Manager coordinates lifecycle and HTTP serving for the controlled local OpenAI-compatible gateway.
+type Manager struct {
+	mu              sync.Mutex
+	keyMgr          *apikey.Manager
+	srv             *http.Server
+	ln              net.Listener
+	running         bool
+	host            string
+	port            int
+	startedAt       time.Time
+	adapterResolver func(string) (provider.Provider, error)
+}
+
+// NewManager constructs a proxy Manager with default host/port settings.
+func NewManager() *Manager {
+	return &Manager{
+		keyMgr:          apikey.NewManager(),
+		host:            DefaultHost,
+		port:            DefaultPort,
+		adapterResolver: provider.GetAdapter,
+	}
+}
+
+// Status returns the current listening state and base URL.
+func (m *Manager) Status() ProxyStatus {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	host := m.host
+	if host == "" {
+		host = DefaultHost
+	}
+	port := m.port
+	if port <= 0 {
+		port = DefaultPort
+	}
+	st := ProxyStatus{
+		Running: m.running,
+		Host:    host,
+		Port:    port,
+		BaseURL: fmt.Sprintf("http://%s:%d/v1", host, port),
+	}
+	if m.running && !m.startedAt.IsZero() {
+		st.StartedAt = m.startedAt.UTC().Format(time.RFC3339)
+	}
+	return st
+}
+
+// IsLoopbackHost verifies whether host resolves to a local loopback address.
+func IsLoopbackHost(host string) bool {
+	h := strings.TrimSpace(strings.ToLower(host))
+	if h == "" || h == "localhost" || h == "127.0.0.1" || h == "::1" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+// Start begins serving the local OpenAI-compatible API proxy on host:port.
+func (m *Manager) Start(host string, port int, allowNonLoopback bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.running {
+		return nil
+	}
+	if strings.TrimSpace(host) == "" {
+		host = DefaultHost
+	}
+	if port <= 0 {
+		port = DefaultPort
+	}
+	if !allowNonLoopback && !IsLoopbackHost(host) {
+		return fmt.Errorf("non-loopback proxy host %q refused by default (use explicit override if intended)", host)
+	}
+
+	addr := net.JoinHostPort(host, fmt.Sprintf("%d", port))
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("listen %s: %w", addr, err)
+	}
+	if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok {
+		port = tcpAddr.Port
+	}
+
+	srv := &http.Server{
+		Handler:           m.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	m.ln = ln
+	m.srv = srv
+	m.host = host
+	m.port = port
+	m.running = true
+	m.startedAt = time.Now()
+
+	go func() {
+		err := srv.Serve(ln)
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			m.mu.Lock()
+			m.running = false
+			m.mu.Unlock()
+		}
+	}()
+	return nil
+}
+
+// Stop gracefully shuts down the running local proxy server.
+func (m *Manager) Stop(ctx context.Context) error {
+	m.mu.Lock()
+	srv := m.srv
+	running := m.running
+	m.running = false
+	m.srv = nil
+	m.ln = nil
+	m.mu.Unlock()
+
+	if !running || srv == nil {
+		return nil
+	}
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+	}
+	return srv.Shutdown(ctx)
+}
+
+// Handler returns the HTTP router for the local proxy (usable both standalone and in httptest).
+func (m *Manager) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/health", m.handleHealth)
+	mux.HandleFunc("/v1/models", m.handleModels)
+	mux.HandleFunc("/v1/chat/completions", m.handleChatCompletions)
+	mux.HandleFunc("/v1/responses", m.handleResponses)
+	return withLocalCORS(mux)
+}
+
+func withLocalCORS(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := r.Header.Get("Origin")
+		if origin == "" || strings.HasPrefix(origin, "http://127.0.0.1") || strings.HasPrefix(origin, "http://localhost") {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-API-Key")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		}
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (m *Manager) handleHealth(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeOpenAIError(w, http.StatusMethodNotAllowed, "method_not_allowed", "GET bekleniyor")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"status": m.Status(),
+	})
+}
+
+func (m *Manager) authenticateRequest(r *http.Request) (*db.APIKeyRecord, error) {
+	token := strings.TrimSpace(r.Header.Get("Authorization"))
+	if token == "" {
+		token = strings.TrimSpace(r.Header.Get("X-API-Key"))
+	}
+	return m.keyMgr.Authenticate(token)
+}
+
+func (m *Manager) handleModels(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeOpenAIError(w, http.StatusMethodNotAllowed, "method_not_allowed", "GET bekleniyor")
+		return
+	}
+	key, err := m.authenticateRequest(r)
+	if err != nil {
+		writePolicyOrRouterError(w, err)
+		return
+	}
+	conns, err := db.ListProviderConnections("")
+	if err != nil {
+		writeOpenAIError(w, http.StatusInternalServerError, "db_error", err.Error())
+		return
+	}
+
+	seen := map[string]bool{}
+	var models []provider.ModelInfo
+	for _, c := range conns {
+		if !c.Enabled {
+			continue
+		}
+		if key.RoutingMode == "pinned" && key.PinnedConnectionID != "" && c.ID != key.PinnedConnectionID {
+			continue
+		}
+		if len(key.AllowedConnections) > 0 && !containsStrFold(key.AllowedConnections, c.ID) {
+			continue
+		}
+		if len(key.AllowedProviders) > 0 && !containsStrFold(key.AllowedProviders, c.ProviderID) {
+			continue
+		}
+		list := c.Models
+		if len(list) == 0 {
+			if p, ok := provider.GetPreset(c.ProviderID); ok {
+				list = p.DefaultModels
+			}
+		}
+		for _, mid := range list {
+			if !apikey.ModelMatchesAllowlist(key.AllowedModels, c.ProviderID, mid) {
+				continue
+			}
+			prefixed := c.ProviderID + "/" + mid
+			if !seen[prefixed] {
+				seen[prefixed] = true
+				models = append(models, provider.ModelInfo{
+					ID:         prefixed,
+					Object:     "model",
+					Created:    c.CreatedAt,
+					OwnedBy:    c.ProviderID,
+					ProviderID: c.ProviderID,
+				})
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"object": "list",
+		"data":   models,
+	})
+}
+
+func (m *Manager) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
+	m.handleInference(w, r, "chat_completions", "/v1/chat/completions")
+}
+
+func (m *Manager) handleResponses(w http.ResponseWriter, r *http.Request) {
+	m.handleInference(w, r, "responses", "/v1/responses")
+}
+
+func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, endpoint string) {
+	if r.Method != http.MethodPost {
+		writeOpenAIError(w, http.StatusMethodNotAllowed, "method_not_allowed", "POST bekleniyor")
+		return
+	}
+	started := time.Now()
+	key, err := m.authenticateRequest(r)
+	if err != nil {
+		writePolicyOrRouterError(w, err)
+		return
+	}
+
+	rawBody, err := io.ReadAll(io.LimitReader(r.Body, maxProxyReqBytes))
+	if err != nil {
+		writeOpenAIError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	var reqMeta struct {
+		Model  string `json:"model"`
+		Stream bool   `json:"stream"`
+	}
+	if err := json.Unmarshal(rawBody, &reqMeta); err != nil {
+		writeOpenAIError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+
+	conns, err := db.ListProviderConnections("")
+	if err != nil {
+		writeOpenAIError(w, http.StatusInternalServerError, "db_error", err.Error())
+		return
+	}
+
+	reqProvider, bareModel := ResolveTargetModel(key, reqMeta.Model, conns)
+	if err := m.keyMgr.AuthorizeRequest(key, reqProvider, reqMeta.Model); err != nil {
+		_ = db.RecordProxyUsage(&db.ProxyUsageLog{
+			APIKeyID:   key.ID,
+			ProviderID: reqProvider,
+			Model:      reqMeta.Model,
+			Endpoint:   endpoint,
+			StatusCode: policyStatusCode(err),
+			LatencyMS:  time.Since(started).Milliseconds(),
+			ErrorCode:  policyErrorCode(err),
+		})
+		writePolicyOrRouterError(w, err)
+		return
+	}
+
+	candidates, err := SelectCandidates(key, reqProvider, bareModel, conns)
+	if err != nil {
+		_ = db.RecordProxyUsage(&db.ProxyUsageLog{
+			APIKeyID:   key.ID,
+			ProviderID: reqProvider,
+			Model:      reqMeta.Model,
+			Endpoint:   endpoint,
+			StatusCode: policyStatusCode(err),
+			LatencyMS:  time.Since(started).Milliseconds(),
+			ErrorCode:  policyErrorCode(err),
+		})
+		writePolicyOrRouterError(w, err)
+		return
+	}
+
+	allowFailover := strings.ToLower(strings.TrimSpace(key.RoutingMode)) != "pinned"
+	var lastErr error
+
+	for idx, cand := range candidates {
+		adapter, aErr := m.resolveAdapter(cand.Adapter)
+		if aErr != nil {
+			lastErr = aErr
+			continue
+		}
+		targetModel := EffectiveModelForConnection(key, reqProvider, bareModel, cand)
+		var out *provider.StreamOrJSON
+		if kind == "responses" {
+			out, err = adapter.ExecuteResponses(r.Context(), &cand, rawBody, targetModel, reqMeta.Stream)
+		} else {
+			out, err = adapter.ExecuteChat(r.Context(), &cand, rawBody, targetModel, reqMeta.Stream)
+		}
+		if err == nil && out != nil {
+			_ = db.TouchConnectionUsed(cand.ID)
+			_ = db.TouchAPIKeyUsed(key.ID)
+			var pTok, cTok int
+			if out.Usage != nil {
+				pTok = out.Usage.PromptTokens
+				cTok = out.Usage.CompletionTokens
+			}
+			_ = db.RecordProxyUsage(&db.ProxyUsageLog{
+				APIKeyID:         key.ID,
+				ConnectionID:     cand.ID,
+				ProviderID:       cand.ProviderID,
+				WorkspaceID:      cand.WorkspaceID,
+				Model:            targetModel,
+				Endpoint:         endpoint,
+				StatusCode:       out.StatusCode,
+				PromptTokens:     pTok,
+				CompletionTokens: cTok,
+				LatencyMS:        time.Since(started).Milliseconds(),
+			})
+			writeStreamOrJSON(w, out)
+			return
+		}
+
+		lastErr = err
+		status := http.StatusBadGateway
+		errCode := "upstream_error"
+		if upErr, ok := err.(*provider.UpstreamError); ok {
+			status = upErr.StatusCode
+			errCode = upErr.Code
+			if upErr.AuthRevoked {
+				_ = db.SetConnectionStatus(cand.ID, "reauth_required", upErr.Message)
+			} else if upErr.ShouldCooldown() {
+				_ = db.SetConnectionCooldown(cand.ID, time.Now().Add(upErr.CooldownDuration()).Unix(), upErr.Message)
+			}
+		}
+		_ = db.RecordProxyUsage(&db.ProxyUsageLog{
+			APIKeyID:     key.ID,
+			ConnectionID: cand.ID,
+			ProviderID:   cand.ProviderID,
+			WorkspaceID:  cand.WorkspaceID,
+			Model:        targetModel,
+			Endpoint:     endpoint,
+			StatusCode:   status,
+			LatencyMS:    time.Since(started).Milliseconds(),
+			ErrorCode:    errCode,
+		})
+
+		if !allowFailover || idx == len(candidates)-1 {
+			break
+		}
+	}
+
+	writeUpstreamOrGenericError(w, lastErr)
+}
+
+func (m *Manager) resolveAdapter(id string) (provider.Provider, error) {
+	if m != nil && m.adapterResolver != nil {
+		return m.adapterResolver(id)
+	}
+	return provider.GetAdapter(id)
+}
+
+func writeStreamOrJSON(w http.ResponseWriter, out *provider.StreamOrJSON) {
+	if out.IsStream && out.Body != nil {
+		defer out.Body.Close()
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("X-Accel-Buffering", "no")
+		w.WriteHeader(out.StatusCode)
+		flusher, _ := w.(http.Flusher)
+		buf := make([]byte, 4096)
+		for {
+			n, err := out.Body.Read(buf)
+			if n > 0 {
+				_, _ = w.Write(buf[:n])
+				if flusher != nil {
+					flusher.Flush()
+				}
+			}
+			if err != nil {
+				break
+			}
+		}
+		return
+	}
+	ct := out.ContentType
+	if ct == "" {
+		ct = "application/json"
+	}
+	w.Header().Set("Content-Type", ct)
+	w.WriteHeader(out.StatusCode)
+	_, _ = w.Write(out.JSONBody)
+}
+
+func writePolicyOrRouterError(w http.ResponseWriter, err error) {
+	if pe, ok := err.(*apikey.PolicyError); ok {
+		if pe.RetryAfter > 0 {
+			w.Header().Set("Retry-After", fmt.Sprintf("%d", int(pe.RetryAfter.Seconds())+1))
+		}
+		writeOpenAIError(w, pe.StatusCode, pe.Code, pe.Message)
+		return
+	}
+	if re, ok := err.(*RouterError); ok {
+		writeOpenAIError(w, re.StatusCode, re.Code, re.Message)
+		return
+	}
+	writeOpenAIError(w, http.StatusInternalServerError, "internal_error", err.Error())
+}
+
+func writeUpstreamOrGenericError(w http.ResponseWriter, err error) {
+	if upErr, ok := err.(*provider.UpstreamError); ok {
+		if upErr.RetryAfter > 0 {
+			w.Header().Set("Retry-After", fmt.Sprintf("%d", int(upErr.RetryAfter.Seconds())+1))
+		}
+		writeOpenAIError(w, upErr.StatusCode, upErr.Code, upErr.Message)
+		return
+	}
+	msg := "upstream error"
+	if err != nil {
+		msg = err.Error()
+	}
+	writeOpenAIError(w, http.StatusBadGateway, "upstream_error", msg)
+}
+
+func policyStatusCode(err error) int {
+	if pe, ok := err.(*apikey.PolicyError); ok {
+		return pe.StatusCode
+	}
+	if re, ok := err.(*RouterError); ok {
+		return re.StatusCode
+	}
+	return http.StatusInternalServerError
+}
+
+func policyErrorCode(err error) string {
+	if pe, ok := err.(*apikey.PolicyError); ok {
+		return pe.Code
+	}
+	if re, ok := err.(*RouterError); ok {
+		return re.Code
+	}
+	return "internal_error"
+}
+
+func writeOpenAIError(w http.ResponseWriter, status int, code, msg string) {
+	writeJSON(w, status, map[string]any{
+		"error": map[string]any{
+			"message": msg,
+			"type":    "gateway_error",
+			"code":    code,
+		},
+	})
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}

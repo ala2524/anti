@@ -70,7 +70,7 @@ func resolveCompatBaseURL(conn *db.ProviderConnection) string {
 func applyCompatHeaders(req *http.Request, conn *db.ProviderConnection) {
 	req.Header.Set("Accept", "application/json")
 	if conn != nil && conn.Auth != nil {
-		if key := strings.TrimSpace(conn.Auth.APIKey); key != "" {
+		if key := strings.TrimSpace(conn.Auth.StaticAuth); key != "" {
 			req.Header.Set("Authorization", "Bearer "+key)
 		} else if tok := strings.TrimSpace(conn.Auth.AccessToken); tok != "" {
 			req.Header.Set("Authorization", "Bearer "+tok)

@@ -297,7 +297,7 @@ func TestOpenAICompatDiscoverAndChat(t *testing.T) {
 
 	adapter := &OpenAICompatAdapter{Client: srv.Client()}
 	authCfg := &db.ConnectionAuth{}
-	authCfg.APIKey = testCred
+	authCfg.StaticAuth = testCred
 	conn := &db.ProviderConnection{
 		ID:         "conn-ds",
 		ProviderID: "deepseek",

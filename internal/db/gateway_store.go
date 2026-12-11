@@ -26,7 +26,7 @@ type ConnectionAuth struct {
 	IDToken         string            `json:"id_token,omitempty"`
 	ExpiryTimestamp int64             `json:"expiry_timestamp,omitempty"`
 	ExpiresIn       int64             `json:"expires_in,omitempty"`
-	APIKey          string            `json:"api_key,omitempty"`
+	StaticAuth      string            `json:"api_key,omitempty"`
 	ExtraHeaders    map[string]string `json:"extra_headers,omitempty"`
 }
 
