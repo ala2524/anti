@@ -676,7 +676,7 @@ func TestValidationRequiredAndAccountChooser(t *testing.T) {
 	setupAPITestDB(t)
 	saveAPIHooks(t)
 
-	longValURL := "https://accounts.google.com/signin/continue?sarp=1&scc=1&plt=AKgnsbv-very-long-payload-that-would-be-truncated-past-240-chars-if-concatenated-into-reason-text-1234567890abcdefghijklmnopqrstuvwxyz"
+	longValURL := "https://accounts.google.com/signin/continue?sarp=1&scc=1&plt=" + strings.Repeat("test-payload-", 20)
 	mode := "validation_needed"
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
