@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -188,4 +189,110 @@ func parseWhamResetTime(a, b any) string {
 		}
 	}
 	return ""
+}
+
+// ParseCodexRateLimitHeaders extracts live 5h/weekly quota windows passively from Codex inference
+// response headers (x-codex-primary-used-percent, x-codex-secondary-used-percent, etc.) so
+// workspace quotas stay fresh without extra /wham/usage polling requests.
+func ParseCodexRateLimitHeaders(h http.Header, now time.Time) *db.Quota {
+	if h == nil {
+		return nil
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+
+	var buckets []db.QuotaBucket
+	if b, ok := parseCodexHeaderBucket(h, "x-codex-primary-used-percent", "x-codex-primary-reset-after-seconds", "codex_5h", "5-Hour Window", "5h", now); ok {
+		buckets = append(buckets, b)
+	}
+	if b, ok := parseCodexHeaderBucket(h, "x-codex-secondary-used-percent", "x-codex-secondary-reset-after-seconds", "codex_weekly", "Weekly Window", "weekly", now); ok {
+		buckets = append(buckets, b)
+	}
+	if len(buckets) == 0 {
+		return nil
+	}
+
+	q := &db.Quota{
+		Models: map[string]db.ModelQuota{},
+		UsageGroups: []db.QuotaGroup{
+			{
+				Name:        "Codex",
+				Description: "ChatGPT Codex rate-limit windows",
+				Buckets:     buckets,
+			},
+		},
+		UpdatedAt: now.UTC().Format(time.RFC3339),
+	}
+	for _, b := range buckets {
+		q.Models[b.ID] = db.ModelQuota{
+			Percentage: b.RemainingPct,
+			ResetTime:  b.ResetTime,
+		}
+	}
+	return q
+}
+
+func parseCodexHeaderBucket(h http.Header, pctHeader, resetHeader, id, name, windowKind string, now time.Time) (db.QuotaBucket, bool) {
+	rawPct := strings.TrimSpace(h.Get(pctHeader))
+	if rawPct == "" {
+		return db.QuotaBucket{}, false
+	}
+	usedFloat, err := strconv.ParseFloat(rawPct, 64)
+	if err != nil || math.IsNaN(usedFloat) || math.IsInf(usedFloat, 0) {
+		return db.QuotaBucket{}, false
+	}
+	if usedFloat < 0 {
+		usedFloat = 0
+	}
+	if usedFloat > 100 {
+		usedFloat = 100
+	}
+	usedPct := int(math.Round(usedFloat))
+	remPct := 100 - usedPct
+	if remPct < 0 {
+		remPct = 0
+	}
+
+	resetTime := ""
+	if rawReset := strings.TrimSpace(h.Get(resetHeader)); rawReset != "" {
+		if secs, sErr := strconv.ParseFloat(rawReset, 64); sErr == nil && secs > 0 {
+			resetTime = now.Add(time.Duration(secs) * time.Second).UTC().Format(time.RFC3339)
+		}
+	}
+
+	return db.QuotaBucket{
+		ID:                id,
+		Name:              name,
+		Window:            windowKind,
+		RemainingFraction: float64(remPct) / 100.0,
+		RemainingPct:      remPct,
+		UsedPct:           usedPct,
+		ResetTime:         resetTime,
+	}, true
+}
+
+// parseCodexRetryAfter extracts the most accurate cooldown duration from Codex 429 headers,
+// falling back from Retry-After to x-codex-primary-reset-after-seconds.
+func parseCodexRetryAfter(h http.Header) time.Duration {
+	if d := parseRetryAfterHeader(h); d > 0 {
+		return d
+	}
+	if h == nil {
+		return 0
+	}
+	for _, key := range []string{"x-codex-primary-reset-after-seconds", "x-codex-secondary-reset-after-seconds"} {
+		raw := strings.TrimSpace(h.Get(key))
+		if raw == "" {
+			continue
+		}
+		if secs, err := strconv.ParseFloat(raw, 64); err == nil && secs > 0 {
+			d := time.Duration(secs) * time.Second
+			if d > 6*time.Hour {
+				d = 6 * time.Hour
+			}
+			return d
+		}
+	}
+	return 0
 }

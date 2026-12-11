@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -391,5 +392,119 @@ func TestWorkspaceLevelCooldownIsolation(t *testing.T) {
 	updated, _ := db.GetProviderConnection(conn.ID)
 	if !updated.Workspaces[0].IsInCooldown() || updated.Workspaces[1].IsInCooldown() {
 		t.Fatalf("expected only ws-1 in cooldown: %#v", updated.Workspaces)
+	}
+}
+
+type mockConcurrencyQuotaAdapter struct {
+	inFlight    atomic.Int32
+	maxInFlight atomic.Int32
+}
+
+func (m *mockConcurrencyQuotaAdapter) AdapterID() string { return "codex_oauth" }
+func (m *mockConcurrencyQuotaAdapter) EnsureFreshAuth(_ context.Context, conn *db.ProviderConnection) (*db.ConnectionAuth, error) {
+	return conn.Auth, nil
+}
+func (m *mockConcurrencyQuotaAdapter) FetchQuota(_ context.Context, _ *db.ProviderConnection) (*db.Quota, error) {
+	return nil, nil
+}
+func (m *mockConcurrencyQuotaAdapter) DiscoverModels(_ context.Context, _ *db.ProviderConnection) ([]provider.ModelInfo, error) {
+	return nil, nil
+}
+func (m *mockConcurrencyQuotaAdapter) ExecuteResponses(_ context.Context, _ *db.ProviderConnection, _ []byte, _ string, _ bool) (*provider.StreamOrJSON, error) {
+	return nil, nil
+}
+func (m *mockConcurrencyQuotaAdapter) ExecuteChat(_ context.Context, _ *db.ProviderConnection, _ []byte, _ string, _ bool) (*provider.StreamOrJSON, error) {
+	cur := m.inFlight.Add(1)
+	for {
+		prev := m.maxInFlight.Load()
+		if cur <= prev || m.maxInFlight.CompareAndSwap(prev, cur) {
+			break
+		}
+	}
+	time.Sleep(40 * time.Millisecond)
+	m.inFlight.Add(-1)
+	return &provider.StreamOrJSON{
+		StatusCode:  http.StatusOK,
+		ContentType: "application/json",
+		JSONBody:    []byte(`{"id":"ok","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}]}`),
+		ObservedQuota: &db.Quota{
+			UsageGroups: []db.QuotaGroup{{
+				Name:    "Codex",
+				Buckets: []db.QuotaBucket{{ID: "codex_5h", Window: "5h", RemainingPct: 77, UsedPct: 23}},
+			}},
+			UpdatedAt: time.Now().UTC().Format(time.RFC3339),
+		},
+	}, nil
+}
+
+func TestPassiveQuotaPersistenceAndConcurrencyGuard(t *testing.T) {
+	setupProxyTestDB(t)
+
+	conn, err := db.UpsertProviderConnection(&db.ProviderConnection{
+		ProviderID:  "codex",
+		Adapter:     "codex_oauth",
+		Label:       "guard@example.com",
+		Email:       "guard@example.com",
+		WorkspaceID: "ws-1",
+		Workspaces: []db.WorkspaceInfo{
+			{ID: "ws-1", Name: "Primary", Enabled: true, IsDefault: true},
+		},
+		Models:   []string{"gpt-5.6-sol"},
+		Enabled:  true,
+		AuthType: "oauth_pkce",
+		Auth:     &db.ConnectionAuth{AccessToken: "tok", RefreshToken: "ref"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, pfx, hash, _ := apikey.GenerateKey()
+	_, err = db.CreateAPIKey(&db.APIKeyRecord{
+		Name:        "burst-key",
+		KeyPrefix:   pfx,
+		KeyHash:     hash,
+		RoutingMode: "pinned",
+		RPMLimit:    60,
+		Enabled:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mock := &mockConcurrencyQuotaAdapter{}
+	mgr := NewManager()
+	mgr.codexMaxInFly = 2
+	mgr.adapterResolver = func(string) (provider.Provider, error) { return mock, nil }
+	gw := httptest.NewServer(mgr.Handler())
+	defer gw.Close()
+
+	var wg sync.WaitGroup
+	for i := 0; i < 5; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			reqBody := []byte(`{"model":"codex/gpt-5.6-sol","messages":[{"role":"user","content":"hi"}]}`)
+			req, _ := http.NewRequest(http.MethodPost, gw.URL+"/v1/chat/completions", bytes.NewReader(reqBody))
+			req.Header.Set("Authorization", "Bearer "+plain)
+			req.Header.Set("Content-Type", "application/json")
+			resp, rErr := http.DefaultClient.Do(req)
+			if rErr != nil {
+				t.Errorf("request failed: %v", rErr)
+				return
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Errorf("expected 200, got %d", resp.StatusCode)
+			}
+		}()
+	}
+	wg.Wait()
+
+	if gotMax := mock.maxInFlight.Load(); gotMax > 2 {
+		t.Fatalf("expected Codex concurrency capped at 2, observed %d", gotMax)
+	}
+
+	updated, _ := db.GetProviderConnection(conn.ID)
+	if updated.Workspaces[0].Quota == nil || updated.Workspaces[0].Quota.UsageGroups[0].Buckets[0].RemainingPct != 77 {
+		t.Fatalf("expected passive ObservedQuota persisted on ws-1 (77%%), got %#v", updated.Workspaces[0].Quota)
 	}
 }

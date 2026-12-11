@@ -423,4 +423,44 @@ func TestDiscoverCodexWorkspacesAndPerWorkspaceQuotas(t *testing.T) {
 	if refreshed.Workspaces[1].Quota == nil || refreshed.Workspaces[1].Quota.UsageGroups[0].Buckets[0].RemainingPct != 65 {
 		t.Fatalf("expected ws-team-a remaining 65%%, got %#v", refreshed.Workspaces[1].Quota)
 	}
+
+	// Second call within TTL must use cache and hit /wham/usage 0 additional times.
+	seenUsageAccounts = nil
+	if _, err := RefreshCodexWorkspacesQuotas(context.Background(), refreshed, srv.Client()); err != nil {
+		t.Fatalf("cached RefreshCodexWorkspacesQuotas: %v", err)
+	}
+	if len(seenUsageAccounts) != 0 {
+		t.Fatalf("expected cached quotas to skip /wham/usage, got %v", seenUsageAccounts)
+	}
+}
+
+func TestParseCodexRateLimitHeadersAndRetryAfter(t *testing.T) {
+	now := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+	h := http.Header{}
+	h.Set("x-codex-primary-used-percent", "32.4")
+	h.Set("x-codex-primary-reset-after-seconds", "1800")
+	h.Set("x-codex-secondary-used-percent", "12")
+	h.Set("x-codex-secondary-reset-after-seconds", "86400")
+
+	q := ParseCodexRateLimitHeaders(h, now)
+	if q == nil || len(q.UsageGroups) != 1 || len(q.UsageGroups[0].Buckets) != 2 {
+		t.Fatalf("expected 2 buckets from passive headers, got %#v", q)
+	}
+	b5 := q.UsageGroups[0].Buckets[0]
+	bw := q.UsageGroups[0].Buckets[1]
+	if b5.RemainingPct != 68 || b5.ResetTime != "2026-12-12T00:30:00Z" {
+		t.Fatalf("unexpected 5h bucket: %#v", b5)
+	}
+	if bw.RemainingPct != 88 || bw.ResetTime != "2026-12-13T00:00:00Z" {
+		t.Fatalf("unexpected weekly bucket: %#v", bw)
+	}
+
+	d := parseCodexRetryAfter(h)
+	if d != 1800*time.Second {
+		t.Fatalf("expected 1800s from x-codex-primary-reset-after-seconds, got %v", d)
+	}
+	h.Set("Retry-After", "45")
+	if got := parseCodexRetryAfter(h); got != 45*time.Second {
+		t.Fatalf("expected Retry-After precedence 45s, got %v", got)
+	}
 }

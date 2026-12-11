@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/rand"
 	"net/http"
 	"sort"
 	"strings"
@@ -17,7 +18,11 @@ var codexAccountsCheckURLFn = func() string {
 	return "https://chatgpt.com/backend-api/accounts/check/v4-2023-04-27"
 }
 
-var codexWorkspaceQuotaSpacing = 350 * time.Millisecond
+var (
+	codexWorkspaceQuotaSpacing  = 700 * time.Millisecond
+	codexWorkspaceQuotaJitter   = 700 * time.Millisecond
+	codexWorkspaceQuotaCacheTTL = 2 * time.Minute
+)
 
 type accountsCheckResponse struct {
 	Accounts map[string]struct {
@@ -186,15 +191,24 @@ func RefreshCodexWorkspacesQuotas(ctx context.Context, conn *db.ProviderConnecti
 	conn.Auth = auth
 
 	var targets []db.WorkspaceInfo
+	now := time.Now()
 	for _, ws := range conn.Workspaces {
-		if ws.Enabled {
-			targets = append(targets, ws)
+		if !ws.Enabled || ws.Hidden || ws.IsInCooldown() {
+			continue
 		}
+		if isWorkspaceQuotaFresh(ws.Quota, now, codexWorkspaceQuotaCacheTTL) {
+			continue
+		}
+		targets = append(targets, ws)
 	}
-	if len(targets) == 0 && strings.TrimSpace(conn.WorkspaceID) != "" {
+	if len(targets) == 0 && len(conn.Workspaces) == 0 && strings.TrimSpace(conn.WorkspaceID) != "" {
 		targets = append(targets, db.WorkspaceInfo{ID: conn.WorkspaceID, Enabled: true})
 	}
 	if len(targets) == 0 {
+		if len(conn.Workspaces) > 0 {
+			// All enabled non-hidden workspaces already have fresh cached quotas or are in cooldown.
+			return db.GetProviderConnection(conn.ID)
+		}
 		q, plan, fErr := FetchCodexUsage(ctx, conn, client)
 		if fErr != nil {
 			return nil, fErr
@@ -206,10 +220,14 @@ func RefreshCodexWorkspacesQuotas(ctx context.Context, conn *db.ProviderConnecti
 	var firstErr error
 	for idx, ws := range targets {
 		if idx > 0 && codexWorkspaceQuotaSpacing > 0 {
+			wait := codexWorkspaceQuotaSpacing
+			if codexWorkspaceQuotaJitter > 0 {
+				wait += time.Duration(rand.Int63n(int64(codexWorkspaceQuotaJitter)))
+			}
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
-			case <-time.After(codexWorkspaceQuotaSpacing):
+			case <-time.After(wait):
 			}
 		}
 		probe := *conn
@@ -232,4 +250,15 @@ func RefreshCodexWorkspacesQuotas(ctx context.Context, conn *db.ProviderConnecti
 		return updated, firstErr
 	}
 	return updated, nil
+}
+
+func isWorkspaceQuotaFresh(q *db.Quota, now time.Time, ttl time.Duration) bool {
+	if q == nil || ttl <= 0 || strings.TrimSpace(q.UpdatedAt) == "" {
+		return false
+	}
+	parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(q.UpdatedAt))
+	if err != nil {
+		return false
+	}
+	return now.Sub(parsed) < ttl
 }

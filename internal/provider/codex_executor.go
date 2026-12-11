@@ -82,16 +82,17 @@ func (a *CodexAdapter) ExecuteChat(ctx context.Context, conn *db.ProviderConnect
 	if err != nil {
 		return nil, err
 	}
-	upstreamStream, err := a.callResponsesStream(ctx, conn, codexBody)
+	upstreamStream, observedQuota, err := a.callResponsesStream(ctx, conn, codexBody)
 	if err != nil {
 		return nil, err
 	}
 	if stream {
 		return &StreamOrJSON{
-			StatusCode:  http.StatusOK,
-			ContentType: "text/event-stream",
-			IsStream:    true,
-			Body:        StreamCodexSSEAsChatCompletions(upstreamStream, model),
+			StatusCode:    http.StatusOK,
+			ContentType:   "text/event-stream",
+			IsStream:      true,
+			Body:          StreamCodexSSEAsChatCompletions(upstreamStream, model),
+			ObservedQuota: observedQuota,
 		}, nil
 	}
 	defer upstreamStream.Close()
@@ -100,11 +101,12 @@ func (a *CodexAdapter) ExecuteChat(ctx context.Context, conn *db.ProviderConnect
 		return nil, err
 	}
 	return &StreamOrJSON{
-		StatusCode:  http.StatusOK,
-		ContentType: "application/json",
-		IsStream:    false,
-		JSONBody:    jsonBody,
-		Usage:       usage,
+		StatusCode:    http.StatusOK,
+		ContentType:   "application/json",
+		IsStream:      false,
+		JSONBody:      jsonBody,
+		Usage:         usage,
+		ObservedQuota: observedQuota,
 	}, nil
 }
 
@@ -113,16 +115,17 @@ func (a *CodexAdapter) ExecuteResponses(ctx context.Context, conn *db.ProviderCo
 	if err != nil {
 		return nil, err
 	}
-	upstreamStream, err := a.callResponsesStream(ctx, conn, codexBody)
+	upstreamStream, observedQuota, err := a.callResponsesStream(ctx, conn, codexBody)
 	if err != nil {
 		return nil, err
 	}
 	if stream {
 		return &StreamOrJSON{
-			StatusCode:  http.StatusOK,
-			ContentType: "text/event-stream",
-			IsStream:    true,
-			Body:        upstreamStream,
+			StatusCode:    http.StatusOK,
+			ContentType:   "text/event-stream",
+			IsStream:      true,
+			Body:          upstreamStream,
+			ObservedQuota: observedQuota,
 		}, nil
 	}
 	defer upstreamStream.Close()
@@ -131,26 +134,27 @@ func (a *CodexAdapter) ExecuteResponses(ctx context.Context, conn *db.ProviderCo
 		return nil, err
 	}
 	return &StreamOrJSON{
-		StatusCode:  http.StatusOK,
-		ContentType: "application/json",
-		IsStream:    false,
-		JSONBody:    jsonBody,
-		Usage:       usage,
+		StatusCode:    http.StatusOK,
+		ContentType:   "application/json",
+		IsStream:      false,
+		JSONBody:      jsonBody,
+		Usage:         usage,
+		ObservedQuota: observedQuota,
 	}, nil
 }
 
-func (a *CodexAdapter) callResponsesStream(ctx context.Context, conn *db.ProviderConnection, payload []byte) (io.ReadCloser, error) {
+func (a *CodexAdapter) callResponsesStream(ctx context.Context, conn *db.ProviderConnection, payload []byte) (io.ReadCloser, *db.Quota, error) {
 	auth, err := a.EnsureFreshAuth(ctx, conn)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if auth == nil || strings.TrimSpace(auth.AccessToken) == "" {
-		return nil, fmt.Errorf("codex connection %s has no access token", conn.ID)
+		return nil, nil, fmt.Errorf("codex connection %s has no access token", conn.ID)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, codexResponsesURLFn(), bytes.NewReader(payload))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+auth.AccessToken)
 	req.Header.Set("Content-Type", "application/json")
@@ -164,18 +168,19 @@ func (a *CodexAdapter) callResponsesStream(ctx context.Context, conn *db.Provide
 
 	resp, err := a.httpClient().Do(req)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	observedQuota := ParseCodexRateLimitHeaders(resp.Header, time.Now())
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		defer resp.Body.Close()
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		code, msg := extractUpstreamErrorMessage(errBody, resp.StatusCode)
-		return nil, &UpstreamError{
+		return nil, observedQuota, &UpstreamError{
 			ProviderID:  "codex",
 			StatusCode:  resp.StatusCode,
 			Code:        code,
 			Message:     msg,
-			RetryAfter:  parseRetryAfterHeader(resp.Header),
+			RetryAfter:  parseCodexRetryAfter(resp.Header),
 			AuthRevoked: resp.StatusCode == http.StatusUnauthorized,
 			Overloaded:  resp.StatusCode == http.StatusServiceUnavailable,
 		}
@@ -183,7 +188,7 @@ func (a *CodexAdapter) callResponsesStream(ctx context.Context, conn *db.Provide
 
 	peeked, upErr := peekCodexSSEHandshake(resp.Body)
 	if upErr != nil {
-		return nil, upErr
+		return nil, observedQuota, upErr
 	}
-	return peeked, nil
+	return peeked, observedQuota, nil
 }

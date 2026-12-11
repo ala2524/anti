@@ -18,9 +18,10 @@ import (
 )
 
 const (
-	DefaultHost      = "127.0.0.1"
-	DefaultPort      = 20128
-	maxProxyReqBytes = 16 << 20
+	DefaultHost             = "127.0.0.1"
+	DefaultPort             = 20128
+	maxProxyReqBytes        = 16 << 20
+	defaultCodexMaxInFlight = 2
 )
 
 // ProxyStatus describes the live state of the local OpenAI-compatible proxy server.
@@ -43,6 +44,9 @@ type Manager struct {
 	port            int
 	startedAt       time.Time
 	adapterResolver func(string) (provider.Provider, error)
+	semMu           sync.Mutex
+	connSem         map[string]chan struct{}
+	codexMaxInFly   int
 }
 
 // NewManager constructs a proxy Manager with default host/port settings.
@@ -52,7 +56,48 @@ func NewManager() *Manager {
 		host:            DefaultHost,
 		port:            DefaultPort,
 		adapterResolver: provider.GetAdapter,
+		connSem:         map[string]chan struct{}{},
+		codexMaxInFly:   defaultCodexMaxInFlight,
 	}
+}
+
+func (m *Manager) acquireConnSlot(ctx context.Context, cand db.ProviderConnection) (func(), error) {
+	if cand.ProviderID != "codex" || m.codexMaxInFly <= 0 {
+		return func() {}, nil
+	}
+	m.semMu.Lock()
+	if m.connSem == nil {
+		m.connSem = map[string]chan struct{}{}
+	}
+	sem, ok := m.connSem[cand.ID]
+	if !ok {
+		sem = make(chan struct{}, m.codexMaxInFly)
+		m.connSem[cand.ID] = sem
+	}
+	m.semMu.Unlock()
+
+	select {
+	case sem <- struct{}{}:
+		var once sync.Once
+		return func() {
+			once.Do(func() { <-sem })
+		}, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+type releaseReadCloser struct {
+	io.ReadCloser
+	release func()
+}
+
+func (r *releaseReadCloser) Close() error {
+	err := r.ReadCloser.Close()
+	if r.release != nil {
+		r.release()
+	}
+	return err
 }
 
 // Status returns the current listening state and base URL.
@@ -345,6 +390,11 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 			continue
 		}
 		targetModel := EffectiveModelForConnection(key, reqProvider, bareModel, cand)
+		releaseSlot, slotErr := m.acquireConnSlot(r.Context(), cand)
+		if slotErr != nil {
+			lastErr = slotErr
+			break
+		}
 		var out *provider.StreamOrJSON
 		if kind == "responses" {
 			out, err = adapter.ExecuteResponses(r.Context(), &cand, rawBody, targetModel, reqMeta.Stream)
@@ -352,8 +402,20 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 			out, err = adapter.ExecuteChat(r.Context(), &cand, rawBody, targetModel, reqMeta.Stream)
 		}
 		if err == nil && out != nil {
+			if out.IsStream && out.Body != nil {
+				out.Body = &releaseReadCloser{ReadCloser: out.Body, release: releaseSlot}
+			} else {
+				releaseSlot()
+			}
 			_ = db.TouchConnectionUsed(cand.ID)
 			_ = db.TouchAPIKeyUsed(key.ID)
+			if out.ObservedQuota != nil {
+				if cand.ProviderID == "codex" && strings.TrimSpace(cand.WorkspaceID) != "" {
+					_ = db.UpdateWorkspaceQuota(cand.ID, cand.WorkspaceID, out.ObservedQuota, cand.PlanType)
+				} else {
+					_ = db.UpdateConnectionQuota(cand.ID, out.ObservedQuota, cand.PlanType)
+				}
+			}
 			var pTok, cTok int
 			if out.Usage != nil {
 				pTok = out.Usage.PromptTokens
@@ -374,6 +436,7 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 			writeStreamOrJSON(w, out)
 			return
 		}
+		releaseSlot()
 
 		lastErr = err
 		status := http.StatusBadGateway

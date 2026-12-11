@@ -47,12 +47,13 @@ type ModelInfo struct {
 
 // StreamOrJSON carries either an active SSE stream (Body must be closed by caller) or a full JSON payload.
 type StreamOrJSON struct {
-	StatusCode  int
-	ContentType string
-	IsStream    bool
-	Body        io.ReadCloser // non-nil when IsStream == true
-	JSONBody    []byte        // non-nil when IsStream == false
-	Usage       *TokenUsage
+	StatusCode    int
+	ContentType   string
+	IsStream      bool
+	Body          io.ReadCloser // non-nil when IsStream == true
+	JSONBody      []byte        // non-nil when IsStream == false
+	Usage         *TokenUsage
+	ObservedQuota *db.Quota
 }
 
 // TokenUsage captures prompt and completion token counts returned by upstream responses.
