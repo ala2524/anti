@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#10172E"/>
+      <stop offset="100%" stop-color="#080C18"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="46%" r="48%">
+      <stop offset="0%" stop-color="#4285F4" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#4285F4" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="chevron" x1="14" y1="48" x2="50" y2="16" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38D4FF"/>
+      <stop offset="50%" stop-color="#428AF5"/>
+      <stop offset="100%" stop-color="#9480FF"/>
+    </linearGradient>
+  </defs>
+  <rect x="3" y="3" width="58" height="58" rx="15" fill="url(#bg)" stroke="#8CBEFF" stroke-opacity="0.22" stroke-width="1.5"/>
+  <rect x="3" y="3" width="58" height="58" rx="15" fill="url(#glow)"/>
+  <path d="M17.5 48L32 14.5L46.5 48" stroke="url(#chevron)" stroke-width="7.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M24.8 38.2Q32 34.4 39.2 38.2" stroke="url(#chevron)" stroke-width="4.6" stroke-linecap="round"/>
+  <circle cx="32" cy="31.5" r="2.6" fill="#F0FAFF"/>
+</svg>
