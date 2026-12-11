@@ -646,3 +646,82 @@ func TestDeviceStatusAndInfoEndpoints(t *testing.T) {
 		t.Fatalf("unexpected /api/info device_verification: %+v", gotInfo.DeviceVerification)
 	}
 }
+
+func TestLifecycleAutoShutdownAndReloadGrace(t *testing.T) {
+	// 1. Disconnecting last client triggers shutdownFn after grace period.
+	shutCh := make(chan struct{}, 1)
+	app := NewApp(AppConfig{
+		PortableRoot:             t.TempDir(),
+		AutoShutdownOnDisconnect: true,
+		DisconnectGrace:          60 * time.Millisecond,
+		ShutdownFn: func() {
+			select {
+			case shutCh <- struct{}{}:
+			default:
+			}
+		},
+	})
+	mux := http.NewServeMux()
+	app.registerRoutes(mux)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	// Connect and disconnect (simulate window close).
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	req1, _ := http.NewRequestWithContext(ctx1, http.MethodGet, srv.URL+"/api/lifecycle", nil)
+	resp1, err := http.DefaultClient.Do(req1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel1()
+	_ = resp1.Body.Close()
+
+	select {
+	case <-shutCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected auto-shutdown after last lifecycle client disconnected")
+	}
+
+	// 2. Reconnecting within grace period (F5 reload) cancels shutdown.
+	shutCh2 := make(chan struct{}, 1)
+	app2 := NewApp(AppConfig{
+		PortableRoot:             t.TempDir(),
+		AutoShutdownOnDisconnect: true,
+		DisconnectGrace:          250 * time.Millisecond,
+		ShutdownFn: func() {
+			select {
+			case shutCh2 <- struct{}{}:
+			default:
+			}
+		},
+	})
+	mux2 := http.NewServeMux()
+	app2.registerRoutes(mux2)
+	srv2 := httptest.NewServer(mux2)
+	defer srv2.Close()
+
+	ctxA, cancelA := context.WithCancel(context.Background())
+	reqA, _ := http.NewRequestWithContext(ctxA, http.MethodGet, srv2.URL+"/api/lifecycle", nil)
+	respA, err := http.DefaultClient.Do(reqA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancelA()
+	_ = respA.Body.Close()
+
+	time.Sleep(40 * time.Millisecond)
+	ctxB, cancelB := context.WithCancel(context.Background())
+	defer cancelB()
+	reqB, _ := http.NewRequestWithContext(ctxB, http.MethodGet, srv2.URL+"/api/lifecycle", nil)
+	respB, err := http.DefaultClient.Do(reqB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer respB.Body.Close()
+
+	select {
+	case <-shutCh2:
+		t.Fatal("did not expect auto-shutdown when client reconnected within grace period")
+	case <-time.After(350 * time.Millisecond):
+	}
+}

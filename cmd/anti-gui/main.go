@@ -62,10 +62,11 @@ func main() {
 	defer stopSignals()
 
 	app := NewApp(AppConfig{
-		AntiPath:     antiPath,
-		ForcePort:    portable,
-		ForceDataDir: dataDir,
-		ShutdownFn:   stopSignals,
+		AntiPath:                 antiPath,
+		ForcePort:                portable,
+		ForceDataDir:             dataDir,
+		ShutdownFn:               stopSignals,
+		AutoShutdownOnDisconnect: !noOpen,
 	})
 
 	uiSub, err := fs.Sub(embeddedUI, "ui")

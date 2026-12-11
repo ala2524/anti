@@ -190,6 +190,25 @@ export default function App() {
     void loadAppStatus();
   }, [loadAccounts, loadAppStatus, loadCommands, loadInfo]);
 
+  // Keep a lightweight SSE lifecycle connection open so closing the OS window
+  // automatically stops the background `anti-gui.exe` server after a short reload grace period.
+  React.useEffect(() => {
+    const es = new EventSource("/api/lifecycle");
+    const onPageHide = () => {
+      es.close();
+      try {
+        navigator.sendBeacon?.("/api/client-bye");
+      } catch {
+        // ignore if unsupported
+      }
+    };
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      window.removeEventListener("pagehide", onPageHide);
+      es.close();
+    };
+  }, []);
+
   const seenResetKeysRef = React.useRef<Set<string>>(new Set());
   React.useEffect(() => {
     if (accounts.length === 0) {

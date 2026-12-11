@@ -159,11 +159,13 @@ func (j *Job) stop() {
 
 // AppConfig configures the GUI backend.
 type AppConfig struct {
-	AntiPath     string
-	ForcePort    bool
-	ForceDataDir string
-	PortableRoot string
-	ShutdownFn   func()
+	AntiPath                 string
+	ForcePort                bool
+	ForceDataDir             string
+	PortableRoot             string
+	ShutdownFn               func()
+	AutoShutdownOnDisconnect bool
+	DisconnectGrace          time.Duration
 }
 
 // App coordinates CLI execution, portable state, help caching, and SSE jobs.
@@ -203,14 +205,26 @@ type App struct {
 	ideStopFn       func() error
 	ideWaitStartFn  func(time.Duration) process.IDEAppStatus
 	deviceCheckFn   func(context.Context) device.Status
+
+	autoShutdown    bool
+	disconnectGrace time.Duration
+	lifecycleMu     sync.Mutex
+	activeClients   int
+	disconnectTimer *time.Timer
 }
 
 func NewApp(cfg AppConfig) *App {
+	grace := cfg.DisconnectGrace
+	if grace <= 0 {
+		grace = 4 * time.Second
+	}
 	a := &App{
 		forcePort:            cfg.ForcePort,
 		forceDataDir:         strings.TrimSpace(cfg.ForceDataDir),
 		portableRootOverride: strings.TrimSpace(cfg.PortableRoot),
 		shutdownFn:           cfg.ShutdownFn,
+		autoShutdown:         cfg.AutoShutdownOnDisconnect,
+		disconnectGrace:      grace,
 		cmdMap:               make(map[string]CommandSpec),
 		cmdDetails:           make(map[string]CommandDetail),
 		jobs:                 make(map[string]*Job),
@@ -681,6 +695,8 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/config", a.handleConfig)
 	mux.HandleFunc("POST /api/install-path", a.handleInstallPath)
 	mux.HandleFunc("POST /api/uninstall-path", a.handleUninstallPath)
+	mux.HandleFunc("GET /api/lifecycle", a.handleLifecycle)
+	mux.HandleFunc("POST /api/client-bye", a.handleClientBye)
 	mux.HandleFunc("POST /api/shutdown", a.handleShutdown)
 }
 
@@ -1789,6 +1805,94 @@ func (a *App) handlePortableZipBackup(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Length", strconv.Itoa(buf.Len()))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(buf.Bytes())
+}
+
+func (a *App) effectiveDisconnectGrace() time.Duration {
+	if a.disconnectGrace > 0 {
+		return a.disconnectGrace
+	}
+	return 4 * time.Second
+}
+
+func (a *App) scheduleDisconnectShutdownLocked(delay time.Duration) {
+	if !a.autoShutdown || a.activeClients > 0 {
+		return
+	}
+	if a.disconnectTimer != nil {
+		a.disconnectTimer.Stop()
+	}
+	a.disconnectTimer = time.AfterFunc(delay, func() {
+		a.lifecycleMu.Lock()
+		stillDisconnected := a.activeClients == 0
+		a.disconnectTimer = nil
+		a.lifecycleMu.Unlock()
+		if !stillDisconnected {
+			return
+		}
+		a.stopAllJobs()
+		if a.shutdownFn != nil {
+			a.shutdownFn()
+		}
+	})
+}
+
+func (a *App) handleLifecycle(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "streaming unsupported")
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.WriteHeader(http.StatusOK)
+
+	a.lifecycleMu.Lock()
+	a.activeClients++
+	if a.disconnectTimer != nil {
+		a.disconnectTimer.Stop()
+		a.disconnectTimer = nil
+	}
+	a.lifecycleMu.Unlock()
+
+	defer func() {
+		a.lifecycleMu.Lock()
+		if a.activeClients > 0 {
+			a.activeClients--
+		}
+		if a.activeClients == 0 {
+			a.scheduleDisconnectShutdownLocked(a.effectiveDisconnectGrace())
+		}
+		a.lifecycleMu.Unlock()
+	}()
+
+	_, _ = fmt.Fprint(w, "event: ready\ndata: ok\n\n")
+	flusher.Flush()
+
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ticker.C:
+			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
+		}
+	}
+}
+
+func (a *App) handleClientBye(w http.ResponseWriter, r *http.Request) {
+	a.lifecycleMu.Lock()
+	if a.autoShutdown && a.activeClients == 0 {
+		a.scheduleDisconnectShutdownLocked(a.effectiveDisconnectGrace())
+	}
+	a.lifecycleMu.Unlock()
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (a *App) handleShutdown(w http.ResponseWriter, r *http.Request) {
