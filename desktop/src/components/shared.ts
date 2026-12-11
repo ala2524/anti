@@ -210,6 +210,79 @@ export function getCommandRiskMeta(
   };
 }
 
+export interface ProjectQuickAction {
+  id: string;
+  label: string;
+  command: string;
+  args?: string[];
+  flags?: Record<string, unknown>;
+  confirm?: boolean;
+  dangerous?: boolean;
+  description: string;
+}
+
+export const PROJECT_QUICK_ACTIONS: ProjectQuickAction[] = [
+  {
+    id: "auto-switch",
+    label: "Oto Geçiş",
+    command: "auto-switch",
+    confirm: true,
+    dangerous: true,
+    description:
+      "5 saatlik ve haftalık kotalara göre en verimli hesaba otomatik CLI/IDE geçişi yapar.",
+  },
+  {
+    id: "refresh-all",
+    label: "Kota Yenile",
+    command: "refresh-all",
+    description:
+      "Tüm kayıtlı hesapların canlı 5 saatlik ve haftalık kota bilgilerini yeniler.",
+  },
+  {
+    id: "validate",
+    label: "Bloke Tara",
+    command: "validate",
+    description:
+      "Tüm hesapların OAuth token geçerliliğini, bloke ve oturum durumlarını tarar.",
+  },
+  {
+    id: "verify-device",
+    label: "Cihaz Onayı",
+    command: "verify-device",
+    flags: { check: true },
+    description:
+      "Mevcut cihaz kimliğini ve oturum doğrulama durumunu kontrol eder.",
+  },
+  {
+    id: "doctor",
+    label: "Tanılama",
+    command: "doctor",
+    description:
+      "PATH, agy CLI, IDE veritabanı ve yerel yapılandırma sağlığını tanılar.",
+  },
+  {
+    id: "sync",
+    label: "Eşitleme",
+    command: "sync",
+    description:
+      "IDE ve CLI oturum durumlarını yerel kasa ile güvenli şekilde eşitler.",
+  },
+  {
+    id: "status",
+    label: "Durum Özeti",
+    command: "status",
+    description:
+      "Aktif CLI/IDE hesaplarını ve kasa özetini terminal çıktısı olarak gösterir.",
+  },
+  {
+    id: "import-cli",
+    label: "CLI'dan Al",
+    command: "import-cli",
+    description:
+      "Resmi agy CLI üzerinde açık olan aktif oturumu yerel kasaya içe aktarır.",
+  },
+];
+
 export type NavTabId = "setup" | "accounts" | "commands" | "aliases";
 
 export interface NavItemMeta {
@@ -1049,6 +1122,50 @@ export function sortAccounts(
     }
   });
   return copy;
+}
+
+export function splitActiveAndOptimalAccounts(
+  accounts: AccountSummary[],
+  mode: AccountSortMode,
+): { active: AccountSummary[]; optimal: AccountSummary[] } {
+  const active: AccountSummary[] = [];
+  const rest: AccountSummary[] = [];
+
+  for (const a of accounts) {
+    const tags = parseAccountStatusTags(a.status);
+    const isActive = Boolean(
+      a.active_cli ||
+        tags.includes("cli") ||
+        a.active_ide ||
+        tags.includes("ide"),
+    );
+    if (isActive) {
+      active.push(a);
+    } else {
+      rest.push(a);
+    }
+  }
+
+  active.sort((a, b) => {
+    const aTags = parseAccountStatusTags(a.status);
+    const bTags = parseAccountStatusTags(b.status);
+    const aCli = Boolean(a.active_cli || aTags.includes("cli"));
+    const bCli = Boolean(b.active_cli || bTags.includes("cli"));
+    if (aCli !== bCli) {
+      return aCli ? -1 : 1;
+    }
+    const aIde = Boolean(a.active_ide || aTags.includes("ide"));
+    const bIde = Boolean(b.active_ide || bTags.includes("ide"));
+    if (aIde !== bIde) {
+      return aIde ? -1 : 1;
+    }
+    return a.email.localeCompare(b.email);
+  });
+
+  return {
+    active,
+    optimal: sortAccounts(rest, mode),
+  };
 }
 
 export async function copyToClipboard(text: string): Promise<boolean> {

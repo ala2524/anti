@@ -16,3 +16,4 @@
 .mk
 desktop/node_modules/
 desktop/dist/
+/backups/

@@ -15,6 +15,7 @@ import {
   stripAnsi,
   type ConfirmOptions,
   type NavTabId,
+  type ProjectQuickAction,
   type RunCommandOptions,
   type TerminalJobState,
 } from "@/components/shared";
@@ -361,7 +362,11 @@ export default function App() {
           confirm: opts.confirm,
         });
 
-        if (opts.showOutputDrawer && activeTab !== "commands") {
+        if (
+          opts.showOutputDrawer &&
+          activeTab !== "commands" &&
+          activeTab !== "accounts"
+        ) {
           setDrawerOpen(true);
         }
 
@@ -426,7 +431,7 @@ export default function App() {
               });
               opts.onSuccess?.(collected);
             } else {
-              if (activeTab !== "commands") {
+              if (activeTab !== "commands" && activeTab !== "accounts") {
                 setDrawerOpen(true);
               }
               toast({
@@ -653,6 +658,55 @@ export default function App() {
     }));
   }, []);
 
+  const handleRunProjectAction = React.useCallback(
+    (action: ProjectQuickAction) => {
+      setActiveTab("accounts");
+      const execute = () => {
+        void runCliCommand({
+          command: action.command,
+          args: action.args,
+          flags: action.flags,
+          confirm: Boolean(action.confirm || action.dangerous),
+          showOutputDrawer: false,
+          onDone: (code) => {
+            void loadAccounts(false);
+            void loadInfo();
+            if (code === 0 && action.command === "auto-switch") {
+              window.setTimeout(() => void loadAccounts(true), 900);
+            }
+          },
+        });
+      };
+
+      if (action.dangerous || action.confirm) {
+        const flagParts = action.flags
+          ? Object.entries(action.flags)
+              .filter(([, v]) => v !== undefined && v !== false)
+              .map(([k, v]) => (v === true ? `--${k}` : `--${k} ${String(v)}`))
+          : [];
+        const cmdPreview = [
+          "anti",
+          action.command,
+          ...(action.args ?? []),
+          ...flagParts,
+          "--yes",
+        ].join(" ");
+        setConfirmState({
+          title: action.label,
+          description: action.description,
+          commandPreview: cmdPreview,
+          confirmLabel: "Çalıştır",
+          variant: action.dangerous ? "destructive" : "default",
+          onConfirm: execute,
+        });
+        return;
+      }
+
+      execute();
+    },
+    [loadAccounts, loadInfo, runCliCommand],
+  );
+
   const handleInstallPath = React.useCallback(async () => {
     try {
       const res = await bridge.installPath();
@@ -841,6 +895,7 @@ export default function App() {
           }}
           onQuickSwitchCLI={handleFastSwitchCLI}
           onQuickLoginEmail={handleQuickLoginEmail}
+          onRunProjectAction={handleRunProjectAction}
           sortMode={sortMode}
           onSortModeChange={setSortMode}
           info={info}
@@ -894,6 +949,7 @@ export default function App() {
                 onCancelSequentialLogin={handleCancelSequentialLogin}
                 onRunCommand={runCliCommand}
                 onStopJob={handleStopJob}
+                onClearTerminal={handleClearTerminal}
                 onConfirm={setConfirmState}
               />
             ) : null}
@@ -926,9 +982,9 @@ export default function App() {
             ) : null}
           </div>
 
-          {/* Collapsible Live Output Drawer for non-Commands pages */}
+          {/* Collapsible Live Output Drawer for non-Commands/non-Accounts pages */}
           <AnimatePresence initial={false}>
-            {activeTab !== "commands" && drawerOpen ? (
+            {activeTab !== "commands" && activeTab !== "accounts" && drawerOpen ? (
               <motion.div
                 key="live-output-drawer"
                 initial={{ opacity: 0, height: 0 }}
