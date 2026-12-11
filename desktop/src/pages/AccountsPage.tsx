@@ -77,6 +77,8 @@ interface AccountsPageProps {
   onSetTier: (email: string, tier: AccountTier) => Promise<void>;
   onRegisterAccounts: (entries: RegisterAccountEntry[]) => Promise<void>;
   onQuickLoginEmail: (email: string) => void;
+  onVerifyAccount: (account: AccountSummary) => void;
+  onOpenGoogleService: (email: string, service: "one" | "gemini") => void;
   sequentialLogin: {
     active: boolean;
     currentEmail: string | null;
@@ -115,6 +117,12 @@ function StatusBadge({ tag }: { tag: string }) {
       return (
         <Badge variant="warning" className="h-5 whitespace-nowrap px-1.5 text-[10px]">
           giriş bekliyor
+        </Badge>
+      );
+    case "verify":
+      return (
+        <Badge variant="warning" className="h-5 whitespace-nowrap px-1.5 text-[10px]">
+          onay gerekli
         </Badge>
       );
     case "blocked":
@@ -191,6 +199,8 @@ export function AccountsPage({
   onSetTier,
   onRegisterAccounts,
   onQuickLoginEmail,
+  onVerifyAccount,
+  onOpenGoogleService,
   sequentialLogin,
   onStartSequentialLogin,
   onCancelSequentialLogin,
@@ -339,6 +349,23 @@ export function AccountsPage({
         });
       };
 
+      const targetAcc = accounts.find(
+        (a) => a.email.toLowerCase() === email.toLowerCase(),
+      );
+      if (targetAcc && getAccountAuthState(targetAcc) === "validation_required") {
+        onConfirm({
+          title: "Bu Hesap İçin Tarayıcı Doğrulaması Gerekli",
+          description: `${email} hesabı Antigravity sunucusu tarafından "Onay Gerekli" olarak işaretlenmiş (${targetAcc.status_reason || "ilk kullanım / hesap doğrulaması"}). Geçiş yapmadan önce doğru Google hesabıyla tarayıcı doğrulamasını tamamlamanız önerilir.`,
+          commandPreview: `anti verify-account ${email}`,
+          confirmLabel: "Tarayıcıda Doğrula",
+          secondaryLabel: "Yine de Geçiş Yap",
+          variant: "default",
+          onConfirm: () => onVerifyAccount(targetAcc),
+          onSecondary: () => executeSwitch(target === "agy" && Boolean(appStatus?.running)),
+        });
+        return;
+      }
+
       if (target === "agy" && appStatus?.running) {
         const verifyNote = needsDeviceVerify
           ? ` Ayrıca bu cihazda ilk CLI cihaz onayı henüz yapılmadığı için önce tarayıcıda onay penceresi açılacaktır.`
@@ -387,12 +414,14 @@ export function AccountsPage({
     },
     [
       appStatus?.running,
+      accounts,
       deviceVerification?.needs_verification,
       deviceVerification?.reason,
       onConfirm,
       onRefreshInfo,
       onReloadAccounts,
       onSelectEmail,
+      onVerifyAccount,
       runAndRefresh,
     ],
   );
@@ -877,6 +906,8 @@ export function AccountsPage({
           onRemoveAccount={handleRemove}
           onSetTier={onSetTier}
           onQuickLoginEmail={onQuickLoginEmail}
+          onVerifyAccount={onVerifyAccount}
+          onOpenGoogleService={onOpenGoogleService}
         />
       ) : null}
 

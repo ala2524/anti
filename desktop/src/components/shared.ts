@@ -453,6 +453,9 @@ export function getAccountAuthState(acc: AccountSummary): AccountAuthState {
   if (acc.logged_in === false || tags.includes("pending")) {
     return "pending_login";
   }
+  if (acc.health_status === "validation_required" || tags.includes("verify")) {
+    return "validation_required";
+  }
   if (acc.health_status === "blocked" || tags.includes("blocked")) {
     return "blocked";
   }
@@ -476,13 +479,16 @@ function accountAuthRank(acc: AccountSummary): number {
   if (st === "paid_disabled") {
     return 2;
   }
-  if (st === "reauth_required") {
+  if (st === "validation_required") {
     return 3;
   }
-  if (st === "blocked") {
+  if (st === "reauth_required") {
     return 4;
   }
-  return 5;
+  if (st === "blocked") {
+    return 5;
+  }
+  return 6;
 }
 
 export function findActiveTargetAccounts(accounts: AccountSummary[]): {
@@ -872,6 +878,23 @@ export function computeAccountEfficiency(
       groupHint,
     };
   }
+  if (authState === "validation_required") {
+    return {
+      band: 5,
+      score: -875,
+      usableNow: null,
+      weeklyPct,
+      fiveHourPct,
+      weeklyResetMs,
+      fiveHourResetMs,
+      shortBadge: "Onay Gerekli",
+      reason:
+        acc.status_reason ||
+        "Google / Antigravity tarayıcı doğrulaması gerekiyor",
+      tone: "warning",
+      groupHint,
+    };
+  }
   if (authState === "pending_login") {
     return {
       band: 5,
@@ -1168,6 +1191,21 @@ export function splitActiveAndOptimalAccounts(
     active,
     optimal: sortAccounts(rest, mode),
   };
+}
+
+export function buildGoogleServiceURL(
+  email: string,
+  service: "one" | "gemini",
+): string {
+  const base =
+    service === "one"
+      ? "https://one.google.com/"
+      : "https://gemini.google.com/app";
+  const cleaned = email.trim();
+  if (!cleaned) {
+    return base;
+  }
+  return `${base}?authuser=${encodeURIComponent(cleaned)}`;
 }
 
 export async function copyToClipboard(text: string): Promise<boolean> {

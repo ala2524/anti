@@ -460,3 +460,49 @@ func TestAddPendingAccountAndAuthState(t *testing.T) {
 		t.Fatalf("expected cooldown cleared after UpsertAccount, got %d", acc.CooldownUntil)
 	}
 }
+
+func TestAccountValidationURLMigration(t *testing.T) {
+	_, dbPath := setupTestEnv(t)
+
+	// Legacy table without validation_url column must migrate cleanly.
+	conn, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = conn.Exec(`CREATE TABLE accounts (id TEXT PRIMARY KEY, email TEXT NOT NULL, token_json TEXT NOT NULL)`)
+	_ = conn.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureStore(); err != nil {
+		t.Fatalf("EnsureStore: %v", err)
+	}
+
+	tok := &Token{
+		AccessToken:     "acc-v",
+		RefreshToken:    "ref-v",
+		ExpiryTimestamp: time.Now().Add(time.Hour).Unix(),
+	}
+	if err := UpsertAccount("vuser@example.com", "VUser", "", tok, nil); err != nil {
+		t.Fatal(err)
+	}
+	valURL := "https://accounts.google.com/signin/continue?sarp=1&token=abcdef"
+	if err := UpdateAccountStatusWithURL("VUSER@example.com", "validation_required", "Tarayıcı doğrulaması gerekli", valURL); err != nil {
+		t.Fatalf("UpdateAccountStatusWithURL: %v", err)
+	}
+	acc, err := FindAccount("vuser@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if acc.Status != "validation_required" || acc.ValidationURL != valURL {
+		t.Fatalf("unexpected account state: status=%q url=%q", acc.Status, acc.ValidationURL)
+	}
+	// Transitioning back to active automatically clears validation_url.
+	if err := UpdateAccountStatus("vuser@example.com", "active", ""); err != nil {
+		t.Fatalf("UpdateAccountStatus active: %v", err)
+	}
+	acc, _ = FindAccount("vuser@example.com")
+	if acc.Status != "active" || acc.ValidationURL != "" {
+		t.Fatalf("expected cleared validation_url when active, got status=%q url=%q", acc.Status, acc.ValidationURL)
+	}
+}

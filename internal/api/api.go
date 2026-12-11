@@ -807,13 +807,15 @@ func detectTierFromMetadata(values ...string) string {
 	return ""
 }
 
-// ProjectDiagnostic captures server project, plan tier, and block/ineligibility hints from loadCodeAssist.
+// ProjectDiagnostic captures server project, plan tier, and block/ineligibility/validation hints from loadCodeAssist.
 type ProjectDiagnostic struct {
 	ProjectID         string
 	DetectedTier      string
 	HasPaidTier       bool
 	CurrentTierID     string
 	IneligibleReasons []string
+	ValidationURL     string
+	NeedsValidation   bool
 }
 
 func fetchProjectAndTier(accessToken string) (string, string, error) {
@@ -884,20 +886,35 @@ func fetchProjectDiagnostic(accessToken string) (*ProjectDiagnostic, error) {
 		candidates = append(candidates, out.CurrentTier.ID, out.CurrentTier.Name)
 	}
 	var inelig []string
+	var validationURL string
+	needsValidation := false
 	for _, it := range out.IneligibleTiers {
 		parts := []string{}
-		if r := strings.TrimSpace(it.ReasonCode); r != "" {
-			parts = append(parts, r)
+		rc := strings.TrimSpace(it.ReasonCode)
+		if rc != "" {
+			parts = append(parts, rc)
 		}
 		rm := strings.TrimSpace(it.ReasonMessage)
 		if rm != "" {
 			parts = append(parts, rm)
 		}
-		if vm := strings.TrimSpace(it.ValidationMessage); vm != "" && vm != rm {
+		vm := strings.TrimSpace(it.ValidationMessage)
+		if vm != "" && vm != rm {
 			parts = append(parts, vm)
 		}
-		if vu := strings.TrimSpace(it.ValidationURL); vu != "" {
-			parts = append(parts, vu)
+		vu := strings.TrimSpace(it.ValidationURL)
+		if vu != "" && validationURL == "" {
+			validationURL = vu
+		}
+		rcLow := strings.ToLower(rc)
+		rmLow := strings.ToLower(rm)
+		vmLow := strings.ToLower(vm)
+		if vu != "" ||
+			strings.Contains(rcLow, "validation") ||
+			strings.Contains(rcLow, "verify") ||
+			strings.Contains(rmLow, "verify") ||
+			strings.Contains(vmLow, "verify") {
+			needsValidation = true
 		}
 		if len(parts) > 0 {
 			inelig = append(inelig, strings.Join(parts, ": "))
@@ -909,46 +926,112 @@ func fetchProjectDiagnostic(accessToken string) (*ProjectDiagnostic, error) {
 		HasPaidTier:       hasPaid,
 		CurrentTierID:     currentTierID,
 		IneligibleReasons: inelig,
+		ValidationURL:     validationURL,
+		NeedsValidation:   needsValidation,
 	}, nil
 }
 
-func classifyProjectDiagnostic(storedTier string, diag *ProjectDiagnostic) (status, reason string) {
+func classifyProjectDiagnostic(storedTier string, diag *ProjectDiagnostic) (status, reason, validationURL string) {
 	if diag == nil {
-		return "active", ""
+		return "active", "", ""
+	}
+	if diag.ProjectID == "" && diag.CurrentTierID == "" && (diag.NeedsValidation || strings.TrimSpace(diag.ValidationURL) != "") {
+		msg := "Hesap için Google / Antigravity tarayıcı doğrulaması gerekiyor"
+		if len(diag.IneligibleReasons) > 0 {
+			msg = truncate(msg+": "+strings.Join(diag.IneligibleReasons, "; "), 240)
+		}
+		return "validation_required", msg, strings.TrimSpace(diag.ValidationURL)
 	}
 	if diag.ProjectID == "" && diag.CurrentTierID == "" && len(diag.IneligibleReasons) > 0 {
-		return "blocked", FormatBlockReasonTR(strings.Join(diag.IneligibleReasons, "; "))
+		return "blocked", FormatBlockReasonTR(strings.Join(diag.IneligibleReasons, "; ")), ""
 	}
 	if isPaidTierName(storedTier) && !diag.HasPaidTier && diag.DetectedTier == "free" {
 		msg := "Ücretli/promosyon plan özellikleri kapanmış (sunucu planı Free görünüyor)"
 		if len(diag.IneligibleReasons) > 0 {
 			msg += ": " + truncate(strings.Join(diag.IneligibleReasons, "; "), 150)
 		}
-		return "paid_disabled", msg
+		return "paid_disabled", msg, ""
 	}
-	return "active", ""
+	return "active", "", ""
 }
 
-// CheckAccountEligibility checks whether an authenticated account is blocked, downgraded from paid features, or healthy.
-func CheckAccountEligibility(account *db.Account) (status, reason string, err error) {
+// ExtractHTTPURL finds the first http/https URL inside an error message (useful for legacy blocked validation URLs).
+func ExtractHTTPURL(raw string) string {
+	for _, tok := range strings.Fields(raw) {
+		trimmed := strings.Trim(tok, ".,;:)\"]'")
+		if strings.HasPrefix(trimmed, "https://") || strings.HasPrefix(trimmed, "http://") {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+// BuildAccountChooserURL wraps targetURL with Google AccountChooser targeting email unless already targeted.
+func BuildAccountChooserURL(email, targetURL string) string {
+	cleanURL := strings.TrimSpace(targetURL)
+	cleanEmail := strings.TrimSpace(email)
+	if cleanURL == "" || cleanEmail == "" {
+		return cleanURL
+	}
+	u, err := url.Parse(cleanURL)
+	if err != nil {
+		return cleanURL
+	}
+	if strings.EqualFold(u.Host, "accounts.google.com") && strings.Contains(u.Path, "AccountChooser") {
+		q := u.Query()
+		if q.Get("Email") == "" {
+			q.Set("Email", cleanEmail)
+			u.RawQuery = q.Encode()
+		}
+		return u.String()
+	}
+	params := url.Values{}
+	params.Set("Email", cleanEmail)
+	params.Set("continue", cleanURL)
+	return "https://accounts.google.com/AccountChooser?" + params.Encode()
+}
+
+// OpenBrowserURL validates and opens an HTTP(S) URL in the user's default browser.
+func OpenBrowserURL(rawURL string) error {
+	clean := strings.TrimSpace(rawURL)
+	u, err := url.Parse(clean)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || strings.TrimSpace(u.Host) == "" {
+		return fmt.Errorf("invalid browser URL")
+	}
+	return browserOpenFn(clean)
+}
+
+// CheckAccountEligibilityWithURL checks whether an authenticated account requires browser validation,
+// is blocked, downgraded from paid features, or healthy, returning any non-truncated validation URL.
+func CheckAccountEligibilityWithURL(account *db.Account) (status, reason, validationURL string, err error) {
 	if account == nil || account.Token == nil || strings.TrimSpace(account.Token.AccessToken) == "" {
-		return "", "", fmt.Errorf("missing access token")
+		return "", "", "", fmt.Errorf("missing access token")
 	}
 	diag, err := fetchProjectDiagnostic(account.Token.AccessToken)
 	if err != nil {
 		var apiErr *APIError
 		if errors.As(err, &apiErr) {
 			if apiErr.IsAccountBlocked() {
-				return "blocked", FormatBlockReasonTR(apiErr.Message), apiErr
+				valURL := ExtractHTTPURL(apiErr.Message)
+				if valURL != "" || strings.Contains(strings.ToLower(apiErr.Message), "validation_required") {
+					return "validation_required", FormatBlockReasonTR(apiErr.Message), valURL, apiErr
+				}
+				return "blocked", FormatBlockReasonTR(apiErr.Message), "", apiErr
 			}
 			if apiErr.IsAuthRevoked() {
-				return "reauth_required", apiErr.Error(), apiErr
+				return "reauth_required", apiErr.Error(), "", apiErr
 			}
 		}
-		return "", "", err
+		return "", "", "", err
 	}
-	st, rsn := classifyProjectDiagnostic(account.Tier, diag)
-	return st, rsn, nil
+	st, rsn, valURL := classifyProjectDiagnostic(account.Tier, diag)
+	return st, rsn, valURL, nil
+}
+
+// CheckAccountEligibility checks whether an authenticated account is blocked, downgraded from paid features, or healthy.
+func CheckAccountEligibility(account *db.Account) (status, reason string, err error) {
+	st, rsn, _, err := CheckAccountEligibilityWithURL(account)
+	return st, rsn, err
 }
 
 func applyTokenRefresh(token *db.Token, tr *TokenResponse) {
@@ -1026,7 +1109,18 @@ func RefreshAccountQuota(account *db.Account) error {
 				}
 				_ = db.SetAccountCooldown(account.Email, time.Now().Add(wait).Unix())
 			} else if apiErr.IsAccountBlocked() {
-				_ = db.UpdateAccountStatus(account.Email, "blocked", FormatBlockReasonTR(apiErr.Message))
+				valURL := ExtractHTTPURL(apiErr.Message)
+				diagSt, diagRsn, diagVal := classifyProjectDiagnostic(account.Tier, diag)
+				if diagSt == "validation_required" {
+					if diagVal == "" {
+						diagVal = valURL
+					}
+					_ = db.UpdateAccountStatusWithURL(account.Email, "validation_required", diagRsn, diagVal)
+				} else if valURL != "" || strings.Contains(strings.ToLower(apiErr.Message), "validation_required") {
+					_ = db.UpdateAccountStatusWithURL(account.Email, "validation_required", FormatBlockReasonTR(apiErr.Message), valURL)
+				} else {
+					_ = db.UpdateAccountStatus(account.Email, "blocked", FormatBlockReasonTR(apiErr.Message))
+				}
 			} else if apiErr.IsAuthRevoked() {
 				_ = db.UpdateAccountStatus(account.Email, "reauth_required", apiErr.Error())
 			}
@@ -1038,15 +1132,20 @@ func RefreshAccountQuota(account *db.Account) error {
 		_ = db.SetAccountCooldown(account.Email, 0)
 	}
 
-	diagStatus, diagReason := classifyProjectDiagnostic(account.Tier, diag)
-	if diagStatus == "blocked" {
+	diagStatus, diagReason, diagValURL := classifyProjectDiagnostic(account.Tier, diag)
+	switch diagStatus {
+	case "validation_required":
+		_ = db.UpdateAccountStatusWithURL(account.Email, "validation_required", diagReason, diagValURL)
+	case "blocked":
 		_ = db.UpdateAccountStatus(account.Email, "blocked", diagReason)
-	} else if diagStatus == "paid_disabled" {
+	case "paid_disabled":
 		_ = db.UpdateAccountStatus(account.Email, "paid_disabled", diagReason)
-	} else if isPaidTierName(account.Tier) && quota != nil && len(quota.Models) == 0 {
-		_ = db.UpdateAccountStatus(account.Email, "paid_disabled", "Sunucu bu hesap için kullanılabilir model döndürmedi (paid özellikler kapanmış olabilir)")
-	} else if account.Status == "reauth_required" || account.Status == "blocked" || account.Status == "paid_disabled" {
-		_ = db.UpdateAccountStatus(account.Email, "active", "")
+	default:
+		if isPaidTierName(account.Tier) && quota != nil && len(quota.Models) == 0 {
+			_ = db.UpdateAccountStatus(account.Email, "paid_disabled", "Sunucu bu hesap için kullanılabilir model döndürmedi (paid özellikler kapanmış olabilir)")
+		} else if account.Status == "reauth_required" || account.Status == "blocked" || account.Status == "paid_disabled" || account.Status == "validation_required" {
+			_ = db.UpdateAccountStatus(account.Email, "active", "")
+		}
 	}
 
 	if account.Quota != nil && len(account.Quota.UsageGroups) > 0 {

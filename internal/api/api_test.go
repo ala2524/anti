@@ -669,3 +669,94 @@ func TestBlockAndPaidDisabledDetection(t *testing.T) {
 		t.Fatalf("expected recovered pro status=active with empty reason, got %q (%q)", proRecovered.Status, proRecovered.StatusReason)
 	}
 }
+
+func TestValidationRequiredAndAccountChooser(t *testing.T) {
+	setupAPITestDB(t)
+	saveAPIHooks(t)
+
+	longValURL := "https://accounts.google.com/signin/continue?sarp=1&scc=1&plt=AKgnsbv-very-long-payload-that-would-be-truncated-past-240-chars-if-concatenated-into-reason-text-1234567890abcdefghijklmnopqrstuvwxyz"
+	mode := "validation_needed"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/project":
+			if mode == "validation_needed" {
+				_, _ = w.Write([]byte(`{
+					"ineligibleTiers": [{
+						"reasonCode": "VALIDATION_REQUIRED",
+						"reasonMessage": "Verify your account before continuing",
+						"validationUrl": "` + longValURL + `"
+					}]
+				}`))
+			} else {
+				_, _ = w.Write([]byte(`{
+					"cloudaicompanionProject":"proj-verified",
+					"paidTier":{"id":"g1-pro-tier","name":"Google AI Pro"},
+					"currentTier":{"id":"free-tier","name":"Free"}
+				}`))
+			}
+		case "/quota":
+			if mode == "validation_needed" {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"error":{"code":403,"message":"Verification required","status":"PERMISSION_DENIED"}}`))
+			} else {
+				_, _ = w.Write([]byte(`{"models":{"gemini-2.5-pro":{"quotaInfo":{"remainingFraction":1.0}}}}`))
+			}
+		}
+	}))
+	defer srv.Close()
+	urlProjectFn = func() string { return srv.URL + "/project" }
+	urlQuotaFn = func() string { return srv.URL + "/quota" }
+
+	tok := &db.Token{
+		AccessToken:     "tok-verify",
+		RefreshToken:    "ref-verify",
+		ExpiryTimestamp: time.Now().Add(time.Hour).Unix(),
+	}
+	if err := db.UpsertAccount("verifyme@example.com", "VerifyMe", "", tok, nil); err != nil {
+		t.Fatal(err)
+	}
+	acc, _ := db.FindAccount("verifyme@example.com")
+
+	// 1. CheckAccountEligibilityWithURL detects validation_required and preserves untruncated ValidationURL.
+	st, rsn, valURL, err := CheckAccountEligibilityWithURL(acc)
+	if err != nil {
+		t.Fatalf("CheckAccountEligibilityWithURL error: %v", err)
+	}
+	if st != "validation_required" {
+		t.Fatalf("status = %q, want validation_required (reason=%q)", st, rsn)
+	}
+	if valURL != longValURL {
+		t.Fatalf("ValidationURL truncated/mismatch: got %q", valURL)
+	}
+
+	// 2. RefreshAccountQuota preserves validation_required + full URL even when /quota returns 403.
+	if err := RefreshAccountQuota(acc); err == nil {
+		t.Fatal("expected error when /quota returns 403 during validation_required")
+	}
+	reloaded, _ := db.FindAccount("verifyme@example.com")
+	if reloaded.Status != "validation_required" {
+		t.Fatalf("DB status = %q, want validation_required", reloaded.Status)
+	}
+	if reloaded.ValidationURL != longValURL {
+		t.Fatalf("DB ValidationURL = %q, want full %q", reloaded.ValidationURL, longValURL)
+	}
+
+	// 3. BuildAccountChooserURL targets the exact email.
+	chooser := BuildAccountChooserURL("verifyme@example.com", reloaded.ValidationURL)
+	if !strings.HasPrefix(chooser, "https://accounts.google.com/AccountChooser?") ||
+		!strings.Contains(chooser, "Email=verifyme%40example.com") ||
+		!strings.Contains(chooser, "continue=") {
+		t.Fatalf("unexpected AccountChooser URL: %s", chooser)
+	}
+
+	// 4. Recovery after user completes validation in browser.
+	mode = "verified"
+	if err := RefreshAccountQuota(reloaded); err != nil {
+		t.Fatalf("RefreshAccountQuota recovery: %v", err)
+	}
+	recovered, _ := db.FindAccount("verifyme@example.com")
+	if recovered.Status != "active" || recovered.ValidationURL != "" {
+		t.Fatalf("expected active with cleared ValidationURL, got status=%q url=%q", recovered.Status, recovered.ValidationURL)
+	}
+}

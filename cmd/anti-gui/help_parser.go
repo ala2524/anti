@@ -87,6 +87,7 @@ type AccountSummary struct {
 	AuthState             string             `json:"auth_state,omitempty"`
 	HealthStatus          string             `json:"health_status,omitempty"`
 	StatusReason          string             `json:"status_reason,omitempty"`
+	ValidationURL         string             `json:"validation_url,omitempty"`
 	CooldownUntil         string             `json:"cooldown_until,omitempty"`
 	Status                string             `json:"status,omitempty"`
 	ActiveCLI             bool               `json:"active_cli"`

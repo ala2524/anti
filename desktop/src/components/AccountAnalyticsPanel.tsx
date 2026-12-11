@@ -7,6 +7,8 @@ import {
   ChevronUp,
   Clock,
   CreditCard,
+  ExternalLink,
+  Globe,
   Info,
   Layers,
   LogIn,
@@ -50,6 +52,8 @@ export interface AccountAnalyticsPanelProps {
   onRemoveAccount: (email: string) => void;
   onSetTier: (email: string, tier: AccountTier) => Promise<void>;
   onQuickLoginEmail: (email: string) => void;
+  onVerifyAccount: (account: AccountSummary) => void;
+  onOpenGoogleService: (email: string, service: "one" | "gemini") => void;
 }
 
 function quotaTone(pct: number | null): {
@@ -109,6 +113,12 @@ function StatusTagBadge({ tag }: { tag: string }) {
       return (
         <Badge variant="warning" className="h-5 px-1.5 text-[10px]">
           Giriş Bekliyor
+        </Badge>
+      );
+    case "verify":
+      return (
+        <Badge variant="warning" className="h-5 px-1.5 text-[10px]">
+          Onay Gerekli
         </Badge>
       );
     case "blocked":
@@ -371,12 +381,15 @@ export function AccountAnalyticsPanel({
   onRemoveAccount,
   onSetTier,
   onQuickLoginEmail,
+  onVerifyAccount,
+  onOpenGoogleService,
 }: AccountAnalyticsPanelProps) {
   const [modelsExpanded, setModelsExpanded] = React.useState(false);
 
   const tags = parseAccountStatusTags(account.status);
   const authState = getAccountAuthState(account);
   const isPending = authState === "pending_login";
+  const isValidation = authState === "validation_required";
   const isBlocked = authState === "blocked";
   const isPaidOff = authState === "paid_disabled";
   const isReauth = authState === "reauth_required";
@@ -415,24 +428,26 @@ export function AccountAnalyticsPanel({
         ? "Başlatılmadı"
         : "Veri yok";
 
-  const healthLabel = isBlocked
-    ? "Bloke"
-    : isPaidOff
-      ? "Paid Kapandı"
-      : isReauth
-        ? "Tekrar Giriş"
-        : isPending
-          ? "Giriş Bekliyor"
-          : inCooldown
-            ? `Soğuma (${cooldownRel})`
-            : isExpired
-              ? "Sağlıklı (Oto-Yenilenir)"
-              : "Sağlıklı";
+  const healthLabel = isValidation
+    ? "Onay Gerekli"
+    : isBlocked
+      ? "Bloke"
+      : isPaidOff
+        ? "Paid Kapandı"
+        : isReauth
+          ? "Tekrar Giriş"
+          : isPending
+            ? "Giriş Bekliyor"
+            : inCooldown
+              ? `Soğuma (${cooldownRel})`
+              : isExpired
+                ? "Sağlıklı (Oto-Yenilenir)"
+                : "Sağlıklı";
 
   const healthClass =
     isBlocked || isReauth
       ? "text-destructive"
-      : isPaidOff || isPending || inCooldown
+      : isValidation || isPaidOff || isPending || inCooldown
         ? "text-warning"
         : "text-success";
 
@@ -493,6 +508,38 @@ export function AccountAnalyticsPanel({
                   </option>
                 ))}
               </select>
+
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    onClick={() => onOpenGoogleService(account.email, "one")}
+                    className="inline-flex h-5 items-center gap-1 rounded border border-border bg-surface-sunken px-1.5 text-[10px] font-medium text-muted-foreground transition-colors hover:border-primary/50 hover:text-foreground"
+                  >
+                    <ExternalLink className="h-2.5 w-2.5" />
+                    <span>Google One</span>
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {account.email} için one.google.com adresini aç (?authuser) — tarayıcıda oturum açıksa doğrudan hesap detayını gösterir
+                </TooltipContent>
+              </Tooltip>
+
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    onClick={() => onOpenGoogleService(account.email, "gemini")}
+                    className="inline-flex h-5 items-center gap-1 rounded border border-border bg-surface-sunken px-1.5 text-[10px] font-medium text-muted-foreground transition-colors hover:border-primary/50 hover:text-foreground"
+                  >
+                    <ExternalLink className="h-2.5 w-2.5" />
+                    <span>Gemini</span>
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {account.email} için gemini.google.com adresini aç (?authuser) — tarayıcıda oturum açıksa doğrudan o hesapla açılır
+                </TooltipContent>
+              </Tooltip>
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
@@ -665,6 +712,51 @@ export function AccountAnalyticsPanel({
 
       <CardContent className="space-y-4 pt-4">
         {/* Priority Inline Status Alerts */}
+        {isValidation ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-warning/55 bg-warning/10 px-3.5 py-3 text-xs">
+            <div className="flex min-w-0 flex-1 items-start gap-2.5">
+              <Globe className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+              <div className="min-w-0 space-y-1">
+                <p className="font-semibold text-warning">
+                  Bu hesap için ilk kullanım / Google tarayıcı doğrulaması gerekiyor
+                </p>
+                {account.status_reason ? (
+                  <p className="selectable font-mono text-[11px] text-foreground/90">
+                    {account.status_reason}
+                  </p>
+                ) : null}
+                <p className="text-[10.5px] leading-relaxed text-muted-foreground">
+                  Doğrulama adresi tarayıcıda{" "}
+                  <code className="font-mono text-foreground">{account.email}</code>{" "}
+                  hesabını hedefleyecek şekilde (<code className="font-mono">AccountChooser</code>) açılır. Onayı tamamladıktan sonra{" "}
+                  <strong>Kontrol Et</strong>&apos;e basın.
+                </p>
+              </div>
+            </div>
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+              <Button
+                size="sm"
+                disabled={runningCommand}
+                onClick={() => onVerifyAccount(account)}
+                className="h-7 gap-1.5 px-2.5 text-[11px]"
+              >
+                <Globe className="h-3.5 w-3.5" />
+                <span>Tarayıcıda Doğrula</span>
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={runningCommand}
+                onClick={() => onRefreshAccount(account.email)}
+                className="h-7 gap-1 px-2.5 text-[11px]"
+              >
+                <RefreshCw className="h-3 w-3" />
+                <span>Tamamladım — Kontrol Et</span>
+              </Button>
+            </div>
+          </div>
+        ) : null}
+
         {isBlocked || isPaidOff ? (
           <div
             className={cn(

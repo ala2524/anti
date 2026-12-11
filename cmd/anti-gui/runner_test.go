@@ -725,3 +725,47 @@ func TestLifecycleAutoShutdownAndReloadGrace(t *testing.T) {
 	case <-time.After(350 * time.Millisecond):
 	}
 }
+
+func TestOpenURLEndpointAllowlistAndAccountChooser(t *testing.T) {
+	var opened []string
+	app := &App{
+		portableRootOverride: t.TempDir(),
+		jobs:                 make(map[string]*Job),
+		openBrowserFn: func(u string) error {
+			opened = append(opened, u)
+			return nil
+		},
+	}
+	mux := http.NewServeMux()
+	app.registerRoutes(mux)
+
+	// 1. Disallowed host/scheme must be rejected.
+	badReq := httptest.NewRequest(http.MethodPost, "/api/open-url", strings.NewReader(`{"url":"https://evil.example.com/phish"}`))
+	badRec := httptest.NewRecorder()
+	mux.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for disallowed host, got %d (%s)", badRec.Code, badRec.Body.String())
+	}
+
+	httpReq := httptest.NewRequest(http.MethodPost, "/api/open-url", strings.NewReader(`{"url":"http://one.google.com"}`))
+	httpRec := httptest.NewRecorder()
+	mux.ServeHTTP(httpRec, httpReq)
+	if httpRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for non-HTTPS URL, got %d", httpRec.Code)
+	}
+
+	// 2. Allowed Google URL with account_chooser wraps with AccountChooser.
+	okReq := httptest.NewRequest(
+		http.MethodPost,
+		"/api/open-url",
+		strings.NewReader(`{"url":"https://one.google.com/?utm=anti","email":"user@example.com","account_chooser":true}`),
+	)
+	okRec := httptest.NewRecorder()
+	mux.ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for allowed Google URL, got %d (%s)", okRec.Code, okRec.Body.String())
+	}
+	if len(opened) != 1 || !strings.Contains(opened[0], "AccountChooser") || !strings.Contains(opened[0], "Email=user%40example.com") {
+		t.Fatalf("unexpected opened URL: %v", opened)
+	}
+}

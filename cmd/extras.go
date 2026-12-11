@@ -234,7 +234,7 @@ var autoSwitchCmd = &cobra.Command{
 		bestEff := -1000.0
 		for i := range accounts {
 			a := &accounts[i]
-			if a.IsPending() || a.IsInCooldown() || a.Status == "reauth_required" || a.Status == "blocked" || a.Status == "paid_disabled" || a.Quota == nil {
+			if a.IsPending() || a.IsInCooldown() || a.Status == "reauth_required" || a.Status == "blocked" || a.Status == "paid_disabled" || a.Status == "validation_required" || a.Quota == nil {
 				continue
 			}
 			score, ok := computeAutoSwitchScore(a.Quota, modelFilter, groupFilter)

@@ -146,6 +146,20 @@ export const bridge = {
     });
   },
 
+  openExternalUrl(
+    url: string,
+    opts?: { email?: string; accountChooser?: boolean },
+  ): Promise<{ opened: string }> {
+    return fetchJSON<{ opened: string }>("/api/open-url", {
+      method: "POST",
+      body: JSON.stringify({
+        url,
+        email: opts?.email,
+        account_chooser: opts?.accountChooser ?? false,
+      }),
+    });
+  },
+
   updateConfig(req: ConfigUpdateRequest): Promise<ConfigUpdateResponse> {
     return fetchJSON<ConfigUpdateResponse>("/api/config", {
       method: "POST",

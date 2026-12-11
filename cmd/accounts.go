@@ -33,9 +33,10 @@ var (
 	listLive              bool
 	registerTier          string
 	registerName          string
-	refreshAllSpacing     = 350 * time.Millisecond
-	validateEligibilityFn = api.CheckAccountEligibility
-	switchOneFn           = switchOne
+	refreshAllSpacing            = 350 * time.Millisecond
+	validateEligibilityFn        func(*db.Account) (string, string, error)
+	validateEligibilityWithURLFn = api.CheckAccountEligibilityWithURL
+	switchOneFn                  = switchOne
 	getIDEStatusFn        = process.GetIDEStatus
 	killIDEFn             = func() error { return process.KillForTarget(target.IDE) }
 	startIDEFn            = func() error { return process.StartForTarget(target.IDE) }
@@ -87,6 +88,7 @@ type listAccountJSON struct {
 	AuthState             string          `json:"auth_state"`
 	HealthStatus          string          `json:"health_status"`
 	StatusReason          string          `json:"status_reason,omitempty"`
+	ValidationURL         string          `json:"validation_url,omitempty"`
 	CooldownUntil         string          `json:"cooldown_until,omitempty"`
 	Status                string          `json:"status,omitempty"`
 	ActiveCLI             bool            `json:"active_cli"`
@@ -163,7 +165,7 @@ func computeOptimalAccountScore(a *db.Account, groupFilter string, activeCLIID s
 	if a.Status == "blocked" || a.Status == "paid_disabled" || a.Status == "reauth_required" {
 		return 6, 0, -900
 	}
-	if a.IsPending() || a.IsInCooldown() {
+	if a.Status == "validation_required" || a.IsPending() || a.IsInCooldown() {
 		return 5, 0, -800
 	}
 
@@ -406,6 +408,10 @@ func runListWithWriter(w io.Writer, asJSON bool, live bool) error {
 				tags = append(tags, "pending")
 			} else {
 				switch a.Status {
+				case "validation_required":
+					authState = "validation_required"
+					healthStatus = "validation_required"
+					tags = append(tags, "verify")
 				case "blocked":
 					authState = "blocked"
 					healthStatus = "blocked"
@@ -546,6 +552,7 @@ func runListWithWriter(w io.Writer, asJSON bool, live bool) error {
 				AuthState:             authState,
 				HealthStatus:          healthStatus,
 				StatusReason:          a.StatusReason,
+				ValidationURL:         a.ValidationURL,
 				CooldownUntil:         cooldownISO,
 				Status:                strings.Join(tags, ","),
 				ActiveCLI:             activeCLI,
@@ -610,6 +617,8 @@ func runListWithWriter(w io.Writer, asJSON bool, live bool) error {
 			tags = append(tags, "pending")
 		} else {
 			switch a.Status {
+			case "validation_required":
+				tags = append(tags, "verify")
 			case "blocked":
 				tags = append(tags, "blocked")
 			case "paid_disabled":
@@ -832,7 +841,13 @@ func switchAccountToTargetEx(ctx context.Context, out, errOut io.Writer, in io.R
 	if acc.IsPending() {
 		return fmt.Errorf("account %s is not logged in yet — run: anti login %s", acc.Email, acc.Email)
 	}
-	if acc.Status == "blocked" {
+	if acc.Status == "validation_required" {
+		reason := strings.TrimSpace(acc.StatusReason)
+		if reason == "" {
+			reason = "Google / Antigravity tarayıcı doğrulaması gerekiyor"
+		}
+		fmt.Fprintf(out, "⚠ Warning: %s requires account verification (%s)\n  Run: anti verify-account %s\n", acc.Email, reason, acc.Email)
+	} else if acc.Status == "blocked" {
 		reason := strings.TrimSpace(acc.StatusReason)
 		if reason == "" {
 			reason = "account blocked/restricted by Antigravity"
@@ -1092,23 +1107,29 @@ var validateCmd = &cobra.Command{
 				errCount++
 				continue
 			}
-			if validateEligibilityFn != nil {
-				eligSt, eligReason, _ := validateEligibilityFn(&accounts[i])
-				switch eligSt {
-				case "blocked":
-					_ = db.UpdateAccountStatus(accounts[i].Email, "blocked", eligReason)
-					cmd.Printf("✗ %s: BLOCKED — %s\n", accounts[i].Email, eligReason)
-					errCount++
-					continue
-				case "paid_disabled":
-					_ = db.UpdateAccountStatus(accounts[i].Email, "paid_disabled", eligReason)
-					cmd.Printf("⚠ %s: PAID DISABLED — %s\n", accounts[i].Email, eligReason)
-					valid++
-					continue
-				case "active":
-					if accounts[i].Status != "" && accounts[i].Status != "active" {
-						_ = db.UpdateAccountStatus(accounts[i].Email, "active", "")
-					}
+			eligSt, eligReason, eligValURL, _ := checkEligibilityForValidate(&accounts[i])
+			switch eligSt {
+			case "validation_required":
+				_ = db.UpdateAccountStatusWithURL(accounts[i].Email, "validation_required", eligReason, eligValURL)
+				cmd.Printf("⚠ %s: VALIDATION REQUIRED — %s\n", accounts[i].Email, eligReason)
+				if eligValURL != "" {
+					cmd.Printf("  → Verify in browser: anti verify-account %s\n", accounts[i].Email)
+				}
+				valid++
+				continue
+			case "blocked":
+				_ = db.UpdateAccountStatus(accounts[i].Email, "blocked", eligReason)
+				cmd.Printf("✗ %s: BLOCKED — %s\n", accounts[i].Email, eligReason)
+				errCount++
+				continue
+			case "paid_disabled":
+				_ = db.UpdateAccountStatus(accounts[i].Email, "paid_disabled", eligReason)
+				cmd.Printf("⚠ %s: PAID DISABLED — %s\n", accounts[i].Email, eligReason)
+				valid++
+				continue
+			case "active":
+				if accounts[i].Status != "" && accounts[i].Status != "active" {
+					_ = db.UpdateAccountStatus(accounts[i].Email, "active", "")
 				}
 			}
 			if r {

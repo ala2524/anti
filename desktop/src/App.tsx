@@ -10,7 +10,9 @@ import { Titlebar } from "@/components/Titlebar";
 import {
   INITIAL_TERMINAL_STATE,
   NAV_ITEMS,
+  buildGoogleServiceURL,
   findActiveTargetAccounts,
+  getAccountAuthState,
   sortAccounts,
   stripAnsi,
   type ConfirmOptions,
@@ -498,12 +500,80 @@ export default function App() {
     });
   }, [terminal.jobId, toast]);
 
+  const handleVerifyAccount = React.useCallback(
+    async (acc: AccountSummary) => {
+      setSelectedEmail(acc.email);
+      setActiveTab("accounts");
+      if (acc.validation_url) {
+        try {
+          await bridge.openExternalUrl(acc.validation_url, {
+            email: acc.email,
+            accountChooser: true,
+          });
+          toast({
+            title: "Tarayıcı doğrulaması açıldı",
+            description: `${acc.email} hesabı için onayı tamamladıktan sonra 'Kontrol Et' butonuna tıklayın.`,
+            variant: "success",
+            durationMs: 4500,
+          });
+          return;
+        } catch (err) {
+          toast({
+            title: "Doğrudan link açılamadı, CLI ile deneniyor",
+            description: err instanceof Error ? err.message : String(err),
+            variant: "warning",
+          });
+        }
+      }
+      await runCliCommand({
+        command: "verify-account",
+        args: [acc.email],
+        showOutputDrawer: false,
+        onDone: (code) => {
+          if (code === 0) {
+            void loadAccounts(false);
+          }
+        },
+      });
+    },
+    [loadAccounts, runCliCommand, toast],
+  );
+
+  const handleOpenGoogleService = React.useCallback(
+    async (email: string, service: "one" | "gemini") => {
+      const targetUrl = buildGoogleServiceURL(email, service);
+      const label = service === "one" ? "Google One" : "Gemini";
+      try {
+        await bridge.openExternalUrl(targetUrl);
+        toast({
+          title: `${label} tarayıcıda açıldı`,
+          description: `${email} (?authuser) — tarayıcıda oturumu açıksa doğrudan bu hesap görünür.`,
+          variant: "success",
+          durationMs: 3200,
+        });
+      } catch (err) {
+        toast({
+          title: `${label} açılamadı`,
+          description: err instanceof Error ? err.message : String(err),
+          variant: "destructive",
+        });
+      }
+    },
+    [toast],
+  );
+
   const handleFastSwitchCLI = React.useCallback(
     (email: string) => {
       const needsDeviceVerify = Boolean(
         info?.device_verification?.needs_verification,
       );
       const ideRunning = Boolean(appStatus?.running);
+      const targetAcc = accounts.find(
+        (a) => a.email.toLowerCase() === email.toLowerCase(),
+      );
+      const needsAccountValidation = Boolean(
+        targetAcc && getAccountAuthState(targetAcc) === "validation_required",
+      );
 
       const executeFastSwitch = (restartIDE: boolean) => {
         setSelectedEmail(email);
@@ -533,6 +603,22 @@ export default function App() {
           },
         });
       };
+
+      if (needsAccountValidation && targetAcc) {
+        setConfirmState({
+          title: "Bu Hesap İçin Tarayıcı Doğrulaması Gerekli",
+          description: `${email} hesabı Antigravity sunucusu tarafından "Onay Gerekli" olarak işaretlenmiş (${targetAcc.status_reason || "ilk kullanım / hesap doğrulaması"}). Geçişten önce doğru Google hesabıyla tarayıcı doğrulamasını tamamlamanız önerilir.`,
+          commandPreview: `anti verify-account ${email}`,
+          confirmLabel: "Tarayıcıda Doğrula",
+          secondaryLabel: ideRunning
+            ? "Yine de IDE Kapat & CLI Geç"
+            : "Yine de CLI'a Geç",
+          variant: "default",
+          onConfirm: () => handleVerifyAccount(targetAcc),
+          onSecondary: () => executeFastSwitch(ideRunning),
+        });
+        return;
+      }
 
       if (ideRunning) {
         const verifyNote = needsDeviceVerify
@@ -566,7 +652,9 @@ export default function App() {
       executeFastSwitch(false);
     },
     [
+      accounts,
       appStatus?.running,
+      handleVerifyAccount,
       info?.device_verification?.needs_verification,
       info?.device_verification?.reason,
       loadAccounts,
@@ -996,6 +1084,8 @@ export default function App() {
                 onSetTier={handleSetAccountTier}
                 onRegisterAccounts={handleRegisterAccounts}
                 onQuickLoginEmail={handleQuickLoginEmail}
+                onVerifyAccount={handleVerifyAccount}
+                onOpenGoogleService={handleOpenGoogleService}
                 sequentialLogin={sequentialLogin}
                 onStartSequentialLogin={handleStartSequentialLogin}
                 onCancelSequentialLogin={handleCancelSequentialLogin}

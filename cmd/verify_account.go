@@ -1,0 +1,115 @@
+package cmd
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/spf13/cobra"
+	"github.com/ala2524/anti/internal/api"
+	"github.com/ala2524/anti/internal/db"
+)
+
+var (
+	verifyAccountNoOpen bool
+	verifyAccountCheck  bool
+	openBrowserURLFn    = api.OpenBrowserURL
+)
+
+func init() {
+	verifyAccountCmd.Flags().BoolVar(&verifyAccountNoOpen, "no-open", false, "Print the targeted AccountChooser URL without opening the browser")
+	verifyAccountCmd.Flags().BoolVar(&verifyAccountCheck, "check", false, "Only check live eligibility status without opening browser verification")
+	RootCmd.AddCommand(verifyAccountCmd)
+}
+
+var verifyAccountCmd = &cobra.Command{
+	Use:               "verify-account <email|alias>",
+	Aliases:           []string{"verify-url"},
+	Short:             "Check or open browser verification for an account needing first-time/Antigravity approval",
+	Args:              cobra.ExactArgs(1),
+	ValidArgsFunction: completeAccountsAndAliases,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		noOpen := verifyAccountNoOpen
+		if v, err := cmd.Flags().GetBool("no-open"); err == nil {
+			noOpen = v
+		}
+		checkOnly := verifyAccountCheck
+		if v, err := cmd.Flags().GetBool("check"); err == nil {
+			checkOnly = v
+		}
+
+		acc, err := findAccount(args[0])
+		if err != nil {
+			return err
+		}
+		out := cmd.OutOrStdout()
+		if acc.IsPending() {
+			return fmt.Errorf("account %s is not logged in yet — run: anti login %s", acc.Email, acc.Email)
+		}
+		if acc.Token == nil {
+			return fmt.Errorf("could not decrypt token for %s", acc.Email)
+		}
+		if db.IsTokenExpired(acc.Token) {
+			if _, _, err := api.ValidateAccount(acc); err != nil {
+				return fmt.Errorf("refresh token before verification check: %w", err)
+			}
+		}
+
+		eligSt, eligReason, eligValURL, eligErr := checkEligibilityForValidate(acc)
+		switch eligSt {
+		case "validation_required":
+			if eligValURL == "" {
+				eligValURL = strings.TrimSpace(acc.ValidationURL)
+			}
+			_ = db.UpdateAccountStatusWithURL(acc.Email, "validation_required", eligReason, eligValURL)
+			fmt.Fprintf(out, "⚠ %s: %s\n", acc.Email, eligReason)
+			if eligValURL == "" {
+				fmt.Fprintf(out, "→ Bu hesap için sunucu henüz özel bir doğrulama linki vermedi.\n")
+				fmt.Fprintf(out, "→ Bilgisayar doğrulaması için: anti verify-device\n")
+				return nil
+			}
+			targetedURL := api.BuildAccountChooserURL(acc.Email, eligValURL)
+			fmt.Fprintf(out, "→ Doğrulama adresi (hedef hesap: %s):\n  %s\n", acc.Email, targetedURL)
+			if checkOnly || noOpen {
+				return nil
+			}
+			if err := openBrowserURLFn(targetedURL); err != nil {
+				return fmt.Errorf("open verification URL in browser: %w", err)
+			}
+			fmt.Fprintf(out, "✓ Tarayıcı açıldı. Doğrulamayı tamamladıktan sonra `anti refresh %s` veya `anti validate` çalıştırın.\n", acc.Email)
+			return nil
+		case "blocked":
+			_ = db.UpdateAccountStatus(acc.Email, "blocked", eligReason)
+			return fmt.Errorf("account %s is blocked: %s", acc.Email, eligReason)
+		case "reauth_required":
+			_ = db.UpdateAccountStatus(acc.Email, "reauth_required", eligReason)
+			return fmt.Errorf("account %s requires OAuth re-login (`anti login %s`): %s", acc.Email, acc.Email, eligReason)
+		case "paid_disabled":
+			_ = db.UpdateAccountStatus(acc.Email, "paid_disabled", eligReason)
+			fmt.Fprintf(out, "⚠ %s: %s\n", acc.Email, eligReason)
+			return nil
+		case "active":
+			if acc.Status != "" && acc.Status != "active" {
+				_ = db.UpdateAccountStatus(acc.Email, "active", "")
+			}
+			fmt.Fprintf(out, "✓ %s doğrulandı ve kullanıma hazır (ek hesap onayı gerekmiyor).\n", acc.Email)
+			return nil
+		default:
+			if eligErr != nil {
+				return eligErr
+			}
+			fmt.Fprintf(out, "○ %s durumu kontrol edilemedi.\n", acc.Email)
+			return nil
+		}
+	},
+}
+
+func checkEligibilityForValidate(acc *db.Account) (status, reason, validationURL string, err error) {
+	if validateEligibilityFn != nil {
+		st, rsn, e := validateEligibilityFn(acc)
+		return st, rsn, api.ExtractHTTPURL(rsn), e
+	}
+	if validateEligibilityWithURLFn != nil {
+		return validateEligibilityWithURLFn(acc)
+	}
+	return "", "", "", nil
+}

@@ -1,4 +1,4 @@
-import { Ban, CreditCard, Eye, RefreshCw, ShieldAlert } from "lucide-react";
+import { Ban, CreditCard, Eye, Globe, RefreshCw, ShieldAlert } from "lucide-react";
 import { getAccountAuthState, getTierMeta } from "@/components/shared";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -22,17 +22,20 @@ export function AccountAlertsBanner({
 }: AccountAlertsBannerProps) {
   const flagged = accounts.filter((acc) => {
     const st = getAccountAuthState(acc);
-    return st === "blocked" || st === "paid_disabled";
+    return st === "blocked" || st === "paid_disabled" || st === "validation_required";
   });
 
   if (flagged.length === 0) {
     return null;
   }
 
+  const validationCount = flagged.filter(
+    (a) => getAccountAuthState(a) === "validation_required",
+  ).length;
   const blockedCount = flagged.filter(
     (a) => getAccountAuthState(a) === "blocked",
   ).length;
-  const paidOffCount = flagged.length - blockedCount;
+  const paidOffCount = flagged.length - blockedCount - validationCount;
 
   return (
     <div className="rounded-lg border border-destructive/50 bg-destructive/10 px-3.5 py-3 text-xs">
@@ -41,9 +44,14 @@ export function AccountAlertsBanner({
           <ShieldAlert className="h-4 w-4 shrink-0 text-destructive" />
           <p className="font-semibold text-foreground">
             Öncelikli Hesap Uyarısı:{" "}
-            {blockedCount > 0 ? `${blockedCount} bloke` : ""}
-            {blockedCount > 0 && paidOffCount > 0 ? " · " : ""}
-            {paidOffCount > 0 ? `${paidOffCount} paid özelliği kapanmış` : ""} hesap
+            {[
+              validationCount > 0 ? `${validationCount} onay gerekli` : "",
+              blockedCount > 0 ? `${blockedCount} bloke` : "",
+              paidOffCount > 0 ? `${paidOffCount} paid özelliği kapanmış` : "",
+            ]
+              .filter(Boolean)
+              .join(" · ")}{" "}
+            hesap
           </p>
         </div>
         <span className="text-[11px] text-muted-foreground">
@@ -55,6 +63,7 @@ export function AccountAlertsBanner({
         {flagged.map((acc) => {
           const authState = getAccountAuthState(acc);
           const isBlocked = authState === "blocked";
+          const isValidation = authState === "validation_required";
           const tMeta = getTierMeta(acc.tier);
 
           return (
@@ -73,10 +82,18 @@ export function AccountAlertsBanner({
                   >
                     {isBlocked ? (
                       <Ban className="h-2.5 w-2.5" />
+                    ) : isValidation ? (
+                      <Globe className="h-2.5 w-2.5" />
                     ) : (
                       <CreditCard className="h-2.5 w-2.5" />
                     )}
-                    <span>{isBlocked ? "BLOKE / YASAKLI" : "PAID KAPANDI"}</span>
+                    <span>
+                      {isBlocked
+                        ? "BLOKE / YASAKLI"
+                        : isValidation
+                          ? "ONAY GEREKLİ"
+                          : "PAID KAPANDI"}
+                    </span>
                   </Badge>
                   {tMeta ? (
                     <span
@@ -101,7 +118,7 @@ export function AccountAlertsBanner({
               </div>
 
               <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                {!isBlocked && acc.tier !== "free" ? (
+                {!isBlocked && !isValidation && acc.tier !== "free" ? (
                   <Button
                     type="button"
                     size="sm"

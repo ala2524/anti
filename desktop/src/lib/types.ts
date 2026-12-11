@@ -119,12 +119,14 @@ export type AccountTier = "ultra" | "pro" | "student" | "plus" | "free" | "";
 export type AccountAuthState =
   | "logged_in"
   | "pending_login"
+  | "validation_required"
   | "reauth_required"
   | "blocked"
   | "paid_disabled";
 
 export type AccountHealthStatus =
   | "healthy"
+  | "validation_required"
   | "blocked"
   | "paid_disabled"
   | "reauth_required"
@@ -141,6 +143,7 @@ export interface AccountSummary {
   auth_state?: AccountAuthState;
   health_status?: AccountHealthStatus;
   status_reason?: string;
+  validation_url?: string;
   cooldown_until?: string;
   status?: string;
   active_cli?: boolean;

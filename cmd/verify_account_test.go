@@ -1,0 +1,101 @@
+package cmd
+
+import (
+	"bytes"
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ala2524/anti/internal/db"
+	"github.com/ala2524/anti/internal/process"
+	"github.com/ala2524/anti/internal/target"
+)
+
+func TestVerifyAccountCommandAndSwitchWarning(t *testing.T) {
+	isolateStoreEnv(t)
+
+	origEligFn := validateEligibilityFn
+	origEligURLFn := validateEligibilityWithURLFn
+	origOpenURLFn := openBrowserURLFn
+	origSwitchOne := switchOneFn
+	origGetIDE := getIDEStatusFn
+	t.Cleanup(func() {
+		validateEligibilityFn = origEligFn
+		validateEligibilityWithURLFn = origEligURLFn
+		openBrowserURLFn = origOpenURLFn
+		switchOneFn = origSwitchOne
+		getIDEStatusFn = origGetIDE
+	})
+
+	tok := &db.Token{
+		AccessToken:     "tok-1",
+		RefreshToken:    "ref-1",
+		ExpiryTimestamp: time.Now().Add(time.Hour).Unix(),
+	}
+	if err := db.UpsertAccount("verify@example.com", "Verify", "", tok, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	rawValURL := "https://accounts.google.com/signin/continue?sarp=1&token=xyz"
+	validateEligibilityFn = nil
+	validateEligibilityWithURLFn = func(a *db.Account) (string, string, string, error) {
+		return "validation_required", "Hesap için Google / Antigravity tarayıcı doğrulaması gerekiyor", rawValURL, nil
+	}
+
+	var openedURL string
+	openBrowserURLFn = func(u string) error {
+		openedURL = u
+		return nil
+	}
+
+	out, _, err := executeRootWithOutput(t, "", "verify-account", "verify@example.com")
+	if err != nil {
+		t.Fatalf("verify-account failed: %v (out=%q)", err, out)
+	}
+	if !strings.Contains(openedURL, "AccountChooser") || !strings.Contains(openedURL, "Email=verify%40example.com") {
+		t.Fatalf("expected AccountChooser targeted URL to open, got %q", openedURL)
+	}
+
+	// Verify DB persisted validation_required and ValidationURL
+	reloaded, err := db.FindAccount("verify@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Status != "validation_required" || reloaded.ValidationURL != rawValURL {
+		t.Fatalf("unexpected DB state: status=%q url=%q", reloaded.Status, reloaded.ValidationURL)
+	}
+
+	// Switch warns with verify-account hint when validation_required.
+	getIDEStatusFn = func() process.IDEAppStatus {
+		return process.IDEAppStatus{Running: false}
+	}
+	switchOneFn = func(acc *db.Account, tgt target.Target) error {
+		return nil
+	}
+	var swOut, swErr bytes.Buffer
+	err = switchAccountToTargetEx(context.Background(), &swOut, &swErr, strings.NewReader(""), reloaded, target.Agy, true, true, false)
+	if err != nil {
+		t.Fatalf("switchAccountToTargetEx failed: %v", err)
+	}
+	if !strings.Contains(swOut.String(), "anti verify-account verify@example.com") {
+		t.Fatalf("expected verify-account hint in switch output, got: %s", swOut.String())
+	}
+
+	// Once resolved, verify-account restores active status and skips opening browser.
+	openedURL = ""
+	validateEligibilityWithURLFn = func(a *db.Account) (string, string, string, error) {
+		return "active", "", "", nil
+	}
+	out2, _, err2 := executeRootWithOutput(t, "", "verify-account", "verify@example.com")
+	if err2 != nil {
+		t.Fatalf("verify-account active failed: %v (out=%q)", err2, out2)
+	}
+	if openedURL != "" {
+		t.Fatalf("did not expect browser open when account already active, got %q", openedURL)
+	}
+	recovered, _ := db.FindAccount("verify@example.com")
+	if recovered.Status != "active" || recovered.ValidationURL != "" {
+		t.Fatalf("expected active & cleared ValidationURL, got status=%q url=%q", recovered.Status, recovered.ValidationURL)
+	}
+}

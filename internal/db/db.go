@@ -66,14 +66,15 @@ type Quota struct {
 
 // Account is a cloud account row with optional decrypted fields.
 type Account struct {
-	ID           string
-	Provider     string
-	Email        string
-	Name         string
-	AvatarURL    string
+	ID            string
+	Provider      string
+	Email         string
+	Name          string
+	AvatarURL     string
 	Tier          string
 	Status        string
 	StatusReason  string
+	ValidationURL string
 	CooldownUntil int64
 	LastUsed      int64
 	CreatedAt     int64
@@ -187,6 +188,7 @@ func ensureSchema(dbPath string) error {
 			last_used INTEGER NOT NULL,
 			status TEXT DEFAULT 'active',
 			status_reason TEXT,
+			validation_url TEXT DEFAULT '',
 			is_active INTEGER DEFAULT 0,
 			proxy_url TEXT,
 			tier TEXT DEFAULT '',
@@ -242,6 +244,7 @@ func migrateAccountsSchema(conn *sql.DB) error {
 		{"last_used", "INTEGER DEFAULT 0"},
 		{"status", "TEXT DEFAULT 'active'"},
 		{"status_reason", "TEXT"},
+		{"validation_url", "TEXT DEFAULT ''"},
 		{"is_active", "INTEGER DEFAULT 0"},
 		{"proxy_url", "TEXT"},
 		{"tier", "TEXT DEFAULT ''"},
@@ -279,7 +282,7 @@ func ListAccounts() ([]Account, error) {
 	defer conn.Close()
 
 	rows, err := conn.Query(`SELECT id, provider, email, COALESCE(name,''), COALESCE(avatar_url,''), COALESCE(tier,''),
-		COALESCE(status,'active'), COALESCE(status_reason,''), COALESCE(cooldown_until,0),
+		COALESCE(status,'active'), COALESCE(status_reason,''), COALESCE(validation_url,''), COALESCE(cooldown_until,0),
 		COALESCE(last_used,0), COALESCE(created_at,0), COALESCE(is_active,0),
 		COALESCE(token_json,''), COALESCE(quota_json,'')
 		FROM accounts ORDER BY last_used DESC`)
@@ -295,7 +298,7 @@ func ListAccounts() ([]Account, error) {
 		var a Account
 		var active int
 		if err := rows.Scan(&a.ID, &a.Provider, &a.Email, &a.Name, &a.AvatarURL, &a.Tier,
-			&a.Status, &a.StatusReason, &a.CooldownUntil,
+			&a.Status, &a.StatusReason, &a.ValidationURL, &a.CooldownUntil,
 			&a.LastUsed, &a.CreatedAt, &active, &a.TokenJSON, &a.QuotaJSON); err != nil {
 			return nil, err
 		}
@@ -411,7 +414,7 @@ func UpsertAccount(email, name, avatar string, token *Token, quota *Quota) error
 	}
 	_, err = tx.Exec(`
 		UPDATE accounts SET email = ?, name = ?, avatar_url = ?, token_json = ?,
-			quota_json = COALESCE(NULLIF(?, ''), quota_json), last_used = ?, status = 'active', status_reason = '', cooldown_until = 0
+			quota_json = COALESCE(NULLIF(?, ''), quota_json), last_used = ?, status = 'active', status_reason = '', validation_url = '', cooldown_until = 0
 		WHERE id = ?`,
 		email, name, avatar, encToken, encQuota, now, existingID,
 	)
@@ -495,15 +498,26 @@ func AddPendingAccount(email, tier, name string) (bool, error) {
 }
 
 // UpdateAccountStatus updates account status and status_reason (case-insensitive email match).
+// Clears validation_url automatically when status transitions away from validation_required.
 func UpdateAccountStatus(email, status, reason string) error {
+	return UpdateAccountStatusWithURL(email, status, reason, "")
+}
+
+// UpdateAccountStatusWithURL updates account status, reason, and validation_url (case-insensitive email match).
+func UpdateAccountStatusWithURL(email, status, reason, validationURL string) error {
 	conn, _, err := openDB()
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
+	st := strings.TrimSpace(status)
+	valURL := strings.TrimSpace(validationURL)
+	if st != "validation_required" {
+		valURL = ""
+	}
 	res, err := conn.Exec(
-		`UPDATE accounts SET status = ?, status_reason = ? WHERE LOWER(email) = LOWER(?)`,
-		strings.TrimSpace(status), strings.TrimSpace(reason), strings.TrimSpace(email),
+		`UPDATE accounts SET status = ?, status_reason = ?, validation_url = ? WHERE LOWER(email) = LOWER(?)`,
+		st, strings.TrimSpace(reason), valURL, strings.TrimSpace(email),
 	)
 	if err != nil {
 		return err

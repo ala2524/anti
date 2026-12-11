@@ -142,6 +142,7 @@ function SidebarAccountCard({
   const isIde = Boolean(acc.active_ide || tags.includes("ide"));
   const authState = getAccountAuthState(acc);
   const isPending = authState === "pending_login";
+  const isValidation = authState === "validation_required";
   const isBlocked = authState === "blocked";
   const isPaidOff = authState === "paid_disabled";
   const isReauth = authState === "reauth_required";
@@ -242,6 +243,15 @@ function SidebarAccountCard({
                 IDE
               </Badge>
             ) : null}
+            {isValidation ? (
+              <Badge
+                variant="warning"
+                title={acc.status_reason || eff.reason}
+                className="h-4 px-1 text-[9px] uppercase"
+              >
+                Onay Gerekli
+              </Badge>
+            ) : null}
             {isBlocked ? (
               <Badge
                 variant="destructive"
@@ -272,6 +282,7 @@ function SidebarAccountCard({
             ) : null}
             {!isActiveSection &&
             !isPending &&
+            !isValidation &&
             !isBlocked &&
             !isPaidOff &&
             !isReauth &&
@@ -284,7 +295,7 @@ function SidebarAccountCard({
                 #1 Önerilen
               </Badge>
             ) : null}
-            {!isPending && !isBlocked && !isPaidOff && !isReauth && isExpired ? (
+            {!isPending && !isValidation && !isBlocked && !isPaidOff && !isReauth && isExpired ? (
               <span
                 title="1 saatlik erişim bileti beklemede; geçiş veya yenilemede refresh_token ile otomatik yenilenir"
                 className="sr-only"

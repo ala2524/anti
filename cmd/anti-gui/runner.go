@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ala2524/anti/internal/api"
 	"github.com/ala2524/anti/internal/device"
 	"github.com/ala2524/anti/internal/process"
 	"github.com/ala2524/anti/internal/target"
@@ -205,6 +207,7 @@ type App struct {
 	ideStopFn       func() error
 	ideWaitStartFn  func(time.Duration) process.IDEAppStatus
 	deviceCheckFn   func(context.Context) device.Status
+	openBrowserFn   func(string) error
 
 	autoShutdown    bool
 	disconnectGrace time.Duration
@@ -691,6 +694,7 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/jobs/{id}/stream", a.handleJobStream)
 	mux.HandleFunc("POST /api/jobs/{id}/stop", a.handleJobStop)
 	mux.HandleFunc("POST /api/open-folder", a.handleOpenFolder)
+	mux.HandleFunc("POST /api/open-url", a.handleOpenURL)
 	mux.HandleFunc("GET /api/config", a.handleConfig)
 	mux.HandleFunc("POST /api/config", a.handleConfig)
 	mux.HandleFunc("POST /api/install-path", a.handleInstallPath)
@@ -1288,6 +1292,53 @@ func (a *App) handleOpenFolder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"opened": targetDir})
+}
+
+func isAllowedExternalGoogleURL(raw string) (*url.URL, bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || !strings.EqualFold(u.Scheme, "https") {
+		return nil, false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" {
+		return nil, false
+	}
+	for _, allowed := range []string{"google.com", "antigravity.dev", "antigravity.google"} {
+		if host == allowed || strings.HasSuffix(host, "."+allowed) {
+			return u, true
+		}
+	}
+	return nil, false
+}
+
+func (a *App) handleOpenURL(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		URL            string `json:"url"`
+		Email          string `json:"email,omitempty"`
+		AccountChooser bool   `json:"account_chooser,omitempty"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
+		return
+	}
+	parsed, ok := isAllowedExternalGoogleURL(body.URL)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "yalnızca güvenilir Google / Antigravity HTTPS adresleri açılabilir")
+		return
+	}
+	finalURL := parsed.String()
+	if body.AccountChooser && strings.TrimSpace(body.Email) != "" {
+		finalURL = api.BuildAccountChooserURL(body.Email, finalURL)
+	}
+	opener := a.openBrowserFn
+	if opener == nil {
+		opener = api.OpenBrowserURL
+	}
+	if err := opener(finalURL); err != nil {
+		writeError(w, http.StatusInternalServerError, "tarayıcı açılamadı: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"opened": finalURL})
 }
 
 func (a *App) handleConfig(w http.ResponseWriter, r *http.Request) {
