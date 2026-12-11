@@ -246,6 +246,27 @@ export interface OpenFolderResponse {
   opened: string;
 }
 
+export interface BrowserProfileInfo {
+  browser_id: string;
+  browser_name: string;
+  profile_dir: string;
+  display_name: string;
+  email?: string;
+}
+
+export interface BrowserInfo {
+  id: string;
+  name: string;
+  executable_path: string;
+  supports_profile: boolean;
+  is_default?: boolean;
+  profiles: BrowserProfileInfo[];
+}
+
+export interface BrowsersResponse {
+  browsers: BrowserInfo[];
+}
+
 export interface StopJobResponse {
   stopped: boolean;
 }

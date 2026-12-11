@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ala2524/anti/internal/browser"
 	"github.com/ala2524/anti/internal/device"
 	"github.com/ala2524/anti/internal/process"
 )
@@ -767,5 +768,47 @@ func TestOpenURLEndpointAllowlistAndAccountChooser(t *testing.T) {
 	}
 	if len(opened) != 1 || !strings.Contains(opened[0], "AccountChooser") || !strings.Contains(opened[0], "Email=user%40example.com") {
 		t.Fatalf("unexpected opened URL: %v", opened)
+	}
+
+	// 3. GET /api/browsers and POST /api/open-url with browser + profile_dir.
+	var gotOpts browser.OpenOptions
+	var gotURL string
+	app2 := &App{
+		portableRootOverride: t.TempDir(),
+		jobs:                 make(map[string]*Job),
+		listBrowsersFn: func() []browser.BrowserInfo {
+			return []browser.BrowserInfo{{
+				ID: "chrome", Name: "Google Chrome", SupportsProfile: true,
+				Profiles: []browser.ProfileInfo{{BrowserID: "chrome", ProfileDir: "Profile 4", DisplayName: "Muro", Email: "muro@example.com"}},
+			}}
+		},
+		openBrowserWithOptsFn: func(u string, opts browser.OpenOptions) error {
+			gotURL = u
+			gotOpts = opts
+			return nil
+		},
+	}
+	mux2 := http.NewServeMux()
+	app2.registerRoutes(mux2)
+
+	brReq := httptest.NewRequest(http.MethodGet, "/api/browsers", nil)
+	brRec := httptest.NewRecorder()
+	mux2.ServeHTTP(brRec, brReq)
+	if brRec.Code != http.StatusOK || !strings.Contains(brRec.Body.String(), "muro@example.com") {
+		t.Fatalf("GET /api/browsers failed: code=%d body=%s", brRec.Code, brRec.Body.String())
+	}
+
+	profReq := httptest.NewRequest(
+		http.MethodPost,
+		"/api/open-url",
+		strings.NewReader(`{"url":"https://mail.google.com/","browser":"chrome","profile_dir":"Profile 4","auto_match_email":"muro@example.com"}`),
+	)
+	profRec := httptest.NewRecorder()
+	mux2.ServeHTTP(profRec, profReq)
+	if profRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/open-url with profile failed: code=%d body=%s", profRec.Code, profRec.Body.String())
+	}
+	if gotURL != "https://mail.google.com/" || gotOpts.Browser != "chrome" || gotOpts.ProfileDir != "Profile 4" {
+		t.Fatalf("unexpected open-url dispatch: url=%q opts=%+v", gotURL, gotOpts)
 	}
 }

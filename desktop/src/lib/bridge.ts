@@ -3,6 +3,7 @@ import type {
   AccountsResponse,
   AppControlAction,
   AppStatusResponse,
+  BrowsersResponse,
   CommandDetail,
   CommandsResponse,
   ConfigUpdateRequest,
@@ -73,6 +74,10 @@ export const bridge = {
 
   getDeviceStatus(): Promise<DeviceVerificationStatus> {
     return fetchJSON<DeviceVerificationStatus>("/api/device-status");
+  },
+
+  getBrowsers(): Promise<BrowsersResponse> {
+    return fetchJSON<BrowsersResponse>("/api/browsers");
   },
 
   getCommands(refresh = false): Promise<CommandsResponse> {
@@ -148,7 +153,14 @@ export const bridge = {
 
   openExternalUrl(
     url: string,
-    opts?: { email?: string; accountChooser?: boolean; incognito?: boolean },
+    opts?: {
+      email?: string;
+      accountChooser?: boolean;
+      browser?: string;
+      profileDir?: string;
+      autoMatchEmail?: string;
+      incognito?: boolean;
+    },
   ): Promise<{ opened: string }> {
     return fetchJSON<{ opened: string }>("/api/open-url", {
       method: "POST",
@@ -156,6 +168,9 @@ export const bridge = {
         url,
         email: opts?.email,
         account_chooser: opts?.accountChooser ?? false,
+        browser: opts?.browser,
+        profile_dir: opts?.profileDir,
+        auto_match_email: opts?.autoMatchEmail,
         incognito: opts?.incognito ?? false,
       }),
     });

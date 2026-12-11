@@ -7,7 +7,6 @@ import {
   ChevronUp,
   Copy,
   Download,
-  EyeOff,
   Loader2,
   LogIn,
   Power,
@@ -80,10 +79,9 @@ interface AccountsPageProps {
   onSetTier: (email: string, tier: AccountTier) => Promise<void>;
   onRegisterAccounts: (entries: RegisterAccountEntry[]) => Promise<void>;
   onQuickLoginEmail: (email: string) => void;
+  onOpenLoginDialog: (email?: string) => void;
   onVerifyAccount: (account: AccountSummary) => void;
   onOpenGoogleService: (email: string, service: "one" | "gemini") => void;
-  incognitoLogin: boolean;
-  onToggleIncognito: () => void;
   sequentialLogin: {
     active: boolean;
     currentEmail: string | null;
@@ -204,10 +202,9 @@ export function AccountsPage({
   onSetTier,
   onRegisterAccounts,
   onQuickLoginEmail,
+  onOpenLoginDialog,
   onVerifyAccount,
   onOpenGoogleService,
-  incognitoLogin,
-  onToggleIncognito,
   sequentialLogin,
   onStartSequentialLogin,
   onCancelSequentialLogin,
@@ -522,50 +519,15 @@ export function AccountsPage({
               <Button
                 size="sm"
                 disabled={runningCommand}
-                onClick={() =>
-                  runAndRefresh({
-                    command: "login",
-                    flags: incognitoLogin ? { incognito: true } : undefined,
-                    showOutputDrawer: false,
-                  })
-                }
+                onClick={() => onOpenLoginDialog("")}
                 className="gap-1.5"
               >
                 <LogIn className="h-3.5 w-3.5" />
-                <span>
-                  {incognitoLogin ? "Login (Gizli Pencere)" : "Login (Yeni Hesap)"}
-                </span>
+                <span>Login (Tarayıcı / Profil Seç)</span>
               </Button>
             </TooltipTrigger>
             <TooltipContent>
-              {incognitoLogin
-                ? "[Orta Risk] Chrome/Edge çoklu hesap (10 hesap) sınırına takılmamak için temiz Gizli Pencerede açar (anti login --incognito)"
-                : "[Orta Risk] Tarayıcı üzerinden Google OAuth girişi başlatır (anti login)"}
-            </TooltipContent>
-          </Tooltip>
-
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                type="button"
-                size="sm"
-                variant={incognitoLogin ? "secondary" : "outline"}
-                aria-pressed={incognitoLogin}
-                onClick={onToggleIncognito}
-                className={cn(
-                  "gap-1.5 px-2.5",
-                  incognitoLogin &&
-                    "border-primary/50 bg-primary/15 text-primary hover:bg-primary/20",
-                )}
-              >
-                <EyeOff className="h-3.5 w-3.5" />
-                <span className="text-[11px]">
-                  {incognitoLogin ? "Gizli Pencere Açık" : "Gizli Pencere"}
-                </span>
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent className="max-w-[260px]">
-              10+ Google hesabında oluşan &ldquo;çok fazla hesap açtınız&rdquo; hatasını aşmak için girişleri temiz Gizli / InPrivate pencerede açar (--incognito)
+              [Orta Risk] Chrome/Edge profilinizi otomatik eşleştirir veya 2 adımlı (Önce Mail → Sonra OAuth) giriş penceresini açar
             </TooltipContent>
           </Tooltip>
 
@@ -1005,7 +967,6 @@ export function AccountsPage({
           onQuickLoginEmail={onQuickLoginEmail}
           onVerifyAccount={onVerifyAccount}
           onOpenGoogleService={onOpenGoogleService}
-          incognitoLogin={incognitoLogin}
         />
       ) : null}
 

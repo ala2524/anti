@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/ala2524/anti/internal/api"
+	"github.com/ala2524/anti/internal/browser"
 	"github.com/ala2524/anti/internal/device"
 	"github.com/ala2524/anti/internal/process"
 	"github.com/ala2524/anti/internal/target"
@@ -205,9 +206,11 @@ type App struct {
 	ideStatusFn     func() process.IDEAppStatus
 	ideStartFn      func() error
 	ideStopFn       func() error
-	ideWaitStartFn  func(time.Duration) process.IDEAppStatus
-	deviceCheckFn   func(context.Context) device.Status
-	openBrowserFn   func(string) error
+	ideWaitStartFn        func(time.Duration) process.IDEAppStatus
+	deviceCheckFn         func(context.Context) device.Status
+	openBrowserFn         func(string) error
+	openBrowserWithOptsFn func(string, browser.OpenOptions) error
+	listBrowsersFn        func() []browser.BrowserInfo
 
 	autoShutdown    bool
 	disconnectGrace time.Duration
@@ -680,6 +683,7 @@ func (a *App) buildPortableFiles(root, dataDir string) []PortableFileInfo {
 
 func (a *App) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/info", a.handleInfo)
+	mux.HandleFunc("GET /api/browsers", a.handleBrowsers)
 	mux.HandleFunc("GET /api/device-status", a.handleDeviceStatus)
 	mux.HandleFunc("GET /api/commands", a.handleCommands)
 	mux.HandleFunc("GET /api/commands/{name}", a.handleCommandDetail)
@@ -1311,11 +1315,24 @@ func isAllowedExternalGoogleURL(raw string) (*url.URL, bool) {
 	return nil, false
 }
 
+func (a *App) handleBrowsers(w http.ResponseWriter, r *http.Request) {
+	fn := a.listBrowsersFn
+	if fn == nil {
+		fn = browser.ListBrowsersAndProfiles
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"browsers": fn(),
+	})
+}
+
 func (a *App) handleOpenURL(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		URL            string `json:"url"`
 		Email          string `json:"email,omitempty"`
 		AccountChooser bool   `json:"account_chooser,omitempty"`
+		Browser        string `json:"browser,omitempty"`
+		ProfileDir     string `json:"profile_dir,omitempty"`
+		AutoMatchEmail string `json:"auto_match_email,omitempty"`
 		Incognito      bool   `json:"incognito,omitempty"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&body); err != nil {
@@ -1331,6 +1348,33 @@ func (a *App) handleOpenURL(w http.ResponseWriter, r *http.Request) {
 	if body.AccountChooser && strings.TrimSpace(body.Email) != "" {
 		finalURL = api.BuildAccountChooserURL(body.Email, finalURL)
 	}
+
+	autoEmail := strings.TrimSpace(body.AutoMatchEmail)
+	if autoEmail == "" && strings.TrimSpace(body.Email) != "" {
+		autoEmail = strings.TrimSpace(body.Email)
+	}
+	useBrowserOpts := strings.TrimSpace(body.Browser) != "" ||
+		strings.TrimSpace(body.ProfileDir) != "" ||
+		autoEmail != ""
+
+	if useBrowserOpts && a.openBrowserFn == nil {
+		opener := a.openBrowserWithOptsFn
+		if opener == nil {
+			opener = api.OpenBrowserWithOptions
+		}
+		if err := opener(finalURL, browser.OpenOptions{
+			Browser:        body.Browser,
+			ProfileDir:     body.ProfileDir,
+			AutoMatchEmail: autoEmail,
+			Incognito:      body.Incognito,
+		}); err != nil {
+			writeError(w, http.StatusInternalServerError, "tarayıcı açılamadı: "+err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"opened": finalURL})
+		return
+	}
+
 	opener := a.openBrowserFn
 	if opener == nil {
 		if body.Incognito {

@@ -6,6 +6,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/ala2524/anti/internal/api"
+	"github.com/ala2524/anti/internal/browser"
 	"github.com/ala2524/anti/internal/db"
 )
 
@@ -13,14 +14,19 @@ var (
 	verifyAccountNoOpen    bool
 	verifyAccountCheck     bool
 	verifyAccountIncognito bool
+	verifyAccountBrowser   string
+	verifyAccountProfile   string
 	openBrowserURLFn       = api.OpenBrowserURL
 	openBrowserIncognitoFn = api.OpenBrowserIncognitoURL
+	openBrowserOptsFn      = api.OpenBrowserWithOptions
 )
 
 func init() {
 	verifyAccountCmd.Flags().BoolVar(&verifyAccountNoOpen, "no-open", false, "Print the targeted AccountChooser URL without opening the browser")
 	verifyAccountCmd.Flags().BoolVar(&verifyAccountCheck, "check", false, "Only check live eligibility status without opening browser verification")
-	verifyAccountCmd.Flags().BoolVar(&verifyAccountIncognito, "incognito", false, "Open verification URL in a clean Incognito/InPrivate browser window")
+	verifyAccountCmd.Flags().BoolVar(&verifyAccountIncognito, "incognito", false, "Open verification URL in an Incognito/InPrivate browser window")
+	verifyAccountCmd.Flags().StringVar(&verifyAccountBrowser, "browser", "", "Target browser (auto|chrome|edge|brave|firefox|default)")
+	verifyAccountCmd.Flags().StringVar(&verifyAccountProfile, "profile", "", "Target Chromium profile directory (e.g. Default, 'Profile 4')")
 	RootCmd.AddCommand(verifyAccountCmd)
 }
 
@@ -43,6 +49,18 @@ var verifyAccountCmd = &cobra.Command{
 		if f := cmd.Flags().Lookup("incognito"); f != nil && f.Changed {
 			if v, err := cmd.Flags().GetBool("incognito"); err == nil {
 				incognitoVal = v
+			}
+		}
+		browserVal := verifyAccountBrowser
+		if f := cmd.Flags().Lookup("browser"); f != nil && f.Changed {
+			if v, err := cmd.Flags().GetString("browser"); err == nil {
+				browserVal = strings.TrimSpace(v)
+			}
+		}
+		profileVal := verifyAccountProfile
+		if f := cmd.Flags().Lookup("profile"); f != nil && f.Changed {
+			if v, err := cmd.Flags().GetString("profile"); err == nil {
+				profileVal = strings.TrimSpace(v)
 			}
 		}
 
@@ -81,12 +99,21 @@ var verifyAccountCmd = &cobra.Command{
 			if checkOnly || noOpen {
 				return nil
 			}
-			openFn := openBrowserURLFn
-			if incognitoVal {
-				openFn = openBrowserIncognitoFn
+			var openErr error
+			if browserVal != "" || profileVal != "" {
+				openErr = openBrowserOptsFn(targetedURL, browser.OpenOptions{
+					Browser:        browserVal,
+					ProfileDir:     profileVal,
+					AutoMatchEmail: acc.Email,
+					Incognito:      incognitoVal,
+				})
+			} else if incognitoVal {
+				openErr = openBrowserIncognitoFn(targetedURL)
+			} else {
+				openErr = openBrowserURLFn(targetedURL)
 			}
-			if err := openFn(targetedURL); err != nil {
-				return fmt.Errorf("open verification URL in browser: %w", err)
+			if openErr != nil {
+				return fmt.Errorf("open verification URL in browser: %w", openErr)
 			}
 			fmt.Fprintf(out, "✓ Tarayıcı açıldı. Doğrulamayı tamamladıktan sonra `anti refresh %s` veya `anti validate` çalıştırın.\n", acc.Email)
 			return nil

@@ -202,4 +202,34 @@ func TestLoginIncognitoFlag(t *testing.T) {
 	if !gotOpts.Incognito || gotOpts.LoginHint != "muro@example.com" {
 		t.Fatalf("unexpected LoginOptions: %+v", gotOpts)
 	}
+
+	// Reset flags and test --browser, --profile, --no-open
+	loginIncognito = false
+	if f := loginCmd.Flags().Lookup("incognito"); f != nil {
+		f.Changed = false
+		_ = f.Value.Set("false")
+	}
+	t.Cleanup(func() {
+		loginBrowser = ""
+		loginProfile = ""
+		loginNoOpen = false
+		for _, name := range []string{"browser", "profile", "no-open"} {
+			if f := loginCmd.Flags().Lookup(name); f != nil {
+				f.Changed = false
+				if name == "no-open" {
+					_ = f.Value.Set("false")
+				} else {
+					_ = f.Value.Set("")
+				}
+			}
+		}
+	})
+
+	out2, _, err2 := executeRootWithOutput(t, "", "login", "muro@example.com", "--browser", "chrome", "--profile", "Profile 4", "--no-open")
+	if err2 != nil {
+		t.Fatalf("login --browser/--profile/--no-open failed: %v (out=%q)", err2, out2)
+	}
+	if gotOpts.Browser != "chrome" || gotOpts.ProfileDir != "Profile 4" || !gotOpts.NoOpen || gotOpts.Incognito {
+		t.Fatalf("unexpected browser/profile LoginOptions: %+v", gotOpts)
+	}
 }

@@ -1,5 +1,9 @@
 import * as React from "react";
 import { AnimatePresence, motion } from "framer-motion";
+import {
+  BrowserLoginDialog,
+  type BrowserLoginLaunchOptions,
+} from "@/components/BrowserLoginDialog";
 import { CommandPalette } from "@/components/CommandPalette";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { DeviceVerifyBanner } from "@/components/DeviceVerifyBanner";
@@ -32,6 +36,7 @@ import type {
   AccountTier,
   AppControlAction,
   AppStatusResponse,
+  BrowserInfo,
   CommandSpec,
   InfoResponse,
   RegisterAccountEntry,
@@ -55,8 +60,12 @@ export default function App() {
   const [accountsError, setAccountsError] = React.useState<string | null>(null);
   const [selectedEmail, setSelectedEmail] = React.useState<string | null>(null);
   const [sortMode, setSortMode] = React.useState<AccountSortMode>("recommended");
-  const [incognitoLogin, setIncognitoLogin] = React.useState(false);
-  const autoIncognitoInitRef = React.useRef(false);
+  const [browsers, setBrowsers] = React.useState<BrowserInfo[]>([]);
+  const [loadingBrowsers, setLoadingBrowsers] = React.useState(false);
+  const [loginDialog, setLoginDialog] = React.useState<{
+    open: boolean;
+    email: string;
+  }>({ open: false, email: "" });
 
   const [appStatus, setAppStatus] = React.useState<AppStatusResponse | null>(null);
   const [appBusy, setAppBusy] = React.useState(false);
@@ -125,15 +134,6 @@ export default function App() {
       const list = res.accounts ?? [];
       setAccounts(list);
       setAccountsError(res.error ? res.error : null);
-      if (!autoIncognitoInitRef.current && list.length > 0) {
-        autoIncognitoInitRef.current = true;
-        const loggedCount = list.filter(
-          (a) => getAccountAuthState(a) !== "pending_login",
-        ).length;
-        if (loggedCount >= 9) {
-          setIncognitoLogin(true);
-        }
-      }
       setSelectedEmail((prev) => {
         if (prev && list.some((a) => a.email === prev)) {
           return prev;
@@ -192,6 +192,18 @@ export default function App() {
     [toast],
   );
 
+  const loadBrowsers = React.useCallback(async () => {
+    setLoadingBrowsers(true);
+    try {
+      const res = await bridge.getBrowsers();
+      setBrowsers(res.browsers ?? []);
+    } catch {
+      // ignore if unsupported
+    } finally {
+      setLoadingBrowsers(false);
+    }
+  }, []);
+
   React.useEffect(() => {
     void loadInfo();
     void loadAccounts(false).then((res) => {
@@ -203,7 +215,8 @@ export default function App() {
     });
     void loadCommands(false);
     void loadAppStatus();
-  }, [loadAccounts, loadAppStatus, loadCommands, loadInfo]);
+    void loadBrowsers();
+  }, [loadAccounts, loadAppStatus, loadBrowsers, loadCommands, loadInfo]);
 
   // Keep a lightweight SSE lifecycle connection open so closing the OS window
   // automatically stops the background `anti-gui.exe` server after a short reload grace period.
@@ -585,11 +598,11 @@ export default function App() {
           await bridge.openExternalUrl(acc.validation_url, {
             email: acc.email,
             accountChooser: true,
-            incognito: incognitoLogin,
+            autoMatchEmail: acc.email,
           });
           toast({
             title: "Tarayıcı doğrulaması açıldı",
-            description: `${acc.email} hesabı için onayı tamamladıktan sonra 'Kontrol Et' butonuna tıklayın.`,
+            description: `${acc.email} hesabı için eşleşen tarayıcı profilinde onayı tamamladıktan sonra 'Kontrol Et' butonuna tıklayın.`,
             variant: "success",
             durationMs: 4500,
           });
@@ -605,7 +618,7 @@ export default function App() {
       await runCliCommand({
         command: "verify-account",
         args: [acc.email],
-        flags: incognitoLogin ? { incognito: true } : undefined,
+        flags: { browser: "auto" },
         showOutputDrawer: false,
         onDone: (code) => {
           if (code === 0) {
@@ -614,7 +627,7 @@ export default function App() {
         },
       });
     },
-    [incognitoLogin, loadAccounts, runCliCommand, toast],
+    [loadAccounts, runCliCommand, toast],
   );
 
   const handleOpenGoogleService = React.useCallback(
@@ -622,10 +635,12 @@ export default function App() {
       const targetUrl = buildGoogleServiceURL(email, service);
       const label = service === "one" ? "Google One" : "Gemini";
       try {
-        await bridge.openExternalUrl(targetUrl);
+        await bridge.openExternalUrl(targetUrl, {
+          autoMatchEmail: email,
+        });
         toast({
           title: `${label} tarayıcıda açıldı`,
-          description: `${email} (?authuser) — tarayıcıda oturumu açıksa doğrudan bu hesap görünür.`,
+          description: `${email} için eşleşen tarayıcı profili ile açıldı.`,
           variant: "success",
           durationMs: 3200,
         });
@@ -787,15 +802,38 @@ export default function App() {
     [appStatus?.running, loadAccounts, loadInfo, runCliCommand],
   );
 
-  const handleQuickLoginEmail = React.useCallback(
-    (email: string) => {
+  const handleOpenLoginDialog = React.useCallback((email = "") => {
+    if (email) {
       setSelectedEmail(email);
+    }
+    setActiveTab("accounts");
+    setLoginDialog({ open: true, email });
+  }, []);
+
+  const handleStartBrowserLogin = React.useCallback(
+    (opts: BrowserLoginLaunchOptions) => {
+      if (opts.email) {
+        setSelectedEmail(opts.email);
+      }
       setActiveTab("accounts");
+      const flags: Record<string, unknown> = {};
+      if (opts.browser && opts.browser !== "auto") {
+        flags.browser = opts.browser;
+      }
+      if (opts.profileDir) {
+        flags.profile = opts.profileDir;
+      }
+      if (opts.noOpen) {
+        flags["no-open"] = true;
+      }
+      if (opts.incognito) {
+        flags.incognito = true;
+      }
       void runCliCommand({
         command: "login",
-        args: [email],
-        flags: incognitoLogin ? { incognito: true } : undefined,
-        showOutputDrawer: true,
+        args: opts.email ? [opts.email] : undefined,
+        flags: Object.keys(flags).length > 0 ? flags : undefined,
+        showOutputDrawer: false,
         onDone: (code) => {
           if (code === 0) {
             void loadAccounts();
@@ -803,7 +841,14 @@ export default function App() {
         },
       });
     },
-    [incognitoLogin, loadAccounts, runCliCommand],
+    [loadAccounts, runCliCommand],
+  );
+
+  const handleQuickLoginEmail = React.useCallback(
+    (email: string) => {
+      handleOpenLoginDialog(email);
+    },
+    [handleOpenLoginDialog],
   );
 
   const handleRegisterAccounts = React.useCallback(
@@ -878,7 +923,6 @@ export default function App() {
         void runCliCommand({
           command: "login",
           args: [email],
-          flags: incognitoLogin ? { incognito: true } : undefined,
           showOutputDrawer: true,
           onDone: (code) => {
             if (code === 0) {
@@ -894,7 +938,7 @@ export default function App() {
 
       runNext(0);
     },
-    [incognitoLogin, loadAccounts, runCliCommand, toast],
+    [loadAccounts, runCliCommand, toast],
   );
 
   const handleClearTerminal = React.useCallback(() => {
@@ -1269,10 +1313,9 @@ export default function App() {
                 onSetTier={handleSetAccountTier}
                 onRegisterAccounts={handleRegisterAccounts}
                 onQuickLoginEmail={handleQuickLoginEmail}
+                onOpenLoginDialog={handleOpenLoginDialog}
                 onVerifyAccount={handleVerifyAccount}
                 onOpenGoogleService={handleOpenGoogleService}
-                incognitoLogin={incognitoLogin}
-                onToggleIncognito={() => setIncognitoLogin((prev) => !prev)}
                 sequentialLogin={sequentialLogin}
                 onStartSequentialLogin={handleStartSequentialLogin}
                 onCancelSequentialLogin={handleCancelSequentialLogin}
@@ -1349,19 +1392,7 @@ export default function App() {
         onQuickLoginEmail={handleQuickLoginEmail}
         onRefreshAccounts={() => void loadAccounts(true)}
         onInstallPath={() => void handleInstallPath()}
-        onQuickLogin={() => {
-          setActiveTab("accounts");
-          void runCliCommand({
-            command: "login",
-            flags: incognitoLogin ? { incognito: true } : undefined,
-            showOutputDrawer: true,
-            onDone: (code) => {
-              if (code === 0) {
-                void loadAccounts();
-              }
-            },
-          });
-        }}
+        onQuickLogin={() => handleOpenLoginDialog("")}
         onOpenFolder={() => {
           void bridge.openFolder("data").catch((err) => {
             toast({
@@ -1371,6 +1402,18 @@ export default function App() {
             });
           });
         }}
+      />
+
+      <BrowserLoginDialog
+        open={loginDialog.open}
+        initialEmail={loginDialog.email}
+        browsers={browsers}
+        loadingBrowsers={loadingBrowsers}
+        terminal={terminal}
+        onRefreshBrowsers={() => void loadBrowsers()}
+        onOpenChange={(open) => setLoginDialog((prev) => ({ ...prev, open }))}
+        onStartLogin={handleStartBrowserLogin}
+        onStopJob={handleStopJob}
       />
 
       <ConfirmDialog

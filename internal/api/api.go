@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ala2524/anti/internal/browser"
 	"github.com/ala2524/anti/internal/db"
 )
 // BEGIN POLYMORPHIC ENCRYPTED CONSTANTS
@@ -248,6 +249,7 @@ var (
 	oauthTimeout           = 5 * time.Minute
 	browserOpenFn          = openBrowser
 	browserIncognitoOpenFn = openBrowserIncognito
+	browserOpenWithOptsFn  = browser.OpenURLWithTarget
 )
 
 // TokenResponse is a Google OAuth token response.
@@ -380,8 +382,11 @@ func generateOAuthState() (string, error) {
 
 // LoginOptions configures interactive Google OAuth login behavior.
 type LoginOptions struct {
-	LoginHint string
-	Incognito bool
+	LoginHint  string
+	Browser    string // "", "auto", "default", "chrome", "edge", "brave", "firefox"
+	ProfileDir string // e.g. "Default", "Profile 4"
+	NoOpen     bool   // start local callback server & emit URL without auto-launching browser
+	Incognito  bool
 }
 
 // LoginInteractive runs a local OAuth callback server, opens the browser, and returns tokens + profile.
@@ -493,10 +498,19 @@ func LoginInteractiveWithOptions(opts LoginOptions, onURL func(authURL string)) 
 	if onURL != nil {
 		onURL(authURL)
 	}
-	if opts.Incognito {
-		_ = browserIncognitoOpenFn(authURL)
-	} else {
-		_ = browserOpenFn(authURL)
+	if !opts.NoOpen {
+		if opts.Incognito && strings.TrimSpace(opts.Browser) == "" && strings.TrimSpace(opts.ProfileDir) == "" {
+			_ = browserIncognitoOpenFn(authURL)
+		} else if strings.TrimSpace(opts.Browser) != "" || strings.TrimSpace(opts.ProfileDir) != "" || strings.TrimSpace(opts.LoginHint) != "" {
+			_ = browserOpenWithOptsFn(authURL, browser.OpenOptions{
+				Browser:        opts.Browser,
+				ProfileDir:     opts.ProfileDir,
+				AutoMatchEmail: opts.LoginHint,
+				Incognito:      opts.Incognito,
+			})
+		} else {
+			_ = browserOpenFn(authURL)
+		}
 	}
 
 	timer := time.NewTimer(oauthTimeout)
@@ -1031,6 +1045,15 @@ func OpenBrowserIncognitoURL(rawURL string) error {
 		return fmt.Errorf("invalid browser URL")
 	}
 	return browserIncognitoOpenFn(clean)
+}
+
+// OpenBrowserWithOptions validates and opens an HTTP(S) URL using browser/profile selection.
+func OpenBrowserWithOptions(rawURL string, opts browser.OpenOptions) error {
+	clean, err := browser.ValidateHTTPURL(rawURL)
+	if err != nil {
+		return err
+	}
+	return browserOpenWithOptsFn(clean, opts)
 }
 
 // CheckAccountEligibilityWithURL checks whether an authenticated account requires browser validation,

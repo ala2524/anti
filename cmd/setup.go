@@ -6,6 +6,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/ala2524/anti/internal/api"
+	"github.com/ala2524/anti/internal/browser"
 	"github.com/ala2524/anti/internal/credstore"
 	"github.com/ala2524/anti/internal/db"
 	"github.com/ala2524/anti/internal/paths"
@@ -15,6 +16,9 @@ import (
 var (
 	loginEmailHint string
 	loginTierTag   string
+	loginBrowser   string
+	loginProfile   string
+	loginNoOpen    bool
 	loginIncognito bool
 
 	loginAndSaveWithHintFn    = api.LoginAndSaveWithHint
@@ -24,7 +28,10 @@ var (
 func init() {
 	loginCmd.Flags().StringVar(&loginEmailHint, "email", "", "Pre-fill Google login screen with this email (login_hint)")
 	loginCmd.Flags().StringVar(&loginTierTag, "tier", "", "Assign plan tier after login (ultra|pro|student|plus|free)")
-	loginCmd.Flags().BoolVar(&loginIncognito, "incognito", false, "Open Google OAuth in a clean Incognito/InPrivate browser window (bypasses Chrome 10-account limit)")
+	loginCmd.Flags().StringVar(&loginBrowser, "browser", "", "Target browser (auto|chrome|edge|brave|firefox|default)")
+	loginCmd.Flags().StringVar(&loginProfile, "profile", "", "Target Chromium profile directory (e.g. Default, 'Profile 4')")
+	loginCmd.Flags().BoolVar(&loginNoOpen, "no-open", false, "Start OAuth callback listener and print URL without auto-opening browser (for 2-step mail-first login)")
+	loginCmd.Flags().BoolVar(&loginIncognito, "incognito", false, "Open Google OAuth in an Incognito/InPrivate window (optional)")
 	RootCmd.AddCommand(initCmd)
 	RootCmd.AddCommand(loginCmd)
 	RootCmd.AddCommand(importIDECmd)
@@ -76,6 +83,24 @@ var loginCmd = &cobra.Command{
 		if v, err := cmd.Flags().GetString("tier"); err == nil {
 			tierTag = v
 		}
+		browserVal := loginBrowser
+		if f := cmd.Flags().Lookup("browser"); f != nil && f.Changed {
+			if v, err := cmd.Flags().GetString("browser"); err == nil {
+				browserVal = strings.TrimSpace(v)
+			}
+		}
+		profileVal := loginProfile
+		if f := cmd.Flags().Lookup("profile"); f != nil && f.Changed {
+			if v, err := cmd.Flags().GetString("profile"); err == nil {
+				profileVal = strings.TrimSpace(v)
+			}
+		}
+		noOpenVal := loginNoOpen
+		if f := cmd.Flags().Lookup("no-open"); f != nil && f.Changed {
+			if v, err := cmd.Flags().GetBool("no-open"); err == nil {
+				noOpenVal = v
+			}
+		}
 		incognitoVal := loginIncognito
 		if f := cmd.Flags().Lookup("incognito"); f != nil && f.Changed {
 			if v, err := cmd.Flags().GetBool("incognito"); err == nil {
@@ -87,7 +112,17 @@ var loginCmd = &cobra.Command{
 			return err
 		}
 
-		if incognitoVal {
+		if noOpenVal {
+			fmt.Println("Starting Google OAuth listener (manual / 2-step mode — browser will not auto-open)…")
+		} else if profileVal != "" {
+			fmt.Printf("Starting Google OAuth login in profile %q…\n", profileVal)
+		} else if emailHint != "" && !incognitoVal && browserVal != "default" {
+			if matched := browser.FindProfileByEmail(emailHint, browserVal); matched != nil {
+				fmt.Printf("Matched browser profile: %s (%s · %s)\n", matched.BrowserName, matched.ProfileDir, matched.Email)
+			} else {
+				fmt.Println("Starting Google OAuth login…")
+			}
+		} else if incognitoVal {
 			fmt.Println("Starting Google OAuth login in Incognito/InPrivate window…")
 		} else {
 			fmt.Println("Starting Google OAuth login…")
@@ -98,10 +133,13 @@ var loginCmd = &cobra.Command{
 			fmt.Println()
 		}
 		var acc *db.Account
-		if incognitoVal {
+		if incognitoVal || noOpenVal || browserVal != "" || profileVal != "" {
 			acc, err = loginAndSaveWithOptionsFn(api.LoginOptions{
-				LoginHint: emailHint,
-				Incognito: true,
+				LoginHint:  emailHint,
+				Browser:    browserVal,
+				ProfileDir: profileVal,
+				NoOpen:     noOpenVal,
+				Incognito:  incognitoVal,
 			}, onURL)
 		} else {
 			acc, err = loginAndSaveWithHintFn(emailHint, onURL)
