@@ -206,6 +206,7 @@ When Portable Mode or `--data-dir` is active, `anti` enforces strict isolation a
 `anti-gui.exe` is a pure-Go standalone desktop control panel (zero external runtime dependencies) with an embedded React + TypeScript + Tailwind UI that wraps `anti.exe`:
 
 - **Priority-ordered workflow** — `1. Kurulum & PATH` (one-click Windows User `PATH` setup & uninstall + portable folder controls), `2. Hesaplar & View Usage` (tier-sorted account list, live 5h & weekly usage/reset timers, 1-click CLI/IDE switch, passwordless account pool & sequential OAuth login), `3. Komut Merkezi` (dynamic `--help` buttons, parameter forms, live streaming terminal with Stop/Copy/Clear), and `4. Takma Ad & Yedek` (aliases + full `.zip` portable backup)
+- **Top-level `API Gateway` workspace tab** — switch between `Antigravity` and `API Gateway` from the titlebar to manage OpenAI Codex OAuth + multi-workspace (`ChatGPT-Account-ID`) connections, any OpenAI-compatible provider (`openai`, `openrouter`, `deepseek`, `groq`, `mistral`, `xai`, `together`, `ollama`, `lmstudio`, or custom `base_url`), controlled local `anti_sk_...` API keys, and the `127.0.0.1:20128/v1` proxy server
 - **Live Antigravity open/close sync** — monitors Antigravity IDE/2.0 process state every ~2s so manual open/close stays synchronized with GUI controls, and prompts before restarting an open IDE
 - **Safety guardrails & risk badges** — displays clear risk badges (`En Güvenli`, `Düşük Risk`, `Orta Risk`, `Orta-Yüksek Risk`), enforces 429 cooldowns & token reuse, and keeps opt-in `anti warmup` collapsed by default with `--delay >= 30s` pacing
 
@@ -261,6 +262,40 @@ Restarting IDE/desktop after `switch` is best-effort. Token injection still appl
 
 ---
 
+## Modular API Gateway (Codex OAuth + Workspaces + OpenAI-Compatible Providers)
+
+Alongside Antigravity (`agy` / IDE / Desktop 2.0), `anti` includes a localhost-only (`127.0.0.1:20128/v1`) OpenAI-compatible API Gateway with AES-256-GCM encrypted credential storage:
+
+```bash
+# 1. Connect OpenAI Codex via email + browser profile / incognito PKCE OAuth
+anti provider add-codex you@gmail.com
+anti provider workspaces you@gmail.com
+anti provider set-workspace you@gmail.com <workspace_id>
+
+# Or import an active ~/.codex/auth.json session
+anti provider import-codex-cli
+
+# 2. Or add any OpenAI-compatible provider (OpenAI, OpenRouter, DeepSeek, Groq, Ollama, LM Studio, custom)
+anti provider presets
+anti provider add openrouter --name work-or --api-key <key>
+anti provider add ollama --name local-ollama --models qwen2.5-coder
+anti provider test work-or
+
+# 3. Create controlled local API keys (`anti_sk_...`)
+anti key create --name cursor-work --mode pinned --connection you@gmail.com --rpm 20 --daily-limit 300 --min-quota 10
+anti key list
+anti key pause cursor-work
+
+# 4. Run the local OpenAI-compatible proxy (`/v1/models`, `/v1/chat/completions`, `/v1/responses`)
+anti proxy start --port 20128
+anti proxy test --key anti_sk_... --model codex/gpt-5.6-sol
+```
+
+- **Routing modes:** `pinned` (default — strictly pinned connection/workspace, no silent failover), `quota_aware`, `round_robin`, and `fallback` (priority-ordered failover across Codex and OpenAI-compatible providers on 429/overload cooldown).
+- **Safety guardrails:** single-flight mutex around rotating Codex refresh tokens, automatic 429/SSE-overload cooldowns, sliding-window RPM + UTC daily request limits, and metadata-only usage logs (`proxy_usage_logs`).
+
+---
+
 ## Command reference
 
 | Command | Description |
@@ -282,6 +317,9 @@ Restarting IDE/desktop after `switch` is best-effort. Token injection still appl
 | `auto-switch` | Best quota account (`--group`, `--prefer-tier`) |
 | `warmup` | Opt-in paced weekly cycle initializer (middle-high risk) |
 | `watch` | Live monitoring (`--interval >= 60`) |
+| `provider` | Manage Codex OAuth workspaces & OpenAI-compatible providers |
+| `key` | Create, pause, resume, revoke, and audit local `anti_sk_...` keys |
+| `proxy` | Run/inspect local `127.0.0.1:20128/v1` OpenAI-compatible gateway |
 | `version` | Print version, commit, and build date |
 | `help` | Help |
 

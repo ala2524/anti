@@ -14,9 +14,9 @@ Multi-account CLI (`anti`) and standalone pure-Go desktop GUI (`anti-gui`) for A
 
 ### Repository Map
 
-- `main.go`, `cmd/` — Cobra CLI entrypoints (`root.go`, `accounts.go`, `setup.go`, `verify_account.go`, `verify_device.go`, `warmup.go`, `extras.go`) and tests.
-- `cmd/anti-gui/` — Pure-Go desktop control panel (`runner.go`, `help_parser.go`, `path_env*.go`, `browser.go`) embedding compiled UI assets from `cmd/anti-gui/ui/`.
-- `internal/` — Core packages: `api` (OAuth/quota/usage), `browser` (Chromium profile/incognito launcher), `credstore` (OS keychain/Credential Manager), `crypto` (AES-256-GCM + `.mk`), `db` (SQLite + `state.vscdb` injection), `device`, `paths` (standard & portable isolation), `process`, `proto`, `target` (`agy|ide|all`), `version`, `aliases`.
+- `main.go`, `cmd/` — Cobra CLI entrypoints (`root.go`, `accounts.go`, `setup.go`, `verify_account.go`, `verify_device.go`, `warmup.go`, `extras.go`, `gateway.go`) and tests.
+- `cmd/anti-gui/` — Pure-Go desktop control panel (`runner.go`, `gateway_handlers.go`, `help_parser.go`, `path_env*.go`, `browser.go`) embedding compiled UI assets from `cmd/anti-gui/ui/`.
+- `internal/` — Core packages: `api` (OAuth/quota/usage), `apikey` (local `anti_sk_...` auth & RPM/daily policy), `browser` (Chromium profile/incognito launcher), `credstore` (OS keychain/Credential Manager), `crypto` (AES-256-GCM + `.mk`), `db` (SQLite + `state.vscdb` injection + `gateway_store.go`), `device`, `paths` (standard & portable isolation), `process`, `proto`, `provider` (pluggable `codex_oauth` + `openai_compat` adapters), `proxy` (`127.0.0.1:20128` OpenAI-compatible gateway + router), `target` (`agy|ide|all`), `version`, `aliases`.
 - `desktop/` — React 18 + TypeScript + Vite + Tailwind CSS source for `anti-gui`.
 - `scripts/build-release.ps1` — Windows `amd64` portable release packager.
 
