@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/ala2524/anti/internal/browser"
 )
 
 func saveAndRestoreHooks(t *testing.T) {
@@ -21,6 +23,7 @@ func saveAndRestoreHooks(t *testing.T) {
 	origSet := setSettingFn
 	origRun := runAgyLoginFn
 	origFP := machineFingerprintFn
+	origOpen := openVerifyURLFn
 
 	t.Cleanup(func() {
 		findAgyFn = origFind
@@ -31,6 +34,7 @@ func saveAndRestoreHooks(t *testing.T) {
 		setSettingFn = origSet
 		runAgyLoginFn = origRun
 		machineFingerprintFn = origFP
+		openVerifyURLFn = origOpen
 	})
 }
 
@@ -171,5 +175,45 @@ func TestHasAntigravityDeviceStateWithTempHome(t *testing.T) {
 	}
 	if !hasAntigravityDeviceState() {
 		t.Fatal("expected true when installation_id exists")
+	}
+}
+
+func TestRunInteractiveVerificationWithOptionsInterceptsURL(t *testing.T) {
+	saveAndRestoreHooks(t)
+
+	findAgyFn = func() string { return "C:\\agy\\agy.exe" }
+	checkAgyLoginStatusFn = func(context.Context, string) (bool, string) { return true, "Signed in" }
+	credStatusFn = func() (bool, string) { return true, "ok" }
+	machineFingerprintFn = func() string { return "abcd000011112222" }
+	setSettingFn = func(string, string) error { return nil }
+
+	var openedURL string
+	var openedTarget browser.OpenOptions
+	openVerifyURLFn = func(u string, tgt browser.OpenOptions) error {
+		openedURL = u
+		openedTarget = tgt
+		return nil
+	}
+
+	runAgyLoginFn = func(_ context.Context, _ string, stdout, _ io.Writer, _ io.Reader) error {
+		_, _ = io.WriteString(stdout, "Please open this URL in your browser:\nhttps://accounts.google.com/o/oauth2/v2/auth?client_id=abc&state=xyz\nWaiting...\n")
+		return nil
+	}
+
+	var out bytes.Buffer
+	opts := VerifyOptions{
+		Browser:        "chrome",
+		ProfileDir:     "Profile 28",
+		AutoMatchEmail: "muro@example.com",
+		Incognito:      true,
+	}
+	if err := RunInteractiveVerificationWithOptions(context.Background(), opts, &out, &out, nil); err != nil {
+		t.Fatalf("RunInteractiveVerificationWithOptions failed: %v", err)
+	}
+	if openedURL != "https://accounts.google.com/o/oauth2/v2/auth?client_id=abc&state=xyz" {
+		t.Fatalf("expected intercepted OAuth URL, got %q", openedURL)
+	}
+	if openedTarget.Browser != "chrome" || openedTarget.ProfileDir != "Profile 28" || openedTarget.AutoMatchEmail != "muro@example.com" || !openedTarget.Incognito {
+		t.Fatalf("unexpected browser.OpenTarget: %+v", openedTarget)
 	}
 }

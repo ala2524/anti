@@ -1,5 +1,6 @@
 import * as React from "react";
 import {
+  AlertTriangle,
   Check,
   CheckCircle2,
   Copy,
@@ -26,17 +27,27 @@ import { bridge } from "@/lib/bridge";
 import type { BrowserInfo, BrowserProfileInfo } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
+export type BrowserDialogPurpose = "login" | "verify_account" | "verify_device";
+
 export interface BrowserLoginLaunchOptions {
+  purpose: BrowserDialogPurpose;
   email: string;
   browser: string;
   profileDir: string;
   noOpen: boolean;
   incognito: boolean;
+  restartIDE?: boolean;
+  forceDevice?: boolean;
+  validationUrl?: string;
 }
 
 interface BrowserLoginDialogProps {
   open: boolean;
+  purpose?: BrowserDialogPurpose;
   initialEmail?: string;
+  validationUrl?: string;
+  forceDevice?: boolean;
+  ideRunning?: boolean;
   browsers: BrowserInfo[];
   loadingBrowsers?: boolean;
   terminal: TerminalJobState;
@@ -70,7 +81,11 @@ function findMatchingProfile(
     }
     return null;
   };
-  if (preferredBrowser && preferredBrowser !== "auto" && preferredBrowser !== "default") {
+  if (
+    preferredBrowser &&
+    preferredBrowser !== "auto" &&
+    preferredBrowser !== "default"
+  ) {
     const m = search(preferredBrowser);
     if (m) return m;
   }
@@ -79,7 +94,11 @@ function findMatchingProfile(
 
 export function BrowserLoginDialog({
   open,
+  purpose = "login",
   initialEmail = "",
+  validationUrl = "",
+  forceDevice = false,
+  ideRunning = false,
   browsers,
   loadingBrowsers = false,
   terminal,
@@ -93,26 +112,33 @@ export function BrowserLoginDialog({
   const [selectedProfile, setSelectedProfile] = React.useState<string>("");
   const [mode, setMode] = React.useState<LoginMode>("direct");
   const [incognito, setIncognito] = React.useState(false);
+  const [restartIDE, setRestartIDE] = React.useState(ideRunning);
   const [twoStepStarted, setTwoStepStarted] = React.useState(false);
   const [mailOpened, setMailOpened] = React.useState(false);
   const [copiedUrl, setCopiedUrl] = React.useState(false);
   const [actionError, setActionError] = React.useState<string | null>(null);
 
   const running = terminal.status === "running";
-  const oauthUrl = React.useMemo(() => {
+  const detectedUrlFromOutput = React.useMemo(() => {
     const m = (terminal.output || "").match(
-      /https:\/\/accounts\.google\.com\/o\/oauth2\/[^\s]+/,
+      /https:\/\/accounts\.google\.com\/[^\s]+/,
     );
     return m?.[0] ?? null;
   }, [terminal.output]);
 
-  // Reset state whenever dialog opens for a new email
+  const effectiveTargetUrl =
+    purpose === "verify_account"
+      ? validationUrl || detectedUrlFromOutput
+      : detectedUrlFromOutput;
+
+  // Reset state whenever dialog opens for a new email/purpose
   React.useEffect(() => {
     if (!open) {
       return;
     }
     setEmail(initialEmail);
     setIncognito(false);
+    setRestartIDE(ideRunning);
     setTwoStepStarted(false);
     setMailOpened(false);
     setCopiedUrl(false);
@@ -127,11 +153,12 @@ export function BrowserLoginDialog({
       const preferred = browsers[0]?.id ?? "auto";
       setSelectedBrowser(preferred);
       setSelectedProfile("");
-      setMode(initialEmail ? "two_step" : "direct");
+      setMode(
+        purpose !== "verify_device" && initialEmail ? "two_step" : "direct",
+      );
     }
-  }, [open, initialEmail, browsers]);
+  }, [open, initialEmail, purpose, ideRunning, browsers]);
 
-  // Auto-match profile when user edits email in dialog
   const matchedProfile = React.useMemo(
     () => findMatchingProfile(browsers, email, selectedBrowser),
     [browsers, email, selectedBrowser],
@@ -149,6 +176,7 @@ export function BrowserLoginDialog({
   React.useEffect(() => {
     if (
       open &&
+      purpose === "login" &&
       twoStepStarted &&
       terminal.status === "success" &&
       /(?:^|\s)login(?:\s|$)/i.test(terminal.commandLine)
@@ -156,7 +184,14 @@ export function BrowserLoginDialog({
       setTwoStepStarted(false);
       onOpenChange(false);
     }
-  }, [open, twoStepStarted, terminal.status, terminal.commandLine, onOpenChange]);
+  }, [
+    open,
+    purpose,
+    twoStepStarted,
+    terminal.status,
+    terminal.commandLine,
+    onOpenChange,
+  ]);
 
   const activeBrowserObj = React.useMemo(() => {
     if (selectedBrowser === "auto" || selectedBrowser === "default") {
@@ -179,11 +214,15 @@ export function BrowserLoginDialog({
   const handleDirectStart = () => {
     setActionError(null);
     onStartLogin({
+      purpose,
       email: email.trim(),
       browser: selectedBrowser,
       profileDir: selectedProfile,
       noOpen: false,
       incognito,
+      restartIDE: purpose === "verify_device" ? restartIDE : false,
+      forceDevice,
+      validationUrl,
     });
     onOpenChange(false);
   };
@@ -208,9 +247,20 @@ export function BrowserLoginDialog({
       return;
     }
 
-    if (!running || !oauthUrl) {
+    if (purpose === "login" && (!running || !effectiveTargetUrl)) {
       setTwoStepStarted(true);
       onStartLogin({
+        purpose: "login",
+        email: cleanEmail,
+        browser: selectedBrowser,
+        profileDir: selectedProfile,
+        noOpen: true,
+        incognito,
+      });
+    } else if (purpose === "verify_account" && !effectiveTargetUrl && !running) {
+      setTwoStepStarted(true);
+      onStartLogin({
+        purpose: "verify_account",
         email: cleanEmail,
         browser: selectedBrowser,
         profileDir: selectedProfile,
@@ -220,14 +270,20 @@ export function BrowserLoginDialog({
     }
   };
 
-  const handleStep2OpenOAuth = async () => {
-    if (!oauthUrl) {
-      setActionError("OAuth linki henüz hazır değil — önce Adım 1'i başlatın.");
+  const handleStep2OpenTarget = async () => {
+    if (!effectiveTargetUrl) {
+      setActionError(
+        purpose === "verify_account"
+          ? "Doğrulama linki henüz hazır değil — önce Adım 1'i başlatın."
+          : "OAuth linki henüz hazır değil — önce Adım 1'i başlatın.",
+      );
       return;
     }
     setActionError(null);
     try {
-      await bridge.openExternalUrl(oauthUrl, {
+      await bridge.openExternalUrl(effectiveTargetUrl, {
+        email: email.trim() || undefined,
+        accountChooser: purpose === "verify_account",
         browser: selectedBrowser === "auto" ? undefined : selectedBrowser,
         profileDir: selectedProfile || undefined,
         autoMatchEmail: email.trim() || undefined,
@@ -238,9 +294,9 @@ export function BrowserLoginDialog({
     }
   };
 
-  const handleCopyOAuth = async () => {
-    if (!oauthUrl) return;
-    const ok = await copyToClipboard(oauthUrl);
+  const handleCopyTarget = async () => {
+    if (!effectiveTargetUrl) return;
+    const ok = await copyToClipboard(effectiveTargetUrl);
     if (ok) {
       setCopiedUrl(true);
       window.setTimeout(() => setCopiedUrl(false), 1800);
@@ -252,6 +308,27 @@ export function BrowserLoginDialog({
     0,
   );
 
+  const dialogTitle =
+    purpose === "verify_account"
+      ? "Tarayıcı & Profil Seçerek Hesap Doğrulama"
+      : purpose === "verify_device"
+        ? "Tarayıcı & Profil Seçerek Cihaz Onayı (agy login)"
+        : "Tarayıcı & Profil Seçerek Google Girişi";
+
+  const dialogDesc =
+    purpose === "verify_account"
+      ? "Google / Antigravity hesap doğrulama sayfasını hesabın kendi Chrome/Edge profilinde veya 2 adımlı (önce mail girişi) olarak açın."
+      : purpose === "verify_device"
+        ? "Bu bilgisayarın ilk Antigravity CLI cihaz onayını (agy login) seçtiğiniz tarayıcı profilinde veya isteğe bağlı gizli pencerede tamamlayın."
+        : "Hesabın kendi Chrome/Edge profilinde normal modda açıldığında Google oturumu zaten güvende olduğu için şifre/çoklu hesap hatası oluşmaz.";
+
+  const directBtnLabel =
+    purpose === "verify_account"
+      ? "Profilde Doğrulamayı Aç"
+      : purpose === "verify_device"
+        ? "Cihaz Onayını Başlat (agy login)"
+        : "Profilde Giriş Başlat";
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-lg border-border bg-popover p-5">
@@ -262,7 +339,7 @@ export function BrowserLoginDialog({
                 <Globe className="h-4 w-4" />
               </div>
               <DialogTitle className="text-sm font-semibold">
-                Tarayıcı &amp; Profil Seçerek Google Girişi
+                {dialogTitle}
               </DialogTitle>
             </div>
             <Button
@@ -280,7 +357,7 @@ export function BrowserLoginDialog({
             </Button>
           </div>
           <DialogDescription className="text-xs leading-relaxed text-muted-foreground">
-            Hesabın kendi Chrome/Edge profilinde normal modda açıldığında Google oturumu zaten güvende olduğu için şifre/çoklu hesap hatası oluşmaz.
+            {dialogDesc}
           </DialogDescription>
         </DialogHeader>
 
@@ -292,7 +369,9 @@ export function BrowserLoginDialog({
                 htmlFor="browser-login-email"
                 className="font-medium text-foreground"
               >
-                Hedef E-posta (isteğe bağlı)
+                {purpose === "verify_device"
+                  ? "Profil Eşleştirme E-postası (isteğe bağlı)"
+                  : "Hedef E-posta (isteğe bağlı)"}
               </label>
               {matchedProfile ? (
                 <Badge
@@ -301,11 +380,15 @@ export function BrowserLoginDialog({
                 >
                   <CheckCircle2 className="h-3 w-3" />
                   <span>
-                    Otomatik Eşleşti: {matchedProfile.browser_name} ({matchedProfile.profile_dir})
+                    Otomatik Eşleşti: {matchedProfile.browser_name} (
+                    {matchedProfile.profile_dir})
                   </span>
                 </Badge>
               ) : email.trim() ? (
-                <Badge variant="outline" className="h-5 px-1.5 text-[10px] text-muted-foreground">
+                <Badge
+                  variant="outline"
+                  className="h-5 px-1.5 text-[10px] text-muted-foreground"
+                >
                   Eşleşen profil bulunamadı
                 </Badge>
               ) : null}
@@ -369,7 +452,10 @@ export function BrowserLoginDialog({
                     : "Profil seçimi yok"}
                 </option>
                 {availableProfiles.map((p) => (
-                  <option key={`${p.browser_id}-${p.profile_dir}`} value={p.profile_dir}>
+                  <option
+                    key={`${p.browser_id}-${p.profile_dir}`}
+                    value={p.profile_dir}
+                  >
                     {p.email
                       ? `${p.email} (${p.profile_dir})`
                       : `${p.display_name} (${p.profile_dir})`}
@@ -379,49 +465,81 @@ export function BrowserLoginDialog({
             </div>
           </div>
 
-          {/* Login Mode Selector */}
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <button
-              type="button"
-              onClick={() => setMode("direct")}
-              className={cn(
-                "rounded-lg border p-2.5 text-left transition-colors",
-                mode === "direct"
-                  ? "border-primary/70 bg-primary/10"
-                  : "border-border bg-surface-sunken/50 hover:border-border-strong",
-              )}
-            >
-              <div className="flex items-center gap-1.5 font-semibold text-foreground">
-                <ShieldCheck className="h-3.5 w-3.5 text-primary" />
-                <span>Tek Tıkla Profilde Giriş</span>
-              </div>
-              <p className="mt-1 text-[10.5px] leading-snug text-muted-foreground">
-                Profilde Google oturumu zaten açıksa doğrudan OAuth onay ekranını açar.
-              </p>
-            </button>
+          {/* Open Antigravity guard for verify_device */}
+          {purpose === "verify_device" && ideRunning ? (
+            <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-warning/45 bg-warning/10 p-2.5 text-[11px] text-foreground">
+              <input
+                type="checkbox"
+                checked={restartIDE}
+                onChange={(e) => setRestartIDE(e.target.checked)}
+                className="mt-0.5 h-3.5 w-3.5 shrink-0 rounded border-border accent-primary"
+              />
+              <span className="leading-snug">
+                <strong className="inline-flex items-center gap-1 text-warning">
+                  <AlertTriangle className="h-3 w-3" />
+                  Antigravity şu an açık:
+                </strong>{" "}
+                Kimlik çakışmasını önlemek için cihaz onayı öncesi kapatıp bitince otomatik yeniden aç (<code className="font-mono">--restart-ide</code>).
+              </span>
+            </label>
+          ) : null}
 
-            <button
-              type="button"
-              onClick={() => setMode("two_step")}
-              className={cn(
-                "rounded-lg border p-2.5 text-left transition-colors",
-                mode === "two_step"
-                  ? "border-primary/70 bg-primary/10"
-                  : "border-border bg-surface-sunken/50 hover:border-border-strong",
-              )}
-            >
-              <div className="flex items-center gap-1.5 font-semibold text-foreground">
-                <Mail className="h-3.5 w-3.5 text-warning" />
-                <span>2 Adımlı: Önce Mail → Onay</span>
-              </div>
-              <p className="mt-1 text-[10.5px] leading-snug text-muted-foreground">
-                Önce Gmail&apos;e normal giriş yapıp doğrulamayı geçin, sonra OAuth onayını açın.
-              </p>
-            </button>
-          </div>
+          {/* Mode Selector (for login & verify_account) */}
+          {purpose !== "verify_device" ? (
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={() => setMode("direct")}
+                className={cn(
+                  "rounded-lg border p-2.5 text-left transition-colors",
+                  mode === "direct"
+                    ? "border-primary/70 bg-primary/10"
+                    : "border-border bg-surface-sunken/50 hover:border-border-strong",
+                )}
+              >
+                <div className="flex items-center gap-1.5 font-semibold text-foreground">
+                  <ShieldCheck className="h-3.5 w-3.5 text-primary" />
+                  <span>
+                    {purpose === "verify_account"
+                      ? "Tek Tıkla Profilde Doğrula"
+                      : "Tek Tıkla Profilde Giriş"}
+                  </span>
+                </div>
+                <p className="mt-1 text-[10.5px] leading-snug text-muted-foreground">
+                  {purpose === "verify_account"
+                    ? "Profilde Google oturumu açıksa doğrulama ekranını doğrudan açar."
+                    : "Profilde Google oturumu zaten açıksa doğrudan OAuth onay ekranını açar."}
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setMode("two_step")}
+                className={cn(
+                  "rounded-lg border p-2.5 text-left transition-colors",
+                  mode === "two_step"
+                    ? "border-primary/70 bg-primary/10"
+                    : "border-border bg-surface-sunken/50 hover:border-border-strong",
+                )}
+              >
+                <div className="flex items-center gap-1.5 font-semibold text-foreground">
+                  <Mail className="h-3.5 w-3.5 text-warning" />
+                  <span>
+                    {purpose === "verify_account"
+                      ? "2 Adımlı: Önce Mail → Doğrula"
+                      : "2 Adımlı: Önce Mail → Onay"}
+                  </span>
+                </div>
+                <p className="mt-1 text-[10.5px] leading-snug text-muted-foreground">
+                  Önce Gmail&apos;e normal giriş yapıp doğrulamayı geçin, sonra{" "}
+                  {purpose === "verify_account" ? "doğrulama sayfasını" : "OAuth onayını"} açın.
+                </p>
+              </button>
+            </div>
+          ) : null}
 
           {/* 2-Step Guided Panel */}
-          {mode === "two_step" ? (
+          {purpose !== "verify_device" && mode === "two_step" ? (
             <div className="space-y-2.5 rounded-lg border border-warning/40 bg-warning/5 p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="space-y-0.5">
@@ -429,7 +547,9 @@ export function BrowserLoginDialog({
                     Adım 1: Seçilen profilde önce Gmail / Google girişi yapın
                   </p>
                   <p className="text-[10.5px] text-muted-foreground">
-                    Mail açılırken arka planda OAuth dinleyicisi hazır tutulur.
+                    {purpose === "verify_account"
+                      ? "Mail açılırken doğrulama adresi hazır tutulur."
+                      : "Mail açılırken arka planda OAuth dinleyicisi hazır tutulur."}
                   </p>
                 </div>
                 <Button
@@ -448,37 +568,43 @@ export function BrowserLoginDialog({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="space-y-0.5">
                     <p className="font-semibold text-foreground">
-                      Adım 2: Mail girişi bitince OAuth onayını açın
+                      {purpose === "verify_account"
+                        ? "Adım 2: Mail girişi bitince doğrulama sayfasını açın"
+                        : "Adım 2: Mail girişi bitince OAuth onayını açın"}
                     </p>
                     <p className="text-[10.5px] text-muted-foreground">
-                      {oauthUrl
-                        ? "OAuth linki hazır! Aynı profilde açın veya kopyalayıp yapıştırın."
+                      {effectiveTargetUrl
+                        ? "Link hazır! Aynı profilde açın veya kopyalayıp yapıştırın."
                         : twoStepStarted && running
-                          ? "OAuth linki hazırlanıyor…"
-                          : "Adım 1'e bastığınızda OAuth linki burada aktifleşir."}
+                          ? "Link hazırlanıyor…"
+                          : "Adım 1'e bastığınızda link burada aktifleşir."}
                     </p>
                   </div>
                   <div className="flex items-center gap-1.5">
                     <Button
                       type="button"
                       size="sm"
-                      disabled={!oauthUrl}
-                      onClick={() => void handleStep2OpenOAuth()}
+                      disabled={!effectiveTargetUrl}
+                      onClick={() => void handleStep2OpenTarget()}
                       className="h-7 gap-1.5 px-2.5 text-[11px]"
                     >
-                      {twoStepStarted && running && !oauthUrl ? (
+                      {twoStepStarted && running && !effectiveTargetUrl ? (
                         <Loader2 className="h-3 w-3 animate-spin" />
                       ) : (
                         <ExternalLink className="h-3 w-3" />
                       )}
-                      <span>2. OAuth Onayını Aç</span>
+                      <span>
+                        {purpose === "verify_account"
+                          ? "2. Doğrulamayı Aç"
+                          : "2. OAuth Onayını Aç"}
+                      </span>
                     </Button>
                     <Button
                       type="button"
                       size="sm"
                       variant="outline"
-                      disabled={!oauthUrl}
-                      onClick={() => void handleCopyOAuth()}
+                      disabled={!effectiveTargetUrl}
+                      onClick={() => void handleCopyTarget()}
                       className="h-7 gap-1 px-2 text-[11px]"
                     >
                       {copiedUrl ? (
@@ -503,7 +629,7 @@ export function BrowserLoginDialog({
               className="h-3.5 w-3.5 rounded border-border accent-primary"
             />
             <span>
-              Gelişmiş: Gizli/InPrivate pencerede aç (önerilmez — çerez taşımaz)
+              Gelişmiş: Gizli/InPrivate pencerede aç (çerez taşımaz — yalnızca özel durumlarda)
             </span>
           </label>
 
@@ -536,7 +662,7 @@ export function BrowserLoginDialog({
           >
             Kapat
           </Button>
-          {mode === "direct" ? (
+          {purpose === "verify_device" || mode === "direct" ? (
             <Button
               type="button"
               size="sm"
@@ -545,7 +671,7 @@ export function BrowserLoginDialog({
               className="gap-1.5"
             >
               <LogIn className="h-3.5 w-3.5" />
-              <span>Profilde Giriş Başlat</span>
+              <span>{directBtnLabel}</span>
             </Button>
           ) : null}
         </DialogFooter>

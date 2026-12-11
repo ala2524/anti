@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ala2524/anti/internal/browser"
 	"github.com/ala2524/anti/internal/credstore"
 	"github.com/ala2524/anti/internal/db"
 	"github.com/ala2524/anti/internal/process"
@@ -42,8 +43,18 @@ var (
 	getSettingFn         = db.GetSetting
 	setSettingFn         = db.SetSetting
 	runAgyLoginFn        = runAgyLoginInteractive
+	openVerifyURLFn      = browser.OpenURLWithTarget
 	machineFingerprintFn = MachineFingerprint
 )
+
+// VerifyOptions customizes browser/profile targeting during `agy login` device verification.
+type VerifyOptions struct {
+	Browser        string
+	ProfileDir     string
+	AutoMatchEmail string
+	Incognito      bool
+	NoBrowser      bool
+}
 
 // MachineFingerprint returns a stable machine-scoped digest (hostname + home dir)
 // so copied portable DB files never falsely mark another computer as verified.
@@ -112,6 +123,36 @@ func runAgyLoginInteractive(ctx context.Context, agyPath string, stdout, stderr 
 	return cmd.Run()
 }
 
+type urlInterceptWriter struct {
+	dest   io.Writer
+	buf    string
+	opened bool
+	onURL  func(string)
+}
+
+func (w *urlInterceptWriter) Write(p []byte) (int, error) {
+	if !w.opened && w.onURL != nil {
+		w.buf += string(p)
+		for _, tok := range strings.Fields(w.buf) {
+			trimmed := strings.Trim(tok, ".,;:)\"]'<>")
+			if strings.HasPrefix(trimmed, "https://accounts.google.com/") || strings.HasPrefix(trimmed, "https://") {
+				if _, err := browser.ValidateHTTPURL(trimmed); err == nil {
+					w.opened = true
+					w.onURL(trimmed)
+					break
+				}
+			}
+		}
+		if len(w.buf) > 8192 {
+			w.buf = w.buf[len(w.buf)-2048:]
+		}
+	}
+	if w.dest != nil {
+		return w.dest.Write(p)
+	}
+	return len(p), nil
+}
+
 // Check evaluates all local Antigravity device verification signals without network/API bursts.
 func Check(ctx context.Context) Status {
 	st := Status{}
@@ -174,6 +215,12 @@ func MarkVerified() error {
 // RunInteractiveVerification launches `agy login` to complete first-time browser authentication
 // and device approval, verifies CLI auth afterward, and stores the machine marker.
 func RunInteractiveVerification(ctx context.Context, stdout, stderr io.Writer, stdin io.Reader) error {
+	return RunInteractiveVerificationWithOptions(ctx, VerifyOptions{}, stdout, stderr, stdin)
+}
+
+// RunInteractiveVerificationWithOptions runs `agy login` and, when browser/profile/incognito
+// options are provided, intercepts the printed Google sign-in URL and opens it in the chosen browser profile.
+func RunInteractiveVerificationWithOptions(ctx context.Context, opts VerifyOptions, stdout, stderr io.Writer, stdin io.Reader) error {
 	agyPath := strings.TrimSpace(findAgyFn())
 	if agyPath == "" {
 		return fmt.Errorf("Antigravity CLI (agy) executable not found")
@@ -188,8 +235,43 @@ func RunInteractiveVerification(ctx context.Context, stdout, stderr io.Writer, s
 		defer cancel()
 	}
 
-	if err := runAgyLoginFn(runCtx, agyPath, stdout, stderr, stdin); err != nil {
-		return fmt.Errorf("agy login failed: %w", err)
+	outW := stdout
+	errW := stderr
+	wantCustomOpen := strings.TrimSpace(opts.Browser) != "" ||
+		strings.TrimSpace(opts.ProfileDir) != "" ||
+		strings.TrimSpace(opts.AutoMatchEmail) != "" ||
+		opts.Incognito
+	if wantCustomOpen {
+		triggered := false
+		trigger := func(u string) {
+			if triggered {
+				return
+			}
+			triggered = true
+			_ = openVerifyURLFn(u, browser.OpenOptions{
+				Browser:        opts.Browser,
+				ProfileDir:     opts.ProfileDir,
+				AutoMatchEmail: opts.AutoMatchEmail,
+				Incognito:      opts.Incognito,
+			})
+		}
+		outW = &urlInterceptWriter{dest: stdout, onURL: trigger}
+		errW = &urlInterceptWriter{dest: stderr, onURL: trigger}
+	}
+
+	var loginErr error
+	if opts.NoBrowser {
+		cmd := exec.CommandContext(runCtx, agyPath, "login", "--no-browser")
+		configureHiddenCmd(cmd)
+		cmd.Stdout = outW
+		cmd.Stderr = errW
+		cmd.Stdin = stdin
+		loginErr = cmd.Run()
+	} else {
+		loginErr = runAgyLoginFn(runCtx, agyPath, outW, errW, stdin)
+	}
+	if loginErr != nil {
+		return fmt.Errorf("agy login failed: %w", loginErr)
 	}
 
 	cliAuth, detail := checkAgyLoginStatusFn(ctx, agyPath)

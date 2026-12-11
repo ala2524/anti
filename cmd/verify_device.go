@@ -20,12 +20,18 @@ var (
 	verifyForce      bool
 	verifyNoImport   bool
 	verifyRestartIDE bool
+	verifyBrowser    string
+	verifyProfile    string
+	verifyEmail      string
+	verifyIncognito  bool
+	verifyNoBrowser  bool
 
 	// Testable package hooks for offline unit tests.
-	deviceCheckFn       = device.Check
-	deviceVerifyFn      = device.RunInteractiveVerification
-	deviceReadCredFn    = credstore.ReadToken
-	deviceImportTokenFn = api.ImportToken
+	deviceCheckFn         = device.Check
+	deviceVerifyFn        = device.RunInteractiveVerification
+	deviceVerifyWithOptFn = device.RunInteractiveVerificationWithOptions
+	deviceReadCredFn      = credstore.ReadToken
+	deviceImportTokenFn   = api.ImportToken
 )
 
 func init() {
@@ -34,6 +40,11 @@ func init() {
 	verifyDeviceCmd.Flags().BoolVar(&verifyForce, "force", false, "Force interactive browser login & device approval even if already verified")
 	verifyDeviceCmd.Flags().BoolVar(&verifyNoImport, "no-import", false, "Skip importing the signed-in account into the local database after verification")
 	verifyDeviceCmd.Flags().BoolVar(&verifyRestartIDE, "restart-ide", false, "If Antigravity is running, close it before browser device login and reopen afterward")
+	verifyDeviceCmd.Flags().StringVar(&verifyBrowser, "browser", "", "Target browser for verification URL (auto|chrome|edge|brave|firefox|default)")
+	verifyDeviceCmd.Flags().StringVar(&verifyProfile, "profile", "", "Target Chromium profile directory (e.g. Default, 'Profile 4')")
+	verifyDeviceCmd.Flags().StringVar(&verifyEmail, "email", "", "Auto-match Chromium browser profile for this email")
+	verifyDeviceCmd.Flags().BoolVar(&verifyIncognito, "incognito", false, "Open verification URL in an Incognito/InPrivate window (optional)")
+	verifyDeviceCmd.Flags().BoolVar(&verifyNoBrowser, "no-browser", false, "Run `agy login --no-browser` (manual code paste mode)")
 	RootCmd.AddCommand(verifyDeviceCmd)
 }
 
@@ -68,6 +79,36 @@ func runVerifyDevice(cmd *cobra.Command, args []string) error {
 	restartIDE := verifyRestartIDE
 	if v, err := cmd.Flags().GetBool("restart-ide"); err == nil {
 		restartIDE = v
+	}
+	browserVal := verifyBrowser
+	if f := cmd.Flags().Lookup("browser"); f != nil && f.Changed {
+		if v, err := cmd.Flags().GetString("browser"); err == nil {
+			browserVal = strings.TrimSpace(v)
+		}
+	}
+	profileVal := verifyProfile
+	if f := cmd.Flags().Lookup("profile"); f != nil && f.Changed {
+		if v, err := cmd.Flags().GetString("profile"); err == nil {
+			profileVal = strings.TrimSpace(v)
+		}
+	}
+	emailVal := verifyEmail
+	if f := cmd.Flags().Lookup("email"); f != nil && f.Changed {
+		if v, err := cmd.Flags().GetString("email"); err == nil {
+			emailVal = strings.TrimSpace(v)
+		}
+	}
+	incognitoVal := verifyIncognito
+	if f := cmd.Flags().Lookup("incognito"); f != nil && f.Changed {
+		if v, err := cmd.Flags().GetBool("incognito"); err == nil {
+			incognitoVal = v
+		}
+	}
+	noBrowserVal := verifyNoBrowser
+	if f := cmd.Flags().Lookup("no-browser"); f != nil && f.Changed {
+		if v, err := cmd.Flags().GetBool("no-browser"); err == nil {
+			noBrowserVal = v
+		}
 	}
 
 	ctx := cmd.Context()
@@ -119,7 +160,18 @@ func runVerifyDevice(cmd *cobra.Command, args []string) error {
 	}
 
 	fmt.Fprintln(out, "→ Tarayıcı üzerinden Antigravity girişi ve cihaz onayı başlatılıyor (agy login)...")
-	verifyErr := deviceVerifyFn(ctx, out, cmd.ErrOrStderr(), cmd.InOrStdin())
+	var verifyErr error
+	if browserVal != "" || profileVal != "" || emailVal != "" || incognitoVal || noBrowserVal {
+		verifyErr = deviceVerifyWithOptFn(ctx, device.VerifyOptions{
+			Browser:        browserVal,
+			ProfileDir:     profileVal,
+			AutoMatchEmail: emailVal,
+			Incognito:      incognitoVal,
+			NoBrowser:      noBrowserVal,
+		}, out, cmd.ErrOrStderr(), cmd.InOrStdin())
+	} else {
+		verifyErr = deviceVerifyFn(ctx, out, cmd.ErrOrStderr(), cmd.InOrStdin())
+	}
 	if restartedIDE {
 		if sErr := startIDEFn(); sErr != nil {
 			fmt.Fprintf(cmd.ErrOrStderr(), "Uyarı: Antigravity yeniden başlatılamadı: %v\n", sErr)

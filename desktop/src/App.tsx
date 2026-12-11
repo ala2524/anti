@@ -2,6 +2,7 @@ import * as React from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   BrowserLoginDialog,
+  type BrowserDialogPurpose,
   type BrowserLoginLaunchOptions,
 } from "@/components/BrowserLoginDialog";
 import { CommandPalette } from "@/components/CommandPalette";
@@ -65,8 +66,11 @@ export default function App() {
   const [loadingBrowsers, setLoadingBrowsers] = React.useState(false);
   const [loginDialog, setLoginDialog] = React.useState<{
     open: boolean;
+    purpose: BrowserDialogPurpose;
     email: string;
-  }>({ open: false, email: "" });
+    validationUrl?: string;
+    forceDevice?: boolean;
+  }>({ open: false, purpose: "login", email: "" });
 
   const [appStatus, setAppStatus] = React.useState<AppStatusResponse | null>(null);
   const [appBusy, setAppBusy] = React.useState(false);
@@ -590,46 +594,16 @@ export default function App() {
     });
   }, [terminal.jobId, toast]);
 
-  const handleVerifyAccount = React.useCallback(
-    async (acc: AccountSummary) => {
-      setSelectedEmail(acc.email);
-      setActiveTab("accounts");
-      if (acc.validation_url) {
-        try {
-          await bridge.openExternalUrl(acc.validation_url, {
-            email: acc.email,
-            accountChooser: true,
-            autoMatchEmail: acc.email,
-          });
-          toast({
-            title: "Tarayıcı doğrulaması açıldı",
-            description: `${acc.email} hesabı için eşleşen tarayıcı profilinde onayı tamamladıktan sonra 'Kontrol Et' butonuna tıklayın.`,
-            variant: "success",
-            durationMs: 4500,
-          });
-          return;
-        } catch (err) {
-          toast({
-            title: "Doğrudan link açılamadı, CLI ile deneniyor",
-            description: err instanceof Error ? err.message : String(err),
-            variant: "warning",
-          });
-        }
-      }
-      await runCliCommand({
-        command: "verify-account",
-        args: [acc.email],
-        flags: { browser: "auto" },
-        showOutputDrawer: false,
-        onDone: (code) => {
-          if (code === 0) {
-            void loadAccounts(false);
-          }
-        },
-      });
-    },
-    [loadAccounts, runCliCommand, toast],
-  );
+  const handleVerifyAccount = React.useCallback((acc: AccountSummary) => {
+    setSelectedEmail(acc.email);
+    setActiveTab("accounts");
+    setLoginDialog({
+      open: true,
+      purpose: "verify_account",
+      email: acc.email,
+      validationUrl: acc.validation_url || "",
+    });
+  }, []);
 
   const handleOpenGoogleService = React.useCallback(
     async (email: string, service: "one" | "gemini") => {
@@ -782,13 +756,103 @@ export default function App() {
 
   const handleVerifyDevice = React.useCallback(
     (force = false) => {
-      const runVerify = (restartIDE: boolean) => {
+      setLoginDialog({
+        open: true,
+        purpose: "verify_device",
+        email: selectedEmail || "",
+        forceDevice: force,
+      });
+    },
+    [selectedEmail],
+  );
+
+  const handleOpenLoginDialog = React.useCallback((email = "") => {
+    if (email) {
+      setSelectedEmail(email);
+    }
+    setActiveTab("accounts");
+    setLoginDialog({ open: true, purpose: "login", email });
+  }, []);
+
+  const handleStartBrowserLogin = React.useCallback(
+    async (opts: BrowserLoginLaunchOptions) => {
+      if (opts.email) {
+        setSelectedEmail(opts.email);
+      }
+      setActiveTab("accounts");
+
+      if (opts.purpose === "verify_account") {
+        if (!opts.noOpen && opts.validationUrl) {
+          try {
+            await bridge.openExternalUrl(opts.validationUrl, {
+              email: opts.email,
+              accountChooser: true,
+              browser: opts.browser === "auto" ? undefined : opts.browser,
+              profileDir: opts.profileDir || undefined,
+              autoMatchEmail: opts.email || undefined,
+              incognito: opts.incognito,
+            });
+            toast({
+              title: "Hesap doğrulaması tarayıcıda açıldı",
+              description: `${opts.email} için onayı tamamladıktan sonra 'Kontrol Et' butonuna tıklayın.`,
+              variant: "success",
+              durationMs: 4500,
+            });
+            return;
+          } catch (err) {
+            toast({
+              title: "Doğrudan link açılamadı, CLI ile deneniyor",
+              description: err instanceof Error ? err.message : String(err),
+              variant: "warning",
+            });
+          }
+        }
         const flags: Record<string, unknown> = {};
-        if (force) {
+        if (opts.browser && opts.browser !== "auto") {
+          flags.browser = opts.browser;
+        }
+        if (opts.profileDir) {
+          flags.profile = opts.profileDir;
+        }
+        if (opts.noOpen) {
+          flags["no-open"] = true;
+        }
+        if (opts.incognito) {
+          flags.incognito = true;
+        }
+        void runCliCommand({
+          command: "verify-account",
+          args: opts.email ? [opts.email] : undefined,
+          flags: Object.keys(flags).length > 0 ? flags : undefined,
+          showOutputDrawer: false,
+          onDone: (code) => {
+            if (code === 0) {
+              void loadAccounts(false);
+            }
+          },
+        });
+        return;
+      }
+
+      if (opts.purpose === "verify_device") {
+        const flags: Record<string, unknown> = {};
+        if (opts.forceDevice) {
           flags.force = true;
         }
-        if (restartIDE) {
+        if (opts.restartIDE) {
           flags["restart-ide"] = true;
+        }
+        if (opts.browser && opts.browser !== "auto") {
+          flags.browser = opts.browser;
+        }
+        if (opts.profileDir) {
+          flags.profile = opts.profileDir;
+        }
+        if (opts.email) {
+          flags.email = opts.email;
+        }
+        if (opts.incognito) {
+          flags.incognito = true;
         }
         void runCliCommand({
           command: "verify-device",
@@ -801,42 +865,9 @@ export default function App() {
             }
           },
         });
-      };
-
-      if (appStatus?.running) {
-        setConfirmState({
-          title: "Antigravity Açık — Cihaz Doğrulama Uyarısı",
-          description:
-            "Antigravity şu an çalışıyor ve agy CLI ile aynı kimlik deposunu paylaşıyor. Tarayıcıdan `agy login` onayı yapıldığında aktif kimlik bilgisi güncellenir; token çakışmasını önlemek için önce Antigravity'yi kapatıp doğrulama sonrası yeniden açmanız önerilir.",
-          commandPreview: `anti verify-device${force ? " --force" : ""} --restart-ide`,
-          confirmLabel: "Kapat, Doğrula ve Yeniden Aç",
-          secondaryLabel: "Açık Bırak, Doğrula",
-          variant: "default",
-          onConfirm: () => runVerify(true),
-          onSecondary: () => runVerify(false),
-        });
         return;
       }
 
-      runVerify(false);
-    },
-    [appStatus?.running, loadAccounts, loadInfo, runCliCommand],
-  );
-
-  const handleOpenLoginDialog = React.useCallback((email = "") => {
-    if (email) {
-      setSelectedEmail(email);
-    }
-    setActiveTab("accounts");
-    setLoginDialog({ open: true, email });
-  }, []);
-
-  const handleStartBrowserLogin = React.useCallback(
-    (opts: BrowserLoginLaunchOptions) => {
-      if (opts.email) {
-        setSelectedEmail(opts.email);
-      }
-      setActiveTab("accounts");
       const flags: Record<string, unknown> = {};
       if (opts.browser && opts.browser !== "auto") {
         flags.browser = opts.browser;
@@ -862,7 +893,7 @@ export default function App() {
         },
       });
     },
-    [loadAccounts, runCliCommand],
+    [loadAccounts, loadInfo, runCliCommand, toast],
   );
 
   const handleQuickLoginEmail = React.useCallback(
@@ -1427,13 +1458,17 @@ export default function App() {
 
       <BrowserLoginDialog
         open={loginDialog.open}
+        purpose={loginDialog.purpose}
         initialEmail={loginDialog.email}
+        validationUrl={loginDialog.validationUrl}
+        forceDevice={loginDialog.forceDevice}
+        ideRunning={Boolean(appStatus?.running)}
         browsers={browsers}
         loadingBrowsers={loadingBrowsers}
         terminal={terminal}
         onRefreshBrowsers={() => void loadBrowsers()}
         onOpenChange={(open) => setLoginDialog((prev) => ({ ...prev, open }))}
-        onStartLogin={handleStartBrowserLogin}
+        onStartLogin={(opts) => void handleStartBrowserLogin(opts)}
         onStopJob={handleStopJob}
       />
 

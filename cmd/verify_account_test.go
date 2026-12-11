@@ -233,3 +233,66 @@ func TestLoginIncognitoFlag(t *testing.T) {
 		t.Fatalf("unexpected browser/profile LoginOptions: %+v", gotOpts)
 	}
 }
+
+func TestVerifyDeviceBrowserProfileFlags(t *testing.T) {
+	isolateStoreEnv(t)
+
+	origCheck := deviceCheckFn
+	origVerifyWithOpt := deviceVerifyWithOptFn
+	origRead := deviceReadCredFn
+	origGetIDE := getIDEStatusFn
+	t.Cleanup(func() {
+		deviceCheckFn = origCheck
+		deviceVerifyWithOptFn = origVerifyWithOpt
+		deviceReadCredFn = origRead
+		getIDEStatusFn = origGetIDE
+		verifyBrowser = ""
+		verifyProfile = ""
+		verifyEmail = ""
+		verifyIncognito = false
+		verifyNoBrowser = false
+		verifyForce = false
+		verifyRestartIDE = false
+		for _, name := range []string{"browser", "profile", "email", "incognito", "no-browser", "force", "restart-ide"} {
+			if f := verifyDeviceCmd.Flags().Lookup(name); f != nil {
+				f.Changed = false
+				if name == "incognito" || name == "no-browser" || name == "force" || name == "restart-ide" {
+					_ = f.Value.Set("false")
+				} else {
+					_ = f.Value.Set("")
+				}
+			}
+		}
+	})
+
+	deviceCheckFn = func(context.Context) device.Status {
+		return device.Status{
+			AgyInstalled:      true,
+			AgyPath:           "agy.exe",
+			Verified:          false,
+			NeedsVerification: true,
+		}
+	}
+	deviceReadCredFn = func() (*db.Token, error) { return nil, nil }
+	getIDEStatusFn = func() process.IDEAppStatus { return process.IDEAppStatus{Running: false} }
+
+	var gotOpts device.VerifyOptions
+	deviceVerifyWithOptFn = func(_ context.Context, opts device.VerifyOptions, _, _ io.Writer, _ io.Reader) error {
+		gotOpts = opts
+		return nil
+	}
+
+	out, _, err := executeRootWithOutput(
+		t, "", "verify-device",
+		"--browser", "chrome",
+		"--profile", "Profile 28",
+		"--email", "muro@example.com",
+		"--incognito",
+	)
+	if err != nil {
+		t.Fatalf("verify-device with browser/profile flags failed: %v (out=%q)", err, out)
+	}
+	if gotOpts.Browser != "chrome" || gotOpts.ProfileDir != "Profile 28" || gotOpts.AutoMatchEmail != "muro@example.com" || !gotOpts.Incognito {
+		t.Fatalf("unexpected device.VerifyOptions: %+v", gotOpts)
+	}
+}
