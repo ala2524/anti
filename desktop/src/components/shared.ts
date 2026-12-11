@@ -218,10 +218,22 @@ export interface ProjectQuickAction {
   flags?: Record<string, unknown>;
   confirm?: boolean;
   dangerous?: boolean;
+  featured?: boolean;
   description: string;
 }
 
 export const PROJECT_QUICK_ACTIONS: ProjectQuickAction[] = [
+  {
+    id: "warmup",
+    label: "Haftalık Sayaç Başlat",
+    command: "warmup",
+    flags: { group: "gemini", delay: 60, max: 50 },
+    confirm: true,
+    dangerous: true,
+    featured: true,
+    description:
+      "Haftalık kotası başlamamış tüm sağlıklı hesaplara (Gemini) 60sn aralıkla küçük bir kontrol isteği atıp 7 günlük yenileme süresini başlatır.",
+  },
   {
     id: "auto-switch",
     label: "Oto Geçiş",

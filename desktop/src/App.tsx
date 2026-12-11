@@ -13,6 +13,7 @@ import {
   buildGoogleServiceURL,
   findActiveTargetAccounts,
   getAccountAuthState,
+  getAccountResetBreakdown,
   sortAccounts,
   stripAnsi,
   type ConfirmOptions,
@@ -830,6 +831,78 @@ export default function App() {
   const handleRunProjectAction = React.useCallback(
     (action: ProjectQuickAction) => {
       setActiveTab("accounts");
+      if (action.command === "warmup") {
+        const unstarted = accounts.filter((acc) => {
+          if (getAccountAuthState(acc) !== "logged_in") {
+            return false;
+          }
+          if (acc.cooldown_until) {
+            const ms = Date.parse(acc.cooldown_until);
+            if (!Number.isNaN(ms) && ms > Date.now()) {
+              return false;
+            }
+          }
+          const rb = getAccountResetBreakdown(acc);
+          return !rb.hasLiveUsage || !rb.geminiWeeklyIso;
+        });
+
+        const runWarmup = (dryRun: boolean) => {
+          const flags: Record<string, unknown> = {
+            group: "gemini",
+            delay: 60,
+            max: 50,
+          };
+          if (dryRun) {
+            flags["dry-run"] = true;
+          } else {
+            flags.yes = true;
+          }
+          void runCliCommand({
+            command: "warmup",
+            flags,
+            confirm: !dryRun,
+            showOutputDrawer: false,
+            onDone: (code) => {
+              void loadInfo();
+              if (!dryRun && code === 0) {
+                void loadAccounts(true);
+              } else {
+                void loadAccounts(false);
+              }
+            },
+          });
+        };
+
+        const count = unstarted.length;
+        const preview =
+          count === 0
+            ? "Kayıtlı sağlıklı hesapların haftalık sayacı aktif görünüyor (yine de canlı kontrol edilebilir)"
+            : count <= 5
+              ? `${count} hesap: ${unstarted.map((a) => a.email).join(", ")}`
+              : `${count} hesap: ${unstarted
+                  .slice(0, 4)
+                  .map((a) => a.email)
+                  .join(", ")} ve ${count - 4} hesap daha`;
+        const waitNote =
+          count > 1 ? ` Hesaplar arası 60sn bekleme (yaklaşık ${count - 1} dk) uygulanır.` : "";
+        const ideNote = appStatus?.running
+          ? " Uyarı: Antigravity şu an açık; sayaç başlatırken CLI kimlik deposu hesaplar arası geçici olarak değişeceğinden Antigravity'yi kapatıp başlatmanız önerilir."
+          : "";
+
+        setConfirmState({
+          title: "Tüm Hesaplar İçin Haftalık Sayaç Başlat (Gemini)",
+          description: `${preview}. Her başlatılmamış hesaba resmi agy CLI üzerinden tek hafif istek gönderilerek 7 günlük yenileme süresi başlatılır, 429 gelirse anında durur ve bitişte aktif CLI hesabınız geri yüklenir.${waitNote}${ideNote}`,
+          commandPreview: "anti warmup --group gemini --delay 60 --max 50 --yes",
+          confirmLabel:
+            count > 0 ? `Başlat (${count} Hesap)` : "Canlı Kontrol & Başlat",
+          secondaryLabel: "Önizleme (Dry Run)",
+          variant: "destructive",
+          onConfirm: () => runWarmup(false),
+          onSecondary: () => runWarmup(true),
+        });
+        return;
+      }
+
       const execute = () => {
         void runCliCommand({
           command: action.command,
@@ -873,7 +946,7 @@ export default function App() {
 
       execute();
     },
-    [loadAccounts, loadInfo, runCliCommand],
+    [accounts, appStatus?.running, loadAccounts, loadInfo, runCliCommand],
   );
 
   const handleInstallPath = React.useCallback(async () => {

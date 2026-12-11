@@ -9,6 +9,7 @@ import {
   ChevronDown,
   ChevronRight,
   Download,
+  Flame,
   FolderCog,
   Loader2,
   LogIn,
@@ -78,6 +79,7 @@ const TAB_ICONS: Record<NavTabId, typeof Users> = {
 };
 
 const ACTION_ICONS: Record<string, typeof Zap> = {
+  "warmup": Flame,
   "auto-switch": Zap,
   "refresh-all": RefreshCw,
   validate: ShieldCheck,
@@ -479,6 +481,26 @@ export function Sidebar({
     [accounts, sortMode],
   );
 
+  const unstartedWarmupCount = useMemo(() => {
+    let count = 0;
+    for (const acc of accounts) {
+      if (getAccountAuthState(acc) !== "logged_in") {
+        continue;
+      }
+      if (acc.cooldown_until) {
+        const ms = Date.parse(acc.cooldown_until);
+        if (!Number.isNaN(ms) && ms > Date.now()) {
+          continue;
+        }
+      }
+      const rb = getAccountResetBreakdown(acc);
+      if (!rb.hasLiveUsage || !rb.geminiWeeklyIso) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [accounts]);
+
   const pathBadgeVariant = !info
     ? "secondary"
     : !info.path_supported
@@ -530,6 +552,7 @@ export function Sidebar({
           <div className="mt-1.5 grid grid-cols-2 gap-1">
             {PROJECT_QUICK_ACTIONS.map((action) => {
               const Icon = ACTION_ICONS[action.id] ?? Terminal;
+              const isWarmup = action.id === "warmup";
               return (
                 <Tooltip key={action.id}>
                   <TooltipTrigger asChild>
@@ -539,24 +562,49 @@ export function Sidebar({
                       onClick={() => onRunProjectAction(action)}
                       title={action.description}
                       className={cn(
-                        "flex h-7 min-w-0 items-center gap-1 rounded border border-border/80 bg-surface-sunken/70 px-1.5 text-left text-[10px] font-medium text-foreground transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50",
-                        action.dangerous
-                          ? "hover:border-warning/60 hover:bg-warning/10"
-                          : "hover:border-primary/50 hover:bg-surface-elevated",
+                        "flex h-7 min-w-0 items-center justify-between gap-1.5 rounded border px-2 text-left text-[10px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50",
+                        action.featured && "col-span-2 h-8",
+                        isWarmup
+                          ? unstartedWarmupCount > 0
+                            ? "border-warning/50 bg-warning/10 text-foreground hover:border-warning/80 hover:bg-warning/15"
+                            : "border-emerald-500/35 bg-emerald-500/5 text-foreground hover:border-emerald-500/60 hover:bg-emerald-500/10"
+                          : action.dangerous
+                            ? "border-border/80 bg-surface-sunken/70 text-foreground hover:border-warning/60 hover:bg-warning/10"
+                            : "border-border/80 bg-surface-sunken/70 text-foreground hover:border-primary/50 hover:bg-surface-elevated",
                       )}
                     >
-                      <Icon
-                        className={cn(
-                          "h-3 w-3 shrink-0",
-                          action.dangerous
-                            ? "text-warning"
-                            : "text-muted-foreground",
-                        )}
-                      />
-                      <span className="truncate">{action.label}</span>
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <Icon
+                          className={cn(
+                            "h-3 w-3 shrink-0",
+                            isWarmup
+                              ? unstartedWarmupCount > 0
+                                ? "text-warning"
+                                : "text-emerald-500"
+                              : action.dangerous
+                                ? "text-warning"
+                                : "text-muted-foreground",
+                          )}
+                        />
+                        <span className="truncate">{action.label}</span>
+                      </span>
+                      {isWarmup ? (
+                        <span
+                          className={cn(
+                            "shrink-0 rounded px-1 py-0 font-mono text-[9px] font-semibold",
+                            unstartedWarmupCount > 0
+                              ? "bg-warning/20 text-warning"
+                              : "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300",
+                          )}
+                        >
+                          {unstartedWarmupCount > 0
+                            ? `${unstartedWarmupCount} bekleyen`
+                            : "Aktif"}
+                        </span>
+                      ) : null}
                     </button>
                   </TooltipTrigger>
-                  <TooltipContent side="right" className="max-w-[220px]">
+                  <TooltipContent side="right" className="max-w-[230px]">
                     {action.description}
                   </TooltipContent>
                 </Tooltip>

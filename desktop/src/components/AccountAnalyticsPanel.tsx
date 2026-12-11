@@ -509,37 +509,39 @@ export function AccountAnalyticsPanel({
                 ))}
               </select>
 
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    onClick={() => onOpenGoogleService(account.email, "one")}
-                    className="inline-flex h-5 items-center gap-1 rounded border border-border bg-surface-sunken px-1.5 text-[10px] font-medium text-muted-foreground transition-colors hover:border-primary/50 hover:text-foreground"
-                  >
-                    <ExternalLink className="h-2.5 w-2.5" />
-                    <span>Google One</span>
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent>
-                  {account.email} için one.google.com adresini aç (?authuser) — tarayıcıda oturum açıksa doğrudan hesap detayını gösterir
-                </TooltipContent>
-              </Tooltip>
+              <span className="inline-flex shrink-0 items-center gap-1">
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      onClick={() => onOpenGoogleService(account.email, "one")}
+                      className="inline-flex h-5 items-center gap-1 rounded border border-border bg-surface-sunken px-1.5 text-[10px] font-medium text-muted-foreground transition-colors hover:border-primary/50 hover:text-foreground"
+                    >
+                      <ExternalLink className="h-2.5 w-2.5" />
+                      <span>Google One</span>
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    {account.email} için one.google.com adresini aç (?authuser) — tarayıcıda oturum açıksa doğrudan hesap detayını gösterir
+                  </TooltipContent>
+                </Tooltip>
 
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    onClick={() => onOpenGoogleService(account.email, "gemini")}
-                    className="inline-flex h-5 items-center gap-1 rounded border border-border bg-surface-sunken px-1.5 text-[10px] font-medium text-muted-foreground transition-colors hover:border-primary/50 hover:text-foreground"
-                  >
-                    <ExternalLink className="h-2.5 w-2.5" />
-                    <span>Gemini</span>
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent>
-                  {account.email} için gemini.google.com adresini aç (?authuser) — tarayıcıda oturum açıksa doğrudan o hesapla açılır
-                </TooltipContent>
-              </Tooltip>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      onClick={() => onOpenGoogleService(account.email, "gemini")}
+                      className="inline-flex h-5 items-center gap-1 rounded border border-border bg-surface-sunken px-1.5 text-[10px] font-medium text-muted-foreground transition-colors hover:border-primary/50 hover:text-foreground"
+                    >
+                      <ExternalLink className="h-2.5 w-2.5" />
+                      <span>Gemini</span>
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    {account.email} için gemini.google.com adresini aç (?authuser) — tarayıcıda oturum açıksa doğrudan o hesapla açılır
+                  </TooltipContent>
+                </Tooltip>
+              </span>
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
