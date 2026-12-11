@@ -605,9 +605,12 @@ export default function App() {
       };
 
       if (needsAccountValidation && targetAcc) {
+        const ideNote = ideRunning
+          ? " Ayrıca Antigravity şu an açık; devam ederseniz çakışma olmaması için pencere kapatılıp yeniden açılacaktır."
+          : "";
         setConfirmState({
           title: "Bu Hesap İçin Tarayıcı Doğrulaması Gerekli",
-          description: `${email} hesabı Antigravity sunucusu tarafından "Onay Gerekli" olarak işaretlenmiş (${targetAcc.status_reason || "ilk kullanım / hesap doğrulaması"}). Geçişten önce doğru Google hesabıyla tarayıcı doğrulamasını tamamlamanız önerilir.`,
+          description: `${email} hesabı Antigravity sunucusu tarafından "Onay Gerekli" olarak işaretlenmiş (${targetAcc.status_reason || "ilk kullanım / hesap doğrulaması"}). Geçişten önce doğru Google hesabıyla tarayıcı doğrulamasını tamamlamanız önerilir.${ideNote}`,
           commandPreview: `anti verify-account ${email}`,
           confirmLabel: "Tarayıcıda Doğrula",
           secondaryLabel: ideRunning
@@ -665,19 +668,45 @@ export default function App() {
 
   const handleVerifyDevice = React.useCallback(
     (force = false) => {
-      void runCliCommand({
-        command: "verify-device",
-        flags: force ? { force: true } : undefined,
-        showOutputDrawer: true,
-        onDone: (code) => {
-          void loadInfo();
-          if (code === 0) {
-            void loadAccounts(false);
-          }
-        },
-      });
+      const runVerify = (restartIDE: boolean) => {
+        const flags: Record<string, unknown> = {};
+        if (force) {
+          flags.force = true;
+        }
+        if (restartIDE) {
+          flags["restart-ide"] = true;
+        }
+        void runCliCommand({
+          command: "verify-device",
+          flags: Object.keys(flags).length > 0 ? flags : undefined,
+          showOutputDrawer: true,
+          onDone: (code) => {
+            void loadInfo();
+            if (code === 0) {
+              void loadAccounts(false);
+            }
+          },
+        });
+      };
+
+      if (appStatus?.running) {
+        setConfirmState({
+          title: "Antigravity Açık — Cihaz Doğrulama Uyarısı",
+          description:
+            "Antigravity şu an çalışıyor ve agy CLI ile aynı kimlik deposunu paylaşıyor. Tarayıcıdan `agy login` onayı yapıldığında aktif kimlik bilgisi güncellenir; token çakışmasını önlemek için önce Antigravity'yi kapatıp doğrulama sonrası yeniden açmanız önerilir.",
+          commandPreview: `anti verify-device${force ? " --force" : ""} --restart-ide`,
+          confirmLabel: "Kapat, Doğrula ve Yeniden Aç",
+          secondaryLabel: "Açık Bırak, Doğrula",
+          variant: "default",
+          onConfirm: () => runVerify(true),
+          onSecondary: () => runVerify(false),
+        });
+        return;
+      }
+
+      runVerify(false);
     },
-    [loadAccounts, loadInfo, runCliCommand],
+    [appStatus?.running, loadAccounts, loadInfo, runCliCommand],
   );
 
   const handleQuickLoginEmail = React.useCallback(

@@ -3,11 +3,13 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"io"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ala2524/anti/internal/db"
+	"github.com/ala2524/anti/internal/device"
 	"github.com/ala2524/anti/internal/process"
 	"github.com/ala2524/anti/internal/target"
 )
@@ -97,5 +99,68 @@ func TestVerifyAccountCommandAndSwitchWarning(t *testing.T) {
 	recovered, _ := db.FindAccount("verify@example.com")
 	if recovered.Status != "active" || recovered.ValidationURL != "" {
 		t.Fatalf("expected active & cleared ValidationURL, got status=%q url=%q", recovered.Status, recovered.ValidationURL)
+	}
+}
+
+func TestVerifyDeviceOpenIDEGuard(t *testing.T) {
+	isolateStoreEnv(t)
+
+	origCheck := deviceCheckFn
+	origVerify := deviceVerifyFn
+	origRead := deviceReadCredFn
+	origGetIDE := getIDEStatusFn
+	origKill := killIDEFn
+	origStart := startIDEFn
+	t.Cleanup(func() {
+		deviceCheckFn = origCheck
+		deviceVerifyFn = origVerify
+		deviceReadCredFn = origRead
+		getIDEStatusFn = origGetIDE
+		killIDEFn = origKill
+		startIDEFn = origStart
+	})
+
+	deviceCheckFn = func(context.Context) device.Status {
+		return device.Status{
+			AgyInstalled:      true,
+			AgyPath:           "agy.exe",
+			Verified:          false,
+			NeedsVerification: true,
+			Reason:            "CLI oturumu doğrulanmamış",
+		}
+	}
+	deviceReadCredFn = func() (*db.Token, error) { return nil, nil }
+	getIDEStatusFn = func() process.IDEAppStatus {
+		return process.IDEAppStatus{Running: true, ProcessCount: 1, Available: true}
+	}
+
+	// 1. Without --restart-ide -> warns without killing IDE.
+	var order []string
+	killIDEFn = func() error { order = append(order, "kill"); return nil }
+	startIDEFn = func() error { order = append(order, "start"); return nil }
+	deviceVerifyFn = func(context.Context, io.Writer, io.Writer, io.Reader) error {
+		order = append(order, "verify")
+		return nil
+	}
+
+	outWarn, _, err := executeRootWithOutput(t, "", "verify-device")
+	if err != nil {
+		t.Fatalf("verify-device warn mode failed: %v", err)
+	}
+	if strings.Join(order, ",") != "verify" {
+		t.Fatalf("unexpected call order without --restart-ide: %v", order)
+	}
+	if !strings.Contains(outWarn, "--restart-ide") {
+		t.Fatalf("expected --restart-ide warning, got: %s", outWarn)
+	}
+
+	// 2. With --restart-ide -> closes IDE -> verifies -> reopens IDE.
+	order = nil
+	outRestart, _, err2 := executeRootWithOutput(t, "", "verify-device", "--restart-ide")
+	if err2 != nil {
+		t.Fatalf("verify-device --restart-ide failed: %v", err2)
+	}
+	if got := strings.Join(order, ","); got != "kill,verify,start" {
+		t.Fatalf("call order = %q, want kill,verify,start (out=%s)", got, outRestart)
 	}
 }

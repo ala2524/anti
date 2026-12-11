@@ -353,15 +353,23 @@ export function AccountsPage({
         (a) => a.email.toLowerCase() === email.toLowerCase(),
       );
       if (targetAcc && getAccountAuthState(targetAcc) === "validation_required") {
+        const ideRunning = Boolean(appStatus?.running);
+        const ideNote = ideRunning
+          ? " Ayrıca Antigravity şu an açık; geçiş yaparsanız çakışmayı önlemek için açık pencere kapatılıp yeniden başlatılacaktır."
+          : "";
         onConfirm({
           title: "Bu Hesap İçin Tarayıcı Doğrulaması Gerekli",
-          description: `${email} hesabı Antigravity sunucusu tarafından "Onay Gerekli" olarak işaretlenmiş (${targetAcc.status_reason || "ilk kullanım / hesap doğrulaması"}). Geçiş yapmadan önce doğru Google hesabıyla tarayıcı doğrulamasını tamamlamanız önerilir.`,
+          description: `${email} hesabı Antigravity sunucusu tarafından "Onay Gerekli" olarak işaretlenmiş (${targetAcc.status_reason || "ilk kullanım / hesap doğrulaması"}). Geçiş yapmadan önce doğru Google hesabıyla tarayıcı doğrulamasını tamamlamanız önerilir.${ideNote}`,
           commandPreview: `anti verify-account ${email}`,
           confirmLabel: "Tarayıcıda Doğrula",
-          secondaryLabel: "Yine de Geçiş Yap",
+          secondaryLabel: ideRunning
+            ? target === "agy"
+              ? "Yine de IDE Kapat & CLI Geç"
+              : "Yine de IDE Kapat & Geç"
+            : "Yine de Geçiş Yap",
           variant: "default",
           onConfirm: () => onVerifyAccount(targetAcc),
-          onSecondary: () => executeSwitch(target === "agy" && Boolean(appStatus?.running)),
+          onSecondary: () => executeSwitch(target === "agy" && ideRunning),
         });
         return;
       }

@@ -15,10 +15,11 @@ import (
 )
 
 var (
-	verifyCheckOnly bool
-	verifyJSON      bool
-	verifyForce     bool
-	verifyNoImport  bool
+	verifyCheckOnly  bool
+	verifyJSON       bool
+	verifyForce      bool
+	verifyNoImport   bool
+	verifyRestartIDE bool
 
 	// Testable package hooks for offline unit tests.
 	deviceCheckFn       = device.Check
@@ -32,6 +33,7 @@ func init() {
 	verifyDeviceCmd.Flags().BoolVar(&verifyJSON, "json", false, "Output device verification status as JSON (use with --check)")
 	verifyDeviceCmd.Flags().BoolVar(&verifyForce, "force", false, "Force interactive browser login & device approval even if already verified")
 	verifyDeviceCmd.Flags().BoolVar(&verifyNoImport, "no-import", false, "Skip importing the signed-in account into the local database after verification")
+	verifyDeviceCmd.Flags().BoolVar(&verifyRestartIDE, "restart-ide", false, "If Antigravity is running, close it before browser device login and reopen afterward")
 	RootCmd.AddCommand(verifyDeviceCmd)
 }
 
@@ -62,6 +64,10 @@ func runVerifyDevice(cmd *cobra.Command, args []string) error {
 	noImport := verifyNoImport
 	if v, err := cmd.Flags().GetBool("no-import"); err == nil {
 		noImport = v
+	}
+	restartIDE := verifyRestartIDE
+	if v, err := cmd.Flags().GetBool("restart-ide"); err == nil {
+		restartIDE = v
 	}
 
 	ctx := cmd.Context()
@@ -99,9 +105,30 @@ func runVerifyDevice(cmd *cobra.Command, args []string) error {
 	if st.Reason != "" {
 		fmt.Fprintf(out, "⚠ %s\n", st.Reason)
 	}
+	restartedIDE := false
+	if getIDEStatusFn().Running {
+		if restartIDE {
+			fmt.Fprintln(out, "Antigravity çalışıyor; cihaz doğrulaması öncesi kimlik çakışmasını önlemek için kapatılıyor…")
+			if err := killIDEFn(); err != nil {
+				return fmt.Errorf("stop Antigravity before device verification: %w", err)
+			}
+			restartedIDE = true
+		} else {
+			fmt.Fprintln(out, "⚠ Uyarı: Antigravity şu an açık ve CLI ile aynı kimlik deposunu paylaşıyor; çakışma yaşamamak için kapatmanız veya --restart-ide kullanmanız önerilir.")
+		}
+	}
+
 	fmt.Fprintln(out, "→ Tarayıcı üzerinden Antigravity girişi ve cihaz onayı başlatılıyor (agy login)...")
-	if err := deviceVerifyFn(ctx, out, cmd.ErrOrStderr(), cmd.InOrStdin()); err != nil {
-		return err
+	verifyErr := deviceVerifyFn(ctx, out, cmd.ErrOrStderr(), cmd.InOrStdin())
+	if restartedIDE {
+		if sErr := startIDEFn(); sErr != nil {
+			fmt.Fprintf(cmd.ErrOrStderr(), "Uyarı: Antigravity yeniden başlatılamadı: %v\n", sErr)
+		} else {
+			fmt.Fprintln(out, "  ✓ Antigravity yeniden açıldı")
+		}
+	}
+	if verifyErr != nil {
+		return verifyErr
 	}
 	if !noImport {
 		if email := tryImportVerifiedCred(out); email != "" {

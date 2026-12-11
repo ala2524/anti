@@ -869,22 +869,9 @@ func switchAccountToTargetEx(ctx context.Context, out, errOut io.Writer, in io.R
 		}
 	}
 
-	usesV2DesktopFallback := tgt == target.IDE && paths.FindIDEStateDB() == "" && process.FindExecutable(target.IDE) != ""
-	if !skipDeviceCheck && (target.UsesCredentialStore(tgt) || usesV2DesktopFallback) {
-		importedEmail, err := ensureDeviceVerifiedForCLI(ctx, out, errOut, in)
-		if err != nil {
-			return err
-		}
-		if importedEmail != "" && strings.EqualFold(importedEmail, acc.Email) {
-			if reloaded, rErr := db.FindAccount(acc.Email); rErr == nil && reloaded != nil && reloaded.Token != nil {
-				acc = reloaded
-			}
-		}
-	}
-
 	// Safety guard: Antigravity 2.0 Desktop shares the OS credential store with agy CLI.
-	// When switching CLI while Antigravity is running, either close->switch->reopen (--restart-ide)
-	// or warn the user without breaking existing scripts.
+	// Check/stop running IDE before any browser agy login or credstore write when --restart-ide is set,
+	// or emit a warning without breaking existing scripts.
 	restartedIDEForCLI := false
 	if tgt == target.Agy {
 		ideSt := getIDEStatusFn()
@@ -897,6 +884,22 @@ func switchAccountToTargetEx(ctx context.Context, out, errOut io.Writer, in io.R
 				restartedIDEForCLI = true
 			} else {
 				fmt.Fprintln(out, "⚠ Warning: Antigravity is currently running and shares the CLI credential store; close/reopen Antigravity or pass --restart-ide for a conflict-free switch.")
+			}
+		}
+	}
+
+	usesV2DesktopFallback := tgt == target.IDE && paths.FindIDEStateDB() == "" && process.FindExecutable(target.IDE) != ""
+	if !skipDeviceCheck && (target.UsesCredentialStore(tgt) || usesV2DesktopFallback) {
+		importedEmail, err := ensureDeviceVerifiedForCLI(ctx, out, errOut, in)
+		if err != nil {
+			if restartedIDEForCLI {
+				_ = startIDEFn()
+			}
+			return err
+		}
+		if importedEmail != "" && strings.EqualFold(importedEmail, acc.Email) {
+			if reloaded, rErr := db.FindAccount(acc.Email); rErr == nil && reloaded != nil && reloaded.Token != nil {
+				acc = reloaded
 			}
 		}
 	}
