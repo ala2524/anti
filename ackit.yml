@@ -1,0 +1,15 @@
+schemaVersion: 1
+
+scan:
+  exclude:
+    - ".ackit/**"
+    - "dist/**"
+    - "backups/**"
+    - "cmd/anti-gui/ui/**"
+    - "desktop/node_modules/**"
+    - "desktop/dist/**"
+    - "desktop/package-lock.json"
+    - "go.sum"
+
+workflow:
+  defaultProfile: standard
