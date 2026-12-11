@@ -69,6 +69,7 @@ export interface SidebarProps {
   appBusy: boolean;
   onControlApp: (action: AppControlAction) => void;
   runningCommand: boolean;
+  warmupRunning?: boolean;
 }
 
 const TAB_ICONS: Record<NavTabId, typeof Users> = {
@@ -473,6 +474,7 @@ export function Sidebar({
   appBusy,
   onControlApp,
   runningCommand,
+  warmupRunning = false,
 }: SidebarProps) {
   const [actionsOpen, setActionsOpen] = useState(true);
 
@@ -481,25 +483,32 @@ export function Sidebar({
     [accounts, sortMode],
   );
 
-  const unstartedWarmupCount = useMemo(() => {
-    let count = 0;
-    for (const acc of accounts) {
-      if (getAccountAuthState(acc) !== "logged_in") {
-        continue;
-      }
-      if (acc.cooldown_until) {
-        const ms = Date.parse(acc.cooldown_until);
-        if (!Number.isNaN(ms) && ms > Date.now()) {
+  const { unstartedWarmupCount, loggedInHealthyCount, startedWarmupCount } =
+    useMemo(() => {
+      let unstarted = 0;
+      let total = 0;
+      for (const acc of accounts) {
+        if (getAccountAuthState(acc) !== "logged_in") {
           continue;
         }
+        if (acc.cooldown_until) {
+          const ms = Date.parse(acc.cooldown_until);
+          if (!Number.isNaN(ms) && ms > Date.now()) {
+            continue;
+          }
+        }
+        total += 1;
+        const rb = getAccountResetBreakdown(acc);
+        if (!rb.hasLiveUsage || !rb.geminiWeeklyIso) {
+          unstarted += 1;
+        }
       }
-      const rb = getAccountResetBreakdown(acc);
-      if (!rb.hasLiveUsage || !rb.geminiWeeklyIso) {
-        count += 1;
-      }
-    }
-    return count;
-  }, [accounts]);
+      return {
+        unstartedWarmupCount: unstarted,
+        loggedInHealthyCount: total,
+        startedWarmupCount: Math.max(0, total - unstarted),
+      };
+    }, [accounts]);
 
   const pathBadgeVariant = !info
     ? "secondary"
@@ -574,32 +583,40 @@ export function Sidebar({
                       )}
                     >
                       <span className="flex min-w-0 items-center gap-1.5">
-                        <Icon
-                          className={cn(
-                            "h-3 w-3 shrink-0",
-                            isWarmup
-                              ? unstartedWarmupCount > 0
-                                ? "text-warning"
-                                : "text-emerald-500"
-                              : action.dangerous
-                                ? "text-warning"
-                                : "text-muted-foreground",
-                          )}
-                        />
+                        {isWarmup && warmupRunning ? (
+                          <Loader2 className="h-3 w-3 shrink-0 animate-spin text-primary" />
+                        ) : (
+                          <Icon
+                            className={cn(
+                              "h-3 w-3 shrink-0",
+                              isWarmup
+                                ? unstartedWarmupCount > 0
+                                  ? "text-warning"
+                                  : "text-emerald-500"
+                                : action.dangerous
+                                  ? "text-warning"
+                                  : "text-muted-foreground",
+                            )}
+                          />
+                        )}
                         <span className="truncate">{action.label}</span>
                       </span>
                       {isWarmup ? (
                         <span
                           className={cn(
                             "shrink-0 rounded px-1 py-0 font-mono text-[9px] font-semibold",
-                            unstartedWarmupCount > 0
-                              ? "bg-warning/20 text-warning"
-                              : "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300",
+                            warmupRunning
+                              ? "bg-primary/20 text-primary"
+                              : unstartedWarmupCount > 0
+                                ? "bg-warning/20 text-warning"
+                                : "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300",
                           )}
                         >
-                          {unstartedWarmupCount > 0
-                            ? `${unstartedWarmupCount} bekleyen`
-                            : "Aktif"}
+                          {warmupRunning
+                            ? "Çalışıyor…"
+                            : unstartedWarmupCount > 0
+                              ? `${unstartedWarmupCount} Bekleyen`
+                              : `${startedWarmupCount}/${loggedInHealthyCount} Başladı`}
                         </span>
                       ) : null}
                     </button>

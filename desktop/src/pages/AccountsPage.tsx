@@ -24,6 +24,7 @@ import { AccountAlertsBanner } from "@/components/AccountAlertsBanner";
 import { AccountAnalyticsPanel } from "@/components/AccountAnalyticsPanel";
 import { RegisterAccountsDialog } from "@/components/RegisterAccountsDialog";
 import { SmartRecommendationCard } from "@/components/SmartRecommendationCard";
+import { WarmupProgressCard } from "@/components/WarmupProgressCard";
 import { WeeklyCycleCard } from "@/components/WeeklyCycleCard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -57,6 +58,7 @@ import type {
   DeviceVerificationStatus,
   RegisterAccountEntry,
 } from "@/lib/types";
+import { isWarmupCommandLine } from "@/lib/warmupProgress";
 import { cn } from "@/lib/utils";
 
 interface AccountsPageProps {
@@ -212,8 +214,16 @@ export function AccountsPage({
   const [registerOpen, setRegisterOpen] = React.useState(false);
   const [tableExpanded, setTableExpanded] = React.useState(false);
   const [copiedOutput, setCopiedOutput] = React.useState(false);
+  const [warmupDismissed, setWarmupDismissed] = React.useState(false);
   const preRef = React.useRef<HTMLPreElement | null>(null);
   const runningCommand = terminal.status === "running";
+  const isWarmupTerminal = isWarmupCommandLine(terminal.commandLine);
+
+  React.useEffect(() => {
+    if (terminal.status === "running" && isWarmupTerminal) {
+      setWarmupDismissed(false);
+    }
+  }, [terminal.jobId, terminal.status, isWarmupTerminal]);
 
   React.useEffect(() => {
     const el = preRef.current;
@@ -594,6 +604,15 @@ export function AccountsPage({
           ) : null}
         </div>
       </div>
+
+      {/* Live Graphical Weekly Warmup Progress Bar & Summary Alert */}
+      {isWarmupTerminal && terminal.status !== "idle" && !warmupDismissed ? (
+        <WarmupProgressCard
+          terminal={terminal}
+          onStop={onStopJob}
+          onDismiss={() => setWarmupDismissed(true)}
+        />
+      ) : null}
 
       {/* Inline Right-Pane Project Action / CLI Result Card */}
       {terminal.status !== "idle" ? (

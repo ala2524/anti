@@ -25,6 +25,7 @@ import {
 import { useToast } from "@/components/ui/toast";
 import { bridge } from "@/lib/bridge";
 import { useTheme } from "@/lib/theme";
+import { isWarmupCommandLine, parseWarmupProgress } from "@/lib/warmupProgress";
 import type {
   AccountSortMode,
   AccountSummary,
@@ -438,7 +439,70 @@ export default function App() {
               error: evt.error ?? null,
             }));
 
-            if (stopped) {
+            if (isWarmupCommandLine(res.command_line)) {
+              const parsed = parseWarmupProgress({
+                jobId: null,
+                commandLine: res.command_line,
+                output: collected,
+                status,
+                exitCode,
+                error: evt.error ?? null,
+              });
+              if (stopped) {
+                toast({
+                  title: "Haftalık Sayaç Başlatıcı Durduruldu",
+                  description: res.command_line,
+                  variant: "warning",
+                  durationMs: 6000,
+                });
+              } else if (exitCode === 0) {
+                if (parsed?.isDryRun) {
+                  toast({
+                    title: "Haftalık Sayaç Önizlemesi Tamamlandı",
+                    description:
+                      parsed.totalTargets > 0
+                        ? `${parsed.totalTargets} hesap başlatılmaya aday (istek gönderilmedi).`
+                        : "Başlatılmayı bekleyen uygun hesap bulunamadı.",
+                    variant: "success",
+                    durationMs: 6500,
+                  });
+                } else if (parsed?.noneEligible) {
+                  toast({
+                    title: "Haftalık Sayaç: Tümü Zaten Başlamış",
+                    description:
+                      "Uygun tüm hesapların haftalık sayacı aktif durumda; ek istek atılmadı.",
+                    variant: "success",
+                    durationMs: 6500,
+                  });
+                } else {
+                  const started = parsed?.startedCount ?? 0;
+                  const already = parsed?.alreadyActiveCount ?? 0;
+                  const restored = parsed?.restoredEmail
+                    ? ` Aktif CLI (${parsed.restoredEmail}) geri yüklendi.`
+                    : "";
+                  toast({
+                    title: "Haftalık Sayaç İşlemi Tamamlandı",
+                    description: `${started} hesap başlatıldı${
+                      already > 0 ? `, ${already} zaten aktifti` : ""
+                    }.${restored}`,
+                    variant: "success",
+                    durationMs: 8500,
+                  });
+                }
+                opts.onSuccess?.(collected);
+              } else {
+                if (activeTab !== "commands" && activeTab !== "accounts") {
+                  setDrawerOpen(true);
+                }
+                toast({
+                  title: "Haftalık Sayaç Başlatma Kesildi",
+                  description:
+                    parsed?.failureMessage || evt.error || `Çıkış kodu: ${exitCode}`,
+                  variant: "destructive",
+                  durationMs: 8500,
+                });
+              }
+            } else if (stopped) {
               toast({
                 title: "Komut durduruldu",
                 description: res.command_line,
@@ -1145,6 +1209,10 @@ export default function App() {
           appBusy={appBusy}
           onControlApp={handleControlApp}
           runningCommand={terminal.status === "running"}
+          warmupRunning={
+            terminal.status === "running" &&
+            isWarmupCommandLine(terminal.commandLine)
+          }
         />
 
         <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
