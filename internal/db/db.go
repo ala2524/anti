@@ -199,6 +199,68 @@ func ensureSchema(dbPath string) error {
 			key TEXT PRIMARY KEY,
 			value TEXT NOT NULL
 		);
+		CREATE TABLE IF NOT EXISTS provider_connections (
+			id TEXT PRIMARY KEY,
+			provider_id TEXT NOT NULL,
+			adapter TEXT NOT NULL,
+			label TEXT NOT NULL,
+			email TEXT DEFAULT '',
+			base_url TEXT DEFAULT '',
+			workspace_id TEXT DEFAULT '',
+			workspace_name TEXT DEFAULT '',
+			workspaces_json TEXT DEFAULT '[]',
+			plan_type TEXT DEFAULT '',
+			auth_type TEXT NOT NULL,
+			secret_json TEXT NOT NULL,
+			quota_json TEXT DEFAULT '',
+			models_json TEXT DEFAULT '[]',
+			status TEXT DEFAULT 'active',
+			status_reason TEXT DEFAULT '',
+			priority INTEGER DEFAULT 100,
+			enabled INTEGER DEFAULT 1,
+			cooldown_until INTEGER DEFAULT 0,
+			last_refresh_at INTEGER DEFAULT 0,
+			last_used_at INTEGER DEFAULT 0,
+			created_at INTEGER NOT NULL
+		);
+		CREATE INDEX IF NOT EXISTS idx_provider_connections_provider ON provider_connections(provider_id);
+		CREATE INDEX IF NOT EXISTS idx_provider_connections_email ON provider_connections(email);
+		CREATE TABLE IF NOT EXISTS api_keys (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL UNIQUE,
+			key_prefix TEXT NOT NULL,
+			key_hash TEXT NOT NULL UNIQUE,
+			routing_mode TEXT NOT NULL DEFAULT 'pinned',
+			allowed_providers_json TEXT DEFAULT '[]',
+			allowed_connections_json TEXT DEFAULT '[]',
+			pinned_connection_id TEXT DEFAULT '',
+			pinned_workspace_id TEXT DEFAULT '',
+			allowed_models_json TEXT DEFAULT '[]',
+			rpm_limit INTEGER DEFAULT 20,
+			daily_req_limit INTEGER DEFAULT 0,
+			min_quota_pct INTEGER DEFAULT 10,
+			enabled INTEGER DEFAULT 1,
+			expires_at INTEGER DEFAULT 0,
+			created_at INTEGER NOT NULL,
+			last_used_at INTEGER DEFAULT 0
+		);
+		CREATE TABLE IF NOT EXISTS proxy_usage_logs (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			timestamp INTEGER NOT NULL,
+			api_key_id TEXT,
+			connection_id TEXT,
+			provider_id TEXT,
+			workspace_id TEXT,
+			model TEXT,
+			endpoint TEXT,
+			status_code INTEGER,
+			prompt_tokens INTEGER DEFAULT 0,
+			completion_tokens INTEGER DEFAULT 0,
+			latency_ms INTEGER DEFAULT 0,
+			error_code TEXT DEFAULT ''
+		);
+		CREATE INDEX IF NOT EXISTS idx_proxy_usage_ts ON proxy_usage_logs(timestamp);
+		CREATE INDEX IF NOT EXISTS idx_proxy_usage_key_ts ON proxy_usage_logs(api_key_id, timestamp);
 	`)
 	if err != nil {
 		return err
