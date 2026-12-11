@@ -533,6 +533,90 @@ export default function App() {
     [loadGatewayAll, toast],
   );
 
+  const handleRenameGatewayConnection = React.useCallback(
+    async (connId: string, label: string) => {
+      setGwBusy(true);
+      try {
+        const res = await bridge.gateway.updateConnection(connId, { label });
+        setGwConnections((prev) =>
+          prev.map((c) => (c.id === connId ? res.connection : c)),
+        );
+        toast({
+          title: "Bağlantı adı güncellendi",
+          description: res.connection.label,
+          variant: "success",
+        });
+      } catch (err) {
+        toast({
+          title: "Ad güncellenemedi",
+          description: err instanceof Error ? err.message : String(err),
+          variant: "destructive",
+        });
+      } finally {
+        setGwBusy(false);
+      }
+    },
+    [toast],
+  );
+
+  const handleUpdateGatewayWorkspace = React.useCallback(
+    async (
+      connId: string,
+      wsId: string,
+      payload: { name?: string; hidden?: boolean },
+    ) => {
+      setGwBusy(true);
+      try {
+        const res = await bridge.gateway.updateWorkspace(connId, wsId, payload);
+        setGwConnections((prev) =>
+          prev.map((c) => (c.id === connId ? res.connection : c)),
+        );
+        toast({
+          title: payload.hidden !== undefined
+            ? payload.hidden
+              ? "Çalışma alanı gizlendi"
+              : "Çalışma alanı tekrar gösterildi"
+            : "Çalışma alanı adı güncellendi",
+          variant: "success",
+        });
+      } catch (err) {
+        toast({
+          title: "Çalışma alanı güncellenemedi",
+          description: err instanceof Error ? err.message : String(err),
+          variant: "destructive",
+        });
+      } finally {
+        setGwBusy(false);
+      }
+    },
+    [toast],
+  );
+
+  const handleDeleteGatewayWorkspace = React.useCallback(
+    async (connId: string, wsId: string) => {
+      setGwBusy(true);
+      try {
+        const res = await bridge.gateway.deleteWorkspace(connId, wsId);
+        setGwConnections((prev) =>
+          prev.map((c) => (c.id === connId ? res.connection : c)),
+        );
+        toast({
+          title: "Çalışma alanı silindi",
+          variant: "success",
+        });
+      } catch (err) {
+        toast({
+          title: "Çalışma alanı silinemedi",
+          description: err instanceof Error ? err.message : String(err),
+          variant: "destructive",
+        });
+      } finally {
+        setGwBusy(false);
+      }
+    },
+    [toast],
+  );
+
   const handleDeleteGatewayConnection = React.useCallback(
     (conn: GatewayConnection) => {
       setConfirmState({
@@ -1920,6 +2004,9 @@ export default function App() {
                     onToggleConnection={handleToggleGatewayConnection}
                     onClearCooldown={handleClearGatewayCooldown}
                     onUpdatePriority={handleUpdateGatewayPriority}
+                    onRenameConnection={handleRenameGatewayConnection}
+                    onUpdateWorkspace={handleUpdateGatewayWorkspace}
+                    onDeleteWorkspace={handleDeleteGatewayWorkspace}
                     onDeleteConnection={handleDeleteGatewayConnection}
                     onGoToKeys={() => setGatewayTab("keys")}
                   />

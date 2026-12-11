@@ -237,6 +237,8 @@ export function GatewaySidebar({
               const selected = selectedConnId === c.id;
               const inCooldown = c.cooldown_until > nowUnix;
               const { h5, wk, h5Reset } = getCodexWindows(c);
+              const visibleWS = (c.workspaces ?? []).filter((w) => !w.hidden);
+              const enabledWS = visibleWS.filter((w) => w.enabled).length;
               return (
                 <div
                   key={c.id}
@@ -262,12 +264,19 @@ export function GatewaySidebar({
                   )}
                 >
                   <div className="flex items-start justify-between gap-1.5">
-                    <p
-                      title={c.email || c.label}
-                      className="truncate font-mono text-[11px] font-semibold text-foreground"
-                    >
-                      {c.label}
-                    </p>
+                    <div className="min-w-0">
+                      <p
+                        title={c.email && c.email !== c.label ? `${c.label} (${c.email})` : c.label}
+                        className="truncate font-mono text-[11px] font-semibold text-foreground"
+                      >
+                        {c.label}
+                      </p>
+                      {c.email && c.email !== c.label ? (
+                        <p className="truncate text-[9.5px] text-muted-foreground">
+                          {c.email}
+                        </p>
+                      ) : null}
+                    </div>
                     <span className="shrink-0 font-mono text-[9.5px] text-muted-foreground">
                       P{c.priority}
                     </span>
@@ -285,9 +294,13 @@ export function GatewaySidebar({
                         {c.plan_type}
                       </Badge>
                     ) : null}
-                    {(c.workspaces ?? []).length > 1 ? (
+                    {visibleWS.length > 1 ? (
                       <Badge variant="outline" className="h-4 px-1 font-mono text-[9px]">
-                        {(c.workspaces ?? []).filter((w) => w.enabled).length}/{(c.workspaces ?? []).length} WS
+                        {enabledWS}/{visibleWS.length} WS
+                      </Badge>
+                    ) : visibleWS.length === 1 ? (
+                      <Badge variant="outline" className="h-4 max-w-[110px] truncate px-1 text-[9px]">
+                        {visibleWS[0].name || c.workspace_name || visibleWS[0].id}
                       </Badge>
                     ) : c.workspace_name ? (
                       <Badge variant="outline" className="h-4 max-w-[110px] truncate px-1 text-[9px]">

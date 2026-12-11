@@ -254,7 +254,7 @@ func SelectCandidates(key *db.APIKeyRecord, providerID, bareModel string, conns 
 func expandCodexWorkspaceCandidates(c db.ProviderConnection, pinnedWS string, minQuotaPct int, skipReasons *[]string) []db.ProviderConnection {
 	hasAnyEnabled := false
 	for _, ws := range c.Workspaces {
-		if ws.Enabled {
+		if !ws.Hidden && ws.Enabled {
 			hasAnyEnabled = true
 			break
 		}
@@ -266,6 +266,8 @@ func expandCodexWorkspaceCandidates(c db.ProviderConnection, pinnedWS string, mi
 			if ws.ID != pinnedWS {
 				continue
 			}
+		} else if ws.Hidden {
+			continue
 		} else if hasAnyEnabled && !ws.Enabled {
 			continue
 		} else if !hasAnyEnabled && c.WorkspaceID != "" && ws.ID != c.WorkspaceID {

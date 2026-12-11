@@ -381,6 +381,30 @@ export const bridge = {
       );
     },
 
+    updateWorkspace(
+      connId: string,
+      wsId: string,
+      payload: { name?: string; hidden?: boolean },
+    ): Promise<{ connection: GatewayConnection }> {
+      return fetchJSON<{ connection: GatewayConnection }>(
+        `/api/gateway/connections/${encodeURIComponent(connId)}/workspaces/${encodeURIComponent(wsId)}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify(payload),
+        },
+      );
+    },
+
+    deleteWorkspace(
+      connId: string,
+      wsId: string,
+    ): Promise<{ connection: GatewayConnection }> {
+      return fetchJSON<{ connection: GatewayConnection }>(
+        `/api/gateway/connections/${encodeURIComponent(connId)}/workspaces/${encodeURIComponent(wsId)}`,
+        { method: "DELETE" },
+      );
+    },
+
     refreshConnection(id: string): Promise<{ connection: GatewayConnection }> {
       return fetchJSON<{ connection: GatewayConnection }>(
         `/api/gateway/connections/${encodeURIComponent(id)}/refresh`,

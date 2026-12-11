@@ -2,14 +2,19 @@ import * as React from "react";
 import {
   AlertTriangle,
   Building2,
+  Check,
   CheckCircle2,
   Cpu,
   Download,
+  Eye,
+  EyeOff,
   FlaskConical,
   KeyRound,
+  Pencil,
   Plus,
   RefreshCw,
   Trash2,
+  X,
 } from "lucide-react";
 import {
   formatRelativeReset,
@@ -28,6 +33,7 @@ import {
 import type {
   GatewayConnection,
   ProviderPreset,
+  WorkspaceInfo,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -60,6 +66,13 @@ interface GatewayConnectionsPageProps {
   onToggleConnection: (conn: GatewayConnection) => Promise<void>;
   onClearCooldown: (connId: string) => Promise<void>;
   onUpdatePriority: (connId: string, priority: number) => Promise<void>;
+  onRenameConnection: (connId: string, label: string) => Promise<void>;
+  onUpdateWorkspace: (
+    connId: string,
+    wsId: string,
+    payload: { name?: string; hidden?: boolean },
+  ) => Promise<void>;
+  onDeleteWorkspace: (connId: string, wsId: string) => Promise<void>;
   onDeleteConnection: (conn: GatewayConnection) => void;
   onGoToKeys: () => void;
 }
@@ -83,6 +96,9 @@ export function GatewayConnectionsPage({
   onToggleConnection,
   onClearCooldown,
   onUpdatePriority,
+  onRenameConnection,
+  onUpdateWorkspace,
+  onDeleteWorkspace,
   onDeleteConnection,
   onGoToKeys,
 }: GatewayConnectionsPageProps) {
@@ -99,11 +115,20 @@ export function GatewayConnectionsPage({
   const [priority, setPriority] = React.useState(100);
   const [customWorkspace, setCustomWorkspace] = React.useState("");
   const [priorityDraft, setPriorityDraft] = React.useState<number>(100);
+  const [editingConnLabel, setEditingConnLabel] = React.useState(false);
+  const [connLabelDraft, setConnLabelDraft] = React.useState("");
+  const [editingWsId, setEditingWsId] = React.useState<string | null>(null);
+  const [wsNameDraft, setWsNameDraft] = React.useState("");
+  const [showHiddenWorkspaces, setShowHiddenWorkspaces] = React.useState(false);
 
   React.useEffect(() => {
     if (selectedConn) {
       setPriorityDraft(selectedConn.priority);
+      setConnLabelDraft(selectedConn.label);
     }
+    setEditingConnLabel(false);
+    setEditingWsId(null);
+    setShowHiddenWorkspaces(false);
   }, [selectedConn?.id, selectedConn?.priority]);
 
   const handlePresetPick = (nextId: string) => {
@@ -141,6 +166,239 @@ export function GatewayConnectionsPage({
   const compatRisk = getCommandRiskMeta("provider-compat");
   const selectedPreset = compatPresets.find((p) => p.id === presetId);
   const nowUnix = Math.floor(Date.now() / 1000);
+  const allWorkspaces = selectedConn?.workspaces ?? [];
+  const visibleWorkspaces = React.useMemo(
+    () => allWorkspaces.filter((w) => !w.hidden),
+    [allWorkspaces],
+  );
+  const hiddenWorkspaces = React.useMemo(
+    () => allWorkspaces.filter((w) => Boolean(w.hidden)),
+    [allWorkspaces],
+  );
+  const enabledVisibleCount = React.useMemo(
+    () => visibleWorkspaces.filter((w) => w.enabled).length,
+    [visibleWorkspaces],
+  );
+
+  const commitConnLabel = async () => {
+    if (!selectedConn) return;
+    const next = connLabelDraft.trim();
+    if (!next || next === selectedConn.label) {
+      setEditingConnLabel(false);
+      setConnLabelDraft(selectedConn.label);
+      return;
+    }
+    await onRenameConnection(selectedConn.id, next);
+    setEditingConnLabel(false);
+  };
+
+  const commitWsName = async (ws: WorkspaceInfo) => {
+    if (!selectedConn) return;
+    const next = wsNameDraft.trim();
+    if (!next || next === (ws.name || ws.id)) {
+      setEditingWsId(null);
+      return;
+    }
+    await onUpdateWorkspace(selectedConn.id, ws.id, { name: next });
+    setEditingWsId(null);
+  };
+
+  const renderWorkspaceRow = (ws: WorkspaceInfo, isHiddenSection: boolean) => {
+    if (!selectedConn) return null;
+    const isChecked = !isHiddenSection && Boolean(ws.enabled);
+    const isDefault = ws.id === selectedConn.workspace_id;
+    const inCooldown = Boolean(ws.cooldown_until && ws.cooldown_until > nowUnix);
+    const buckets = (ws.quota?.usage_groups ?? []).flatMap((g) => g.buckets ?? []);
+    const isEditingThis = editingWsId === ws.id;
+
+    return (
+      <div
+        key={ws.id}
+        className={cn(
+          "flex flex-wrap items-center justify-between gap-2 rounded-md border px-2.5 py-2 transition-colors",
+          isHiddenSection
+            ? "border-border/50 bg-surface-sunken/25 opacity-70"
+            : isChecked
+              ? "border-primary/45 bg-surface"
+              : "border-border/70 bg-surface-sunken/40 opacity-75",
+        )}
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          {!isHiddenSection ? (
+            <input
+              type="checkbox"
+              aria-label={`${ws.name || ws.id} seç`}
+              disabled={busy}
+              checked={isChecked}
+              onChange={(e) => {
+                const current = visibleWorkspaces
+                  .filter((item) => item.enabled)
+                  .map((item) => item.id);
+                const next = e.target.checked
+                  ? Array.from(new Set([...current, ws.id]))
+                  : current.filter((id) => id !== ws.id);
+                void onSelectWorkspaces(selectedConn.id, {
+                  enabled_ids: next,
+                });
+              }}
+              className="h-3.5 w-3.5 shrink-0 accent-primary"
+            />
+          ) : null}
+
+          <div className="min-w-0 flex-1 space-y-0.5">
+            {isEditingThis ? (
+              <div className="flex items-center gap-1">
+                <input
+                  autoFocus
+                  value={wsNameDraft}
+                  onChange={(e) => setWsNameDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void commitWsName(ws);
+                    } else if (e.key === "Escape") {
+                      setEditingWsId(null);
+                    }
+                  }}
+                  placeholder="Çalışma alanı adı"
+                  className="h-6 min-w-0 flex-1 rounded border border-primary/50 bg-surface px-1.5 text-xs text-foreground"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() => void commitWsName(ws)}
+                  className="h-6 w-6 p-0 text-success"
+                  title="Kaydet"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() => setEditingWsId(null)}
+                  className="h-6 w-6 p-0 text-muted-foreground"
+                  title="İptal"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </Button>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="truncate font-medium text-foreground">
+                  {ws.name || ws.id}
+                </span>
+                {ws.structure ? (
+                  <Badge variant="outline" className="h-4 px-1 text-[9px] uppercase">
+                    {ws.structure === "personal" ? "Kişisel" : "Ekip"}
+                  </Badge>
+                ) : null}
+                {ws.plan_type ? (
+                  <Badge variant="secondary" className="h-4 px-1 text-[9px] uppercase">
+                    {ws.plan_type}
+                  </Badge>
+                ) : null}
+                {isDefault ? (
+                  <Badge variant="default" className="h-4 px-1 text-[9px]">
+                    Varsayılan
+                  </Badge>
+                ) : null}
+                {inCooldown ? (
+                  <Badge variant="destructive" className="h-4 px-1 text-[9px]">
+                    Cooldown
+                  </Badge>
+                ) : null}
+              </div>
+            )}
+            <p className="truncate font-mono text-[10px] text-muted-foreground">
+              {ws.id}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1">
+          {buckets.map((b) => (
+            <Badge
+              key={b.id}
+              variant={
+                b.remaining_pct >= 60
+                  ? "success"
+                  : b.remaining_pct >= 25
+                    ? "warning"
+                    : "destructive"
+              }
+              className="h-5 font-mono text-[10px]"
+            >
+              {b.window === "weekly" ? "Hf" : "5s"} %{b.remaining_pct}
+            </Badge>
+          ))}
+          {!isHiddenSection ? (
+            !isDefault ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={busy}
+                onClick={() => void onSelectWorkspace(selectedConn.id, ws.id)}
+                className="h-6 px-2 text-[10.5px]"
+              >
+                Varsayılan Yap
+              </Button>
+            ) : (
+              <CheckCircle2 className="mx-1 h-3.5 w-3.5 text-primary" />
+            )
+          ) : null}
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={busy}
+            title="Çalışma alanına özel isim ver"
+            onClick={() => {
+              setEditingWsId(ws.id);
+              setWsNameDraft(ws.name || ws.id);
+            }}
+            className="h-6 w-6 p-0 text-muted-foreground hover:text-foreground"
+          >
+            <Pencil className="h-3 w-3" />
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={busy}
+            title={isHiddenSection ? "Tekrar göster" : "Listeden gizle (devre dışı kalır)"}
+            onClick={() =>
+              void onUpdateWorkspace(selectedConn.id, ws.id, {
+                hidden: !isHiddenSection,
+              })
+            }
+            className="h-6 w-6 p-0 text-muted-foreground hover:text-foreground"
+          >
+            {isHiddenSection ? (
+              <Eye className="h-3.5 w-3.5" />
+            ) : (
+              <EyeOff className="h-3.5 w-3.5" />
+            )}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={busy}
+            title="Çalışma alanını kalıcı olarak sil"
+            onClick={() => void onDeleteWorkspace(selectedConn.id, ws.id)}
+            className="h-6 w-6 p-0 text-muted-foreground hover:text-destructive"
+          >
+            <Trash2 className="h-3 w-3" />
+          </Button>
+        </div>
+      </div>
+    );
+  };
 
   return (
     <div className="space-y-4">
@@ -359,9 +617,71 @@ export function GatewayConnectionsPage({
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <CardTitle className="font-mono text-base">
-                    {selectedConn.label}
-                  </CardTitle>
+                  {editingConnLabel ? (
+                    <div className="flex items-center gap-1">
+                      <input
+                        autoFocus
+                        value={connLabelDraft}
+                        onChange={(e) => setConnLabelDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            void commitConnLabel();
+                          } else if (e.key === "Escape") {
+                            setEditingConnLabel(false);
+                            setConnLabelDraft(selectedConn.label);
+                          }
+                        }}
+                        placeholder="Bağlantı adı"
+                        className="h-7 rounded border border-primary/50 bg-surface-sunken px-2 font-mono text-sm text-foreground"
+                      />
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={busy}
+                        onClick={() => void commitConnLabel()}
+                        className="h-7 w-7 p-0 text-success"
+                        title="Adı kaydet"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={busy}
+                        onClick={() => {
+                          setEditingConnLabel(false);
+                          setConnLabelDraft(selectedConn.label);
+                        }}
+                        className="h-7 w-7 p-0 text-muted-foreground"
+                        title="İptal"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  ) : (
+                    <>
+                      <CardTitle className="font-mono text-base">
+                        {selectedConn.label}
+                      </CardTitle>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={busy}
+                        title="Bağlantı adını düzenle (panelde mail yerine görünür)"
+                        onClick={() => {
+                          setConnLabelDraft(selectedConn.label);
+                          setEditingConnLabel(true);
+                        }}
+                        className="h-6 w-6 p-0 text-muted-foreground hover:text-foreground"
+                      >
+                        <Pencil className="h-3 w-3" />
+                      </Button>
+                    </>
+                  )}
                   <Badge variant={selectedConn.provider_id === "codex" ? "default" : "secondary"} className="uppercase">
                     {selectedConn.provider_id}
                   </Badge>
@@ -380,6 +700,9 @@ export function GatewayConnectionsPage({
                   ) : null}
                 </div>
                 <CardDescription className="font-mono text-[11px]">
+                  {selectedConn.email && selectedConn.email !== selectedConn.label
+                    ? `${selectedConn.email} · `
+                    : ""}
                   ID: {selectedConn.id} · Adapter: {selectedConn.adapter}
                   {selectedConn.base_url ? ` · ${selectedConn.base_url}` : ""}
                 </CardDescription>
@@ -464,9 +787,19 @@ export function GatewayConnectionsPage({
             {selectedConn.provider_id === "codex" ? (
               <div className="rounded-lg border border-border bg-surface-sunken/50 p-3 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 font-semibold text-foreground">
-                    <Building2 className="h-3.5 w-3.5 text-primary" />
-                    <span>Çalışma Alanları Havuzu (Tek OAuth Oturumu)</span>
+                  <div className="flex flex-wrap items-center gap-2 font-semibold text-foreground">
+                    <span className="flex items-center gap-1.5">
+                      <Building2 className="h-3.5 w-3.5 text-primary" />
+                      <span>Çalışma Alanları Havuzu (Tek OAuth Oturumu)</span>
+                    </span>
+                    {allWorkspaces.length > 0 ? (
+                      <Badge
+                        variant="outline"
+                        className="h-5 border-emerald-500/35 bg-emerald-500/10 font-normal text-[10px] text-emerald-600 dark:text-emerald-300"
+                      >
+                        {enabledVisibleCount}/{visibleWorkspaces.length} seçili · Otomatik kaydedilir
+                      </Badge>
+                    ) : null}
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <Button
@@ -480,7 +813,7 @@ export function GatewayConnectionsPage({
                       <RefreshCw className="h-3 w-3" />
                       Çalışma Alanlarını Keşfet
                     </Button>
-                    {(selectedConn.workspaces ?? []).length > 0 ? (
+                    {visibleWorkspaces.length > 0 ? (
                       <>
                         <Button
                           type="button"
@@ -512,114 +845,45 @@ export function GatewayConnectionsPage({
                         </Button>
                       </>
                     ) : null}
+                    {hiddenWorkspaces.length > 0 ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={showHiddenWorkspaces ? "secondary" : "ghost"}
+                        onClick={() => setShowHiddenWorkspaces((prev) => !prev)}
+                        className="h-7 gap-1 px-2 text-[11px] text-muted-foreground"
+                      >
+                        {showHiddenWorkspaces ? (
+                          <Eye className="h-3 w-3" />
+                        ) : (
+                          <EyeOff className="h-3 w-3" />
+                        )}
+                        Gizlenenler ({hiddenWorkspaces.length})
+                      </Button>
+                    ) : null}
                   </div>
                 </div>
 
                 <p className="text-[11px] text-muted-foreground">
-                  Ek çalışma alanları için tekrar giriş kodu istemeyin; tüm seçili çalışma alanları tek OAuth oturumunu paylaşır ve kotası dolan alan otomatik olarak izole cooldown&apos;a alınır.
+                  Ek çalışma alanları için tekrar giriş kodu istemeyin; işaretlediğiniz alanlar anında kaydedilir, tek OAuth oturumunu paylaşır ve kotası dolan alan otomatik olarak izole cooldown&apos;a alınır.
                 </p>
 
-                {(selectedConn.workspaces ?? []).length > 0 ? (
+                {visibleWorkspaces.length > 0 ? (
                   <div className="space-y-1.5">
-                    {(selectedConn.workspaces ?? []).map((ws) => {
-                      const isChecked = Boolean(ws.enabled);
-                      const isDefault = ws.id === selectedConn.workspace_id;
-                      const inCooldown = Boolean(ws.cooldown_until && ws.cooldown_until > nowUnix);
-                      const buckets = (ws.quota?.usage_groups ?? []).flatMap((g) => g.buckets ?? []);
-                      return (
-                        <div
-                          key={ws.id}
-                          className={cn(
-                            "flex flex-wrap items-center justify-between gap-2 rounded-md border px-2.5 py-2 transition-colors",
-                            isChecked
-                              ? "border-primary/45 bg-surface"
-                              : "border-border/70 bg-surface-sunken/40 opacity-75",
-                          )}
-                        >
-                          <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
-                            <input
-                              type="checkbox"
-                              disabled={busy}
-                              checked={isChecked}
-                              onChange={(e) => {
-                                const current = (selectedConn.workspaces ?? [])
-                                  .filter((item) => item.enabled)
-                                  .map((item) => item.id);
-                                const next = e.target.checked
-                                  ? Array.from(new Set([...current, ws.id]))
-                                  : current.filter((id) => id !== ws.id);
-                                void onSelectWorkspaces(selectedConn.id, {
-                                  enabled_ids: next,
-                                });
-                              }}
-                              className="h-3.5 w-3.5 shrink-0 accent-primary"
-                            />
-                            <div className="min-w-0 space-y-0.5">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="truncate font-medium text-foreground">
-                                  {ws.name || ws.id}
-                                </span>
-                                {ws.structure ? (
-                                  <Badge variant="outline" className="h-4 px-1 text-[9px] uppercase">
-                                    {ws.structure === "personal" ? "Kişisel" : "Ekip"}
-                                  </Badge>
-                                ) : null}
-                                {ws.plan_type ? (
-                                  <Badge variant="secondary" className="h-4 px-1 text-[9px] uppercase">
-                                    {ws.plan_type}
-                                  </Badge>
-                                ) : null}
-                                {isDefault ? (
-                                  <Badge variant="default" className="h-4 px-1 text-[9px]">
-                                    Varsayılan
-                                  </Badge>
-                                ) : null}
-                                {inCooldown ? (
-                                  <Badge variant="destructive" className="h-4 px-1 text-[9px]">
-                                    Cooldown
-                                  </Badge>
-                                ) : null}
-                              </div>
-                              <p className="truncate font-mono text-[10px] text-muted-foreground">
-                                {ws.id}
-                              </p>
-                            </div>
-                          </label>
+                    {visibleWorkspaces.map((ws) => renderWorkspaceRow(ws, false))}
+                  </div>
+                ) : allWorkspaces.length > 0 ? (
+                  <div className="rounded-md border border-dashed border-border px-3 py-2 text-[11px] text-muted-foreground">
+                    Tüm çalışma alanları gizlenmiş. Geri yüklemek için &quot;Gizlenenler&quot; butonunu kullanın.
+                  </div>
+                ) : null}
 
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {buckets.map((b) => (
-                              <Badge
-                                key={b.id}
-                                variant={
-                                  b.remaining_pct >= 60
-                                    ? "success"
-                                    : b.remaining_pct >= 25
-                                      ? "warning"
-                                      : "destructive"
-                                }
-                                className="h-5 font-mono text-[10px]"
-                              >
-                                {b.window === "weekly" ? "Hf" : "5s"} %{b.remaining_pct}
-                              </Badge>
-                            ))}
-                            {!isDefault ? (
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="ghost"
-                                disabled={busy}
-                                onClick={() => void onSelectWorkspace(selectedConn.id, ws.id)}
-                                className="h-6 px-2 text-[10.5px]"
-                              >
-                                Varsayılan Yap
-                              </Button>
-                            ) : (
-                              <CheckCircle2 className="h-3.5 w-3.5 text-primary" />
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
+                {showHiddenWorkspaces && hiddenWorkspaces.length > 0 ? (
+                  <div className="space-y-1.5 rounded-md border border-dashed border-border/80 bg-surface-sunken/30 p-2">
+                    <p className="text-[10.5px] font-medium text-muted-foreground">
+                      Gizlenen Çalışma Alanları ({hiddenWorkspaces.length})
+                    </p>
+                    {hiddenWorkspaces.map((ws) => renderWorkspaceRow(ws, true))}
                   </div>
                 ) : null}
 

@@ -214,3 +214,81 @@ func TestGatewayAPIKeysAndUsageLogs(t *testing.T) {
 		t.Fatalf("expected key to be disabled")
 	}
 }
+
+func TestWorkspaceRenameHideAndDelete(t *testing.T) {
+	setupGatewayTestDB(t)
+
+	conn, err := UpsertProviderConnection(&ProviderConnection{
+		ProviderID:    "codex",
+		Adapter:       "codex_oauth",
+		Label:         "user@example.com",
+		Email:         "user@example.com",
+		WorkspaceID:   "ws-1",
+		WorkspaceName: "Personal",
+		Workspaces: []WorkspaceInfo{
+			{ID: "ws-1", Name: "Personal", Enabled: true, IsDefault: true},
+			{ID: "ws-2", Name: "Sop07", Enabled: true},
+			{ID: "ws-3", Name: "Sop11", Enabled: false},
+		},
+		AuthType: "oauth_pkce",
+		Enabled:  true,
+		Auth:     &ConnectionAuth{AccessToken: "acc"},
+	})
+	if err != nil {
+		t.Fatalf("UpsertProviderConnection: %v", err)
+	}
+
+	// Rename active workspace and verify active WorkspaceName updates and survives MergeWorkspaces.
+	newName := "Ana Çalışma Alanı"
+	updated, err := UpdateWorkspaceMeta(conn.ID, "ws-1", &newName, nil)
+	if err != nil {
+		t.Fatalf("UpdateWorkspaceMeta rename: %v", err)
+	}
+	if updated.WorkspaceName != newName || updated.Workspaces[0].Name != newName || !updated.Workspaces[0].CustomName {
+		t.Fatalf("expected custom rename to stick, got %#v", updated)
+	}
+
+	merged := MergeWorkspaces(updated.Workspaces, []WorkspaceInfo{
+		{ID: "ws-1", Name: "Personal", PlanType: "team"},
+		{ID: "ws-4", Name: "Sop99", PlanType: "team"},
+	})
+	if merged[0].Name != newName {
+		t.Fatalf("expected MergeWorkspaces to preserve custom name %q, got %q", newName, merged[0].Name)
+	}
+
+	// Hide ws-2 -> sets Hidden=true & Enabled=false, stays disabled even under SelectAll.
+	hideTrue := true
+	updated, err = UpdateWorkspaceMeta(conn.ID, "ws-2", nil, &hideTrue)
+	if err != nil {
+		t.Fatalf("UpdateWorkspaceMeta hide: %v", err)
+	}
+	if !updated.Workspaces[1].Hidden || updated.Workspaces[1].Enabled {
+		t.Fatalf("expected hidden workspace to be disabled: %#v", updated.Workspaces[1])
+	}
+	updated, err = SetWorkspacesEnabled(conn.ID, nil, true, "")
+	if err != nil {
+		t.Fatalf("SetWorkspacesEnabled selectAll: %v", err)
+	}
+	if updated.Workspaces[1].Enabled {
+		t.Fatalf("hidden workspace must remain disabled under select_all")
+	}
+
+	// Unhide ws-2.
+	hideFalse := false
+	updated, err = UpdateWorkspaceMeta(conn.ID, "ws-2", nil, &hideFalse)
+	if err != nil {
+		t.Fatalf("UpdateWorkspaceMeta unhide: %v", err)
+	}
+	if updated.Workspaces[1].Hidden {
+		t.Fatalf("expected workspace to be unhidden: %#v", updated.Workspaces[1])
+	}
+
+	// Delete active workspace ws-1 -> should remove it and fall back active WorkspaceID.
+	updated, err = DeleteWorkspace(conn.ID, "ws-1")
+	if err != nil {
+		t.Fatalf("DeleteWorkspace active: %v", err)
+	}
+	if len(updated.Workspaces) != 2 || updated.WorkspaceID != "ws-3" {
+		t.Fatalf("expected ws-1 deleted and fallback to ws-3 (enabled non-hidden), got id=%q ws=%#v", updated.WorkspaceID, updated.Workspaces)
+	}
+}

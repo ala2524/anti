@@ -62,6 +62,8 @@ func (a *App) registerGatewayRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/gateway/connections/{id}/workspace", a.handleGatewayConnectionWorkspace)
 	mux.HandleFunc("POST /api/gateway/connections/{id}/workspaces/discover", a.handleGatewayConnectionWorkspacesDiscover)
 	mux.HandleFunc("POST /api/gateway/connections/{id}/workspaces/select", a.handleGatewayConnectionWorkspacesSelect)
+	mux.HandleFunc("PATCH /api/gateway/connections/{id}/workspaces/{wsId}", a.handleGatewayConnectionWorkspacePatch)
+	mux.HandleFunc("DELETE /api/gateway/connections/{id}/workspaces/{wsId}", a.handleGatewayConnectionWorkspaceDelete)
 	mux.HandleFunc("POST /api/gateway/connections/{id}/refresh", a.handleGatewayConnectionRefresh)
 	mux.HandleFunc("POST /api/gateway/connections/{id}/test", a.handleGatewayConnectionTest)
 	mux.HandleFunc("POST /api/gateway/codex/oauth", a.handleGatewayCodexOAuth)
@@ -384,6 +386,40 @@ func (a *App) handleGatewayConnectionWorkspacesSelect(w http.ResponseWriter, r *
 		return
 	}
 	updated, err := db.SetWorkspacesEnabled(r.PathValue("id"), req.EnabledIDs, req.SelectAll, req.DefaultWorkspaceID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"connection": toConnectionDTO(*updated)})
+}
+
+func (a *App) handleGatewayConnectionWorkspacePatch(w http.ResponseWriter, r *http.Request) {
+	if err := a.syncGatewayDataPaths(); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	var req struct {
+		Name   *string `json:"name,omitempty"`
+		Hidden *bool   `json:"hidden,omitempty"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+	updated, err := db.UpdateWorkspaceMeta(r.PathValue("id"), r.PathValue("wsId"), req.Name, req.Hidden)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"connection": toConnectionDTO(*updated)})
+}
+
+func (a *App) handleGatewayConnectionWorkspaceDelete(w http.ResponseWriter, r *http.Request) {
+	if err := a.syncGatewayDataPaths(); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	updated, err := db.DeleteWorkspace(r.PathValue("id"), r.PathValue("wsId"))
 	if err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
 		return

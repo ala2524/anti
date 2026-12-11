@@ -333,6 +333,8 @@ export interface ProviderPreset {
 export interface WorkspaceInfo {
   id: string;
   name?: string;
+  custom_name?: boolean;
+  hidden?: boolean;
   role?: string;
   plan_type?: string;
   structure?: string;

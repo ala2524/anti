@@ -14,6 +14,8 @@ import (
 type WorkspaceInfo struct {
 	ID             string `json:"id"`
 	Name           string `json:"name,omitempty"`
+	CustomName     bool   `json:"custom_name,omitempty"`
+	Hidden         bool   `json:"hidden,omitempty"`
 	Role           string `json:"role,omitempty"`
 	PlanType       string `json:"plan_type,omitempty"`
 	Structure      string `json:"structure,omitempty"`
@@ -536,8 +538,18 @@ func MergeWorkspaces(existing, incoming []WorkspaceInfo) []WorkspaceInfo {
 			order = append(order, ws.ID)
 			return
 		}
-		if ws.Name != "" {
+		if prev.Hidden {
+			prev.Enabled = false
+		}
+		if ws.Name != "" && !(prev.CustomName && prev.Name != "") {
 			prev.Name = ws.Name
+		}
+		if ws.CustomName {
+			prev.CustomName = true
+		}
+		if ws.Hidden {
+			prev.Hidden = true
+			prev.Enabled = false
 		}
 		if ws.Role != "" {
 			prev.Role = ws.Role
@@ -630,6 +642,10 @@ func SetWorkspacesEnabled(connID string, enabledIDs []string, selectAll bool, de
 		}
 	}
 	for i := range c.Workspaces {
+		if c.Workspaces[i].Hidden {
+			c.Workspaces[i].Enabled = false
+			continue
+		}
 		if selectAll {
 			c.Workspaces[i].Enabled = true
 		} else {
@@ -650,6 +666,115 @@ func SetWorkspacesEnabled(connID string, enabledIDs []string, selectAll bool, de
 		}
 	}
 	if err := UpdateConnectionWorkspaces(c.ID, c.Workspaces, activeID, activeName); err != nil {
+		return nil, err
+	}
+	return GetProviderConnection(c.ID)
+}
+
+// UpdateWorkspaceMeta updates custom name and/or hidden state on a single workspace in a connection.
+func UpdateWorkspaceMeta(connID, workspaceID string, name *string, hidden *bool) (*ProviderConnection, error) {
+	c, err := GetProviderConnection(connID)
+	if err != nil {
+		return nil, err
+	}
+	wsID := strings.TrimSpace(workspaceID)
+	if wsID == "" {
+		return nil, fmt.Errorf("workspace_id is required")
+	}
+	found := false
+	activeID := ""
+	activeName := ""
+	for i := range c.Workspaces {
+		if c.Workspaces[i].ID != wsID {
+			continue
+		}
+		found = true
+		if name != nil {
+			trimmed := strings.TrimSpace(*name)
+			if trimmed == "" {
+				return nil, fmt.Errorf("workspace name cannot be empty")
+			}
+			c.Workspaces[i].Name = trimmed
+			c.Workspaces[i].CustomName = true
+			if c.Workspaces[i].ID == c.WorkspaceID {
+				activeID = c.WorkspaceID
+				activeName = trimmed
+			}
+		}
+		if hidden != nil {
+			c.Workspaces[i].Hidden = *hidden
+			if *hidden {
+				c.Workspaces[i].Enabled = false
+			}
+		}
+		break
+	}
+	if !found {
+		return nil, fmt.Errorf("workspace %q not found on connection %q", wsID, c.ID)
+	}
+	if err := UpdateConnectionWorkspaces(c.ID, c.Workspaces, activeID, activeName); err != nil {
+		return nil, err
+	}
+	return GetProviderConnection(c.ID)
+}
+
+// DeleteWorkspace removes a workspace from a connection's stored workspaces list.
+// If the deleted workspace was active, it falls back to the first remaining non-hidden enabled
+// or non-hidden workspace, or clears workspace_id if none remain.
+func DeleteWorkspace(connID, workspaceID string) (*ProviderConnection, error) {
+	c, err := GetProviderConnection(connID)
+	if err != nil {
+		return nil, err
+	}
+	wsID := strings.TrimSpace(workspaceID)
+	if wsID == "" {
+		return nil, fmt.Errorf("workspace_id is required")
+	}
+	remaining := make([]WorkspaceInfo, 0, len(c.Workspaces))
+	removed := false
+	for _, ws := range c.Workspaces {
+		if ws.ID == wsID {
+			removed = true
+			continue
+		}
+		remaining = append(remaining, ws)
+	}
+	if !removed {
+		return nil, fmt.Errorf("workspace %q not found on connection %q", wsID, c.ID)
+	}
+
+	activeID := c.WorkspaceID
+	activeName := c.WorkspaceName
+	if c.WorkspaceID == wsID {
+		activeID = ""
+		activeName = ""
+		for _, ws := range remaining {
+			if !ws.Hidden && ws.Enabled {
+				activeID = ws.ID
+				activeName = ws.Name
+				break
+			}
+		}
+		if activeID == "" {
+			for _, ws := range remaining {
+				if !ws.Hidden {
+					activeID = ws.ID
+					activeName = ws.Name
+					break
+				}
+			}
+		}
+	}
+
+	conn, _, err := openDB()
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	if _, err := conn.Exec(
+		`UPDATE provider_connections SET workspaces_json = ?, workspace_id = ?, workspace_name = ? WHERE id = ?`,
+		marshalWorkspaces(remaining), activeID, activeName, c.ID,
+	); err != nil {
 		return nil, err
 	}
 	return GetProviderConnection(c.ID)

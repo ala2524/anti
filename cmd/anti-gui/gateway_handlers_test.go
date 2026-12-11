@@ -145,4 +145,76 @@ func TestGatewayHandlersCRUDAndProxyLifecycle(t *testing.T) {
 	if selResp.Connection.WorkspaceID != "ws-2" || selResp.Connection.Workspaces[0].Enabled || !selResp.Connection.Workspaces[1].Enabled {
 		t.Fatalf("unexpected selective workspace result: %#v", selResp.Connection)
 	}
+
+	// 7. Rename connection label
+	labelReq := httptest.NewRequest(http.MethodPatch, "/api/gateway/connections/"+codexConn.ID, strings.NewReader(`{"label":"İş Hesabım"}`))
+	labelRec := httptest.NewRecorder()
+	handler.ServeHTTP(labelRec, labelReq)
+	if labelRec.Code != http.StatusOK {
+		t.Fatalf("connection label patch failed: %d %s", labelRec.Code, labelRec.Body.String())
+	}
+	var labelResp struct {
+		Connection gatewayConnectionDTO `json:"connection"`
+	}
+	_ = json.Unmarshal(labelRec.Body.Bytes(), &labelResp)
+	if labelResp.Connection.Label != "İş Hesabım" {
+		t.Fatalf("expected updated label, got %q", labelResp.Connection.Label)
+	}
+
+	// 8. Rename, hide, unhide, and delete workspace
+	wsRenameReq := httptest.NewRequest(http.MethodPatch, "/api/gateway/connections/"+codexConn.ID+"/workspaces/ws-2", strings.NewReader(`{"name":"Ekip Ana"}`))
+	wsRenameRec := httptest.NewRecorder()
+	handler.ServeHTTP(wsRenameRec, wsRenameReq)
+	if wsRenameRec.Code != http.StatusOK {
+		t.Fatalf("workspace rename failed: %d %s", wsRenameRec.Code, wsRenameRec.Body.String())
+	}
+	var wsRenameResp struct {
+		Connection gatewayConnectionDTO `json:"connection"`
+	}
+	_ = json.Unmarshal(wsRenameRec.Body.Bytes(), &wsRenameResp)
+	if wsRenameResp.Connection.Workspaces[1].Name != "Ekip Ana" || wsRenameResp.Connection.WorkspaceName != "Ekip Ana" {
+		t.Fatalf("expected workspace rename + active WorkspaceName sync, got %#v", wsRenameResp.Connection)
+	}
+
+	wsHideReq := httptest.NewRequest(http.MethodPatch, "/api/gateway/connections/"+codexConn.ID+"/workspaces/ws-2", strings.NewReader(`{"hidden":true}`))
+	wsHideRec := httptest.NewRecorder()
+	handler.ServeHTTP(wsHideRec, wsHideReq)
+	if wsHideRec.Code != http.StatusOK {
+		t.Fatalf("workspace hide failed: %d %s", wsHideRec.Code, wsHideRec.Body.String())
+	}
+	var wsHideResp struct {
+		Connection gatewayConnectionDTO `json:"connection"`
+	}
+	_ = json.Unmarshal(wsHideRec.Body.Bytes(), &wsHideResp)
+	if !wsHideResp.Connection.Workspaces[1].Hidden || wsHideResp.Connection.Workspaces[1].Enabled {
+		t.Fatalf("expected ws-2 hidden & disabled, got %#v", wsHideResp.Connection.Workspaces[1])
+	}
+
+	wsUnhideReq := httptest.NewRequest(http.MethodPatch, "/api/gateway/connections/"+codexConn.ID+"/workspaces/ws-2", strings.NewReader(`{"hidden":false}`))
+	wsUnhideRec := httptest.NewRecorder()
+	handler.ServeHTTP(wsUnhideRec, wsUnhideReq)
+	if wsUnhideRec.Code != http.StatusOK {
+		t.Fatalf("workspace unhide failed: %d %s", wsUnhideRec.Code, wsUnhideRec.Body.String())
+	}
+	var wsUnhideResp struct {
+		Connection gatewayConnectionDTO `json:"connection"`
+	}
+	_ = json.Unmarshal(wsUnhideRec.Body.Bytes(), &wsUnhideResp)
+	if wsUnhideResp.Connection.Workspaces[1].Hidden {
+		t.Fatalf("expected ws-2 unhidden, got %#v", wsUnhideResp.Connection.Workspaces[1])
+	}
+
+	wsDelReq := httptest.NewRequest(http.MethodDelete, "/api/gateway/connections/"+codexConn.ID+"/workspaces/ws-3", nil)
+	wsDelRec := httptest.NewRecorder()
+	handler.ServeHTTP(wsDelRec, wsDelReq)
+	if wsDelRec.Code != http.StatusOK {
+		t.Fatalf("workspace delete failed: %d %s", wsDelRec.Code, wsDelRec.Body.String())
+	}
+	var wsDelResp struct {
+		Connection gatewayConnectionDTO `json:"connection"`
+	}
+	_ = json.Unmarshal(wsDelRec.Body.Bytes(), &wsDelResp)
+	if len(wsDelResp.Connection.Workspaces) != 2 {
+		t.Fatalf("expected 2 workspaces remaining after delete, got %d", len(wsDelResp.Connection.Workspaces))
+	}
 }
