@@ -267,6 +267,24 @@ func (m *Manager) handleModels(w http.ResponseWriter, r *http.Request) {
 
 	seen := map[string]bool{}
 	var models []provider.ModelInfo
+	if combos, cErr := db.ListCombos(); cErr == nil {
+		for _, combo := range combos {
+			if !combo.Enabled || len(combo.Steps) == 0 {
+				continue
+			}
+			cid := "combo/" + combo.Name
+			if !seen[cid] {
+				seen[cid] = true
+				models = append(models, provider.ModelInfo{
+					ID:         cid,
+					Object:     "model",
+					Created:    combo.CreatedAt,
+					OwnedBy:    "anti-combo",
+					ProviderID: "combo",
+				})
+			}
+		}
+	}
 	for _, c := range conns {
 		if !c.Enabled {
 			continue
@@ -350,46 +368,133 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 		return
 	}
 
-	reqProvider, bareModel := ResolveTargetModel(key, reqMeta.Model, conns)
-	if err := m.keyMgr.AuthorizeRequest(key, reqProvider, reqMeta.Model); err != nil {
-		_ = db.RecordProxyUsage(&db.ProxyUsageLog{
-			APIKeyID:   key.ID,
-			ProviderID: reqProvider,
-			Model:      reqMeta.Model,
-			Endpoint:   endpoint,
-			StatusCode: policyStatusCode(err),
-			LatencyMS:  time.Since(started).Milliseconds(),
-			ErrorCode:  policyErrorCode(err),
-		})
-		writePolicyOrRouterError(w, err)
-		return
+	type executionAttempt struct {
+		cand        db.ProviderConnection
+		targetModel string
 	}
 
-	candidates, err := SelectCandidates(key, reqProvider, bareModel, conns)
-	if err != nil {
-		_ = db.RecordProxyUsage(&db.ProxyUsageLog{
-			APIKeyID:   key.ID,
-			ProviderID: reqProvider,
-			Model:      reqMeta.Model,
-			Endpoint:   endpoint,
-			StatusCode: policyStatusCode(err),
-			LatencyMS:  time.Since(started).Milliseconds(),
-			ErrorCode:  policyErrorCode(err),
-		})
-		writePolicyOrRouterError(w, err)
-		return
-	}
-
+	var attempts []executionAttempt
 	allowFailover := strings.ToLower(strings.TrimSpace(key.RoutingMode)) != "pinned" || strings.TrimSpace(key.PinnedWorkspaceID) == ""
+
+	if combo := findMatchingCombo(reqMeta.Model); combo != nil {
+		// Enforce key RPM / daily request limits once per incoming combo request.
+		if err := m.keyMgr.AuthorizeRequest(key, "", ""); err != nil {
+			_ = db.RecordProxyUsage(&db.ProxyUsageLog{
+				APIKeyID:   key.ID,
+				ProviderID: "combo",
+				Model:      reqMeta.Model,
+				Endpoint:   endpoint,
+				StatusCode: policyStatusCode(err),
+				LatencyMS:  time.Since(started).Milliseconds(),
+				ErrorCode:  policyErrorCode(err),
+			})
+			writePolicyOrRouterError(w, err)
+			return
+		}
+		allowFailover = true
+		var skipReasons []string
+		for _, step := range combo.Steps {
+			if len(key.AllowedProviders) > 0 && !containsStrFold(key.AllowedProviders, step.ProviderID) {
+				continue
+			}
+			stepKey := *key
+			if strings.EqualFold(stepKey.RoutingMode, "pinned") || stepKey.RoutingMode == "" {
+				stepKey.RoutingMode = "sticky_drain"
+				stepKey.PinnedConnectionID = ""
+				stepKey.PinnedWorkspaceID = ""
+			}
+			var stepConns []db.ProviderConnection
+			for _, c := range conns {
+				if !strings.EqualFold(c.ProviderID, step.ProviderID) {
+					continue
+				}
+				if step.ConnectionID != "" && c.ID != step.ConnectionID {
+					continue
+				}
+				stepConns = append(stepConns, c)
+			}
+			if len(stepConns) == 0 {
+				skipReasons = append(skipReasons, step.ProviderID+"/"+step.Model+": bağlantı yok")
+				continue
+			}
+			stepCands, sErr := SelectCandidates(&stepKey, step.ProviderID, step.Model, stepConns)
+			if sErr != nil {
+				skipReasons = append(skipReasons, step.ProviderID+"/"+step.Model+": "+sErr.Error())
+				continue
+			}
+			for _, sc := range stepCands {
+				attempts = append(attempts, executionAttempt{
+					cand:        sc,
+					targetModel: step.Model,
+				})
+			}
+		}
+		if len(attempts) == 0 {
+			msg := "combo için uygun etkin sağlayıcı bulunamadı"
+			if len(skipReasons) > 0 {
+				msg = strings.Join(skipReasons, "; ")
+			}
+			rErr := &RouterError{StatusCode: http.StatusServiceUnavailable, Code: "no_eligible_connection", Message: msg}
+			_ = db.RecordProxyUsage(&db.ProxyUsageLog{
+				APIKeyID:   key.ID,
+				ProviderID: "combo",
+				Model:      reqMeta.Model,
+				Endpoint:   endpoint,
+				StatusCode: http.StatusServiceUnavailable,
+				LatencyMS:  time.Since(started).Milliseconds(),
+				ErrorCode:  rErr.Code,
+			})
+			writePolicyOrRouterError(w, rErr)
+			return
+		}
+	} else {
+		reqProvider, bareModel := ResolveTargetModel(key, reqMeta.Model, conns)
+		if err := m.keyMgr.AuthorizeRequest(key, reqProvider, reqMeta.Model); err != nil {
+			_ = db.RecordProxyUsage(&db.ProxyUsageLog{
+				APIKeyID:   key.ID,
+				ProviderID: reqProvider,
+				Model:      reqMeta.Model,
+				Endpoint:   endpoint,
+				StatusCode: policyStatusCode(err),
+				LatencyMS:  time.Since(started).Milliseconds(),
+				ErrorCode:  policyErrorCode(err),
+			})
+			writePolicyOrRouterError(w, err)
+			return
+		}
+
+		candidates, err := SelectCandidates(key, reqProvider, bareModel, conns)
+		if err != nil {
+			_ = db.RecordProxyUsage(&db.ProxyUsageLog{
+				APIKeyID:   key.ID,
+				ProviderID: reqProvider,
+				Model:      reqMeta.Model,
+				Endpoint:   endpoint,
+				StatusCode: policyStatusCode(err),
+				LatencyMS:  time.Since(started).Milliseconds(),
+				ErrorCode:  policyErrorCode(err),
+			})
+			writePolicyOrRouterError(w, err)
+			return
+		}
+		for _, cand := range candidates {
+			attempts = append(attempts, executionAttempt{
+				cand:        cand,
+				targetModel: EffectiveModelForConnection(key, reqProvider, bareModel, cand),
+			})
+		}
+	}
+
 	var lastErr error
 
-	for idx, cand := range candidates {
+	for idx, attempt := range attempts {
+		cand := attempt.cand
+		targetModel := attempt.targetModel
 		adapter, aErr := m.resolveAdapter(cand.Adapter)
 		if aErr != nil {
 			lastErr = aErr
 			continue
 		}
-		targetModel := EffectiveModelForConnection(key, reqProvider, bareModel, cand)
 		releaseSlot, slotErr := m.acquireConnSlot(r.Context(), cand)
 		if slotErr != nil {
 			lastErr = slotErr
@@ -409,7 +514,7 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 			}
 			_ = db.TouchConnectionUsed(cand.ID)
 			_ = db.TouchAPIKeyUsed(key.ID)
-			if strings.EqualFold(strings.TrimSpace(key.RoutingMode), "sticky_drain") {
+			if strings.EqualFold(strings.TrimSpace(key.RoutingMode), "sticky_drain") || strings.HasPrefix(strings.ToLower(strings.TrimSpace(reqMeta.Model)), "combo/") {
 				RecordStickyChoice(key.ID, cand.ProviderID, cand.ID, cand.WorkspaceID)
 			}
 			if out.ObservedQuota != nil {
@@ -470,12 +575,24 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 			ErrorCode:    errCode,
 		})
 
-		if !allowFailover || idx == len(candidates)-1 {
+		if !allowFailover || idx == len(attempts)-1 {
 			break
 		}
 	}
 
 	writeUpstreamOrGenericError(w, lastErr)
+}
+
+func findMatchingCombo(rawModel string) *db.ComboRecord {
+	m := strings.TrimSpace(rawModel)
+	if m == "" {
+		return nil
+	}
+	rec, err := db.GetComboByIDOrName(m)
+	if err != nil || rec == nil || !rec.Enabled || len(rec.Steps) == 0 {
+		return nil
+	}
+	return rec
 }
 
 func (m *Manager) resolveAdapter(id string) (provider.Provider, error) {

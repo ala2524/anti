@@ -261,6 +261,17 @@ func ensureSchema(dbPath string) error {
 		);
 		CREATE INDEX IF NOT EXISTS idx_proxy_usage_ts ON proxy_usage_logs(timestamp);
 		CREATE INDEX IF NOT EXISTS idx_proxy_usage_key_ts ON proxy_usage_logs(api_key_id, timestamp);
+		CREATE TABLE IF NOT EXISTS proxy_combos (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL UNIQUE,
+			description TEXT DEFAULT '',
+			strategy TEXT NOT NULL DEFAULT 'priority_fallback',
+			steps_json TEXT NOT NULL DEFAULT '[]',
+			enabled INTEGER DEFAULT 1,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		);
+		CREATE INDEX IF NOT EXISTS idx_proxy_combos_name ON proxy_combos(name);
 	`)
 	if err != nil {
 		return err

@@ -569,3 +569,139 @@ func TestStickyDrainRoutingAndThresholdShift(t *testing.T) {
 		t.Fatalf("expected sticky lock updated to ws-2, got %q", lockedWS)
 	}
 }
+
+type mockComboAdapter struct {
+	failCodex bool
+	calls     []string
+}
+
+func (m *mockComboAdapter) AdapterID() string { return "mock_combo" }
+func (m *mockComboAdapter) EnsureFreshAuth(_ context.Context, conn *db.ProviderConnection) (*db.ConnectionAuth, error) {
+	return conn.Auth, nil
+}
+func (m *mockComboAdapter) FetchQuota(_ context.Context, _ *db.ProviderConnection) (*db.Quota, error) {
+	return nil, nil
+}
+func (m *mockComboAdapter) DiscoverModels(_ context.Context, _ *db.ProviderConnection) ([]provider.ModelInfo, error) {
+	return nil, nil
+}
+func (m *mockComboAdapter) ExecuteResponses(_ context.Context, _ *db.ProviderConnection, _ []byte, _ string, _ bool) (*provider.StreamOrJSON, error) {
+	return nil, nil
+}
+func (m *mockComboAdapter) ExecuteChat(_ context.Context, conn *db.ProviderConnection, _ []byte, model string, _ bool) (*provider.StreamOrJSON, error) {
+	m.calls = append(m.calls, conn.ProviderID+"/"+model+"@"+conn.WorkspaceID)
+	if m.failCodex && conn.ProviderID == "codex" {
+		return nil, &provider.UpstreamError{
+			ProviderID: "codex",
+			StatusCode: http.StatusTooManyRequests,
+			Code:       "rate_limit",
+			Message:    "codex exhausted",
+			RetryAfter: time.Minute,
+		}
+	}
+	return &provider.StreamOrJSON{
+		StatusCode:  http.StatusOK,
+		ContentType: "application/json",
+		JSONBody:    []byte(`{"id":"ok","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"Combo Fallback OK"},"finish_reason":"stop"}]}`),
+	}, nil
+}
+
+func TestProxyComboModelsAndMultiProviderFailover(t *testing.T) {
+	setupProxyTestDB(t)
+	ClearStickyChoices()
+	t.Cleanup(ClearStickyChoices)
+
+	_, err := db.UpsertProviderConnection(&db.ProviderConnection{
+		ProviderID:  "codex",
+		Adapter:     "codex_oauth",
+		Label:       "Main Codex",
+		Email:       "combo@example.com",
+		WorkspaceID: "ws-1",
+		Workspaces: []db.WorkspaceInfo{
+			{ID: "ws-1", Name: "Sop07", Enabled: true},
+			{ID: "ws-2", Name: "Sop11", Enabled: true},
+		},
+		Models:   []string{"gpt-5.6-sol"},
+		Enabled:  true,
+		AuthType: "oauth_pkce",
+		Auth:     &db.ConnectionAuth{AccessToken: "tok"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.UpsertProviderConnection(&db.ProviderConnection{
+		ProviderID: "deepseek",
+		Adapter:    "openai_compat",
+		Label:      "DeepSeek Backup",
+		BaseURL:    "https://api.deepseek.com/v1",
+		Models:     []string{"deepseek-chat"},
+		Enabled:    true,
+		AuthType:   "api_key",
+		Auth:       &db.ConnectionAuth{StaticAuth: "ds-cred"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.UpsertCombo(&db.ComboRecord{
+		Name:     "coding-pro",
+		Strategy: "priority_fallback",
+		Steps: []db.ComboStep{
+			{ProviderID: "codex", Model: "gpt-5.6-sol"},
+			{ProviderID: "deepseek", Model: "deepseek-chat"},
+		},
+		Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	plain, pfx, hash, _ := apikey.GenerateKey()
+	_, err = db.CreateAPIKey(&db.APIKeyRecord{
+		Name:        "combo-key",
+		KeyPrefix:   pfx,
+		KeyHash:     hash,
+		RoutingMode: "sticky_drain",
+		RPMLimit:    30,
+		Enabled:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mock := &mockComboAdapter{failCodex: true}
+	mgr := NewManager()
+	mgr.adapterResolver = func(string) (provider.Provider, error) { return mock, nil }
+	gw := httptest.NewServer(mgr.Handler())
+	defer gw.Close()
+
+	// 1. /v1/models must expose combo/coding-pro
+	mReq, _ := http.NewRequest(http.MethodGet, gw.URL+"/v1/models", nil)
+	mReq.Header.Set("Authorization", "Bearer "+plain)
+	mResp, err := http.DefaultClient.Do(mReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mBody, _ := io.ReadAll(mResp.Body)
+	_ = mResp.Body.Close()
+	if mResp.StatusCode != http.StatusOK || !strings.Contains(string(mBody), `"combo/coding-pro"`) {
+		t.Fatalf("expected combo/coding-pro in /v1/models, got %d %s", mResp.StatusCode, mBody)
+	}
+
+	// 2. Request combo/coding-pro -> drains both Codex workspaces (429), then seamlessly falls back to deepseek/deepseek-chat!
+	reqBody := []byte(`{"model":"combo/coding-pro","messages":[{"role":"user","content":"hi"}]}`)
+	req, _ := http.NewRequest(http.MethodPost, gw.URL+"/v1/chat/completions", bytes.NewReader(reqBody))
+	req.Header.Set("Authorization", "Bearer "+plain)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(out), "Combo Fallback OK") {
+		t.Fatalf("expected combo failover to deepseek, got %d %s", resp.StatusCode, out)
+	}
+	if len(mock.calls) != 3 || mock.calls[2] != "deepseek/deepseek-chat@" {
+		t.Fatalf("expected 2 codex workspace attempts + 1 deepseek fallback, got %v", mock.calls)
+	}
+}

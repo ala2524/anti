@@ -217,4 +217,30 @@ func TestGatewayHandlersCRUDAndProxyLifecycle(t *testing.T) {
 	if len(wsDelResp.Connection.Workspaces) != 2 {
 		t.Fatalf("expected 2 workspaces remaining after delete, got %d", len(wsDelResp.Connection.Workspaces))
 	}
+
+	// 9. Combos CRUD
+	comboReq := httptest.NewRequest(http.MethodPost, "/api/gateway/combos", strings.NewReader(`{"name":"coding-pro","steps":[{"provider_id":"codex","model":"gpt-5.6-sol"},{"provider_id":"ollama","model":"qwen2.5-coder"}]}`))
+	comboRec := httptest.NewRecorder()
+	handler.ServeHTTP(comboRec, comboReq)
+	if comboRec.Code != http.StatusCreated || !strings.Contains(comboRec.Body.String(), `"coding-pro"`) {
+		t.Fatalf("POST /api/gateway/combos failed: %d %s", comboRec.Code, comboRec.Body.String())
+	}
+	var comboResp struct {
+		Combo db.ComboRecord `json:"combo"`
+	}
+	_ = json.Unmarshal(comboRec.Body.Bytes(), &comboResp)
+
+	listComboReq := httptest.NewRequest(http.MethodGet, "/api/gateway/combos", nil)
+	listComboRec := httptest.NewRecorder()
+	handler.ServeHTTP(listComboRec, listComboReq)
+	if listComboRec.Code != http.StatusOK || !strings.Contains(listComboRec.Body.String(), `"coding-pro"`) {
+		t.Fatalf("GET /api/gateway/combos failed: %d %s", listComboRec.Code, listComboRec.Body.String())
+	}
+
+	delComboReq := httptest.NewRequest(http.MethodDelete, "/api/gateway/combos/"+comboResp.Combo.ID, nil)
+	delComboRec := httptest.NewRecorder()
+	handler.ServeHTTP(delComboRec, delComboReq)
+	if delComboRec.Code != http.StatusOK {
+		t.Fatalf("DELETE /api/gateway/combos failed: %d %s", delComboRec.Code, delComboRec.Body.String())
+	}
 }

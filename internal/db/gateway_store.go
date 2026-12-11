@@ -1348,3 +1348,178 @@ func ListRecentProxyUsageLogs(limit int, keyID string) ([]ProxyUsageLog, error) 
 	}
 	return out, rows.Err()
 }
+
+// ComboStep defines a single ordered target in a 9Router-style model combo chain.
+type ComboStep struct {
+	ProviderID   string `json:"provider_id"`
+	Model        string `json:"model"`
+	ConnectionID string `json:"connection_id,omitempty"`
+}
+
+// ComboRecord defines a named virtual model (exposed as combo/<name>) that chains multiple
+// provider/model steps with automatic failover across workspaces and providers.
+type ComboRecord struct {
+	ID          string      `json:"id"`
+	Name        string      `json:"name"`
+	Description string      `json:"description,omitempty"`
+	Strategy    string      `json:"strategy"`
+	Steps       []ComboStep `json:"steps"`
+	Enabled     bool        `json:"enabled"`
+	CreatedAt   int64       `json:"created_at"`
+	UpdatedAt   int64       `json:"updated_at"`
+}
+
+func normalizeComboName(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	s = strings.TrimPrefix(s, "combo/")
+	return strings.TrimSpace(s)
+}
+
+// UpsertCombo creates or updates a named model combo in proxy_combos.
+func UpsertCombo(c *ComboRecord) (*ComboRecord, error) {
+	if c == nil {
+		return nil, fmt.Errorf("nil combo")
+	}
+	c.Name = normalizeComboName(c.Name)
+	if c.Name == "" {
+		return nil, fmt.Errorf("combo name is required")
+	}
+	cleanedSteps := make([]ComboStep, 0, len(c.Steps))
+	for _, st := range c.Steps {
+		prov := strings.ToLower(strings.TrimSpace(st.ProviderID))
+		mod := strings.TrimSpace(st.Model)
+		if prov == "" && strings.Contains(mod, "/") {
+			parts := strings.SplitN(mod, "/", 2)
+			prov = strings.ToLower(strings.TrimSpace(parts[0]))
+			mod = strings.TrimSpace(parts[1])
+		}
+		if prov == "" || mod == "" {
+			continue
+		}
+		cleanedSteps = append(cleanedSteps, ComboStep{
+			ProviderID:   prov,
+			Model:        mod,
+			ConnectionID: strings.TrimSpace(st.ConnectionID),
+		})
+	}
+	if len(cleanedSteps) == 0 {
+		return nil, fmt.Errorf("combo requires at least one valid provider/model step")
+	}
+	c.Steps = cleanedSteps
+	c.Strategy = strings.ToLower(strings.TrimSpace(c.Strategy))
+	if c.Strategy == "" {
+		c.Strategy = "priority_fallback"
+	}
+
+	conn, _, err := openDB()
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+
+	now := time.Now().Unix()
+	if strings.TrimSpace(c.ID) == "" {
+		var existingID string
+		var createdAt int64
+		if err := conn.QueryRow(`SELECT id, created_at FROM proxy_combos WHERE lower(name) = lower(?)`, c.Name).Scan(&existingID, &createdAt); err == nil {
+			c.ID = existingID
+			if c.CreatedAt == 0 {
+				c.CreatedAt = createdAt
+			}
+		} else {
+			c.ID = newID()
+		}
+	}
+	if c.CreatedAt == 0 {
+		c.CreatedAt = now
+	}
+	c.UpdatedAt = now
+
+	stepsRaw, err := json.Marshal(c.Steps)
+	if err != nil {
+		return nil, err
+	}
+	enabledInt := 0
+	if c.Enabled {
+		enabledInt = 1
+	}
+
+	_, err = conn.Exec(`
+		INSERT INTO proxy_combos (id, name, description, strategy, steps_json, enabled, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			name = excluded.name,
+			description = excluded.description,
+			strategy = excluded.strategy,
+			steps_json = excluded.steps_json,
+			enabled = excluded.enabled,
+			updated_at = excluded.updated_at
+	`, c.ID, c.Name, strings.TrimSpace(c.Description), c.Strategy, string(stepsRaw), enabledInt, c.CreatedAt, c.UpdatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return GetComboByIDOrName(c.ID)
+}
+
+// ListCombos returns all configured model combos ordered by name.
+func ListCombos() ([]ComboRecord, error) {
+	conn, _, err := openDB()
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+
+	rows, err := conn.Query(`SELECT id, name, COALESCE(description,''), strategy, COALESCE(steps_json,'[]'), enabled, created_at, updated_at FROM proxy_combos ORDER BY name ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []ComboRecord
+	for rows.Next() {
+		var rec ComboRecord
+		var stepsRaw string
+		var enabledInt int
+		if err := rows.Scan(&rec.ID, &rec.Name, &rec.Description, &rec.Strategy, &stepsRaw, &enabledInt, &rec.CreatedAt, &rec.UpdatedAt); err != nil {
+			return nil, err
+		}
+		rec.Enabled = enabledInt != 0
+		_ = json.Unmarshal([]byte(stepsRaw), &rec.Steps)
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+// GetComboByIDOrName looks up a combo by ID, exact name, or `combo/<name>`.
+func GetComboByIDOrName(query string) (*ComboRecord, error) {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return nil, fmt.Errorf("combo query is empty")
+	}
+	norm := normalizeComboName(q)
+	list, err := ListCombos()
+	if err != nil {
+		return nil, err
+	}
+	for i := range list {
+		if list[i].ID == q || strings.EqualFold(list[i].Name, norm) {
+			return &list[i], nil
+		}
+	}
+	return nil, fmt.Errorf("combo %q not found", query)
+}
+
+// DeleteCombo removes a combo by ID or name.
+func DeleteCombo(idOrName string) error {
+	rec, err := GetComboByIDOrName(idOrName)
+	if err != nil {
+		return err
+	}
+	conn, _, err := openDB()
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	_, err = conn.Exec(`DELETE FROM proxy_combos WHERE id = ?`, rec.ID)
+	return err
+}

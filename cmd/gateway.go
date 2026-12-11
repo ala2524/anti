@@ -58,12 +58,19 @@ var (
 	proxyTestKey        string
 	proxyTestModel      string
 	proxyTestBaseURL    string
+
+	comboCreateName     string
+	comboCreateSteps    string
+	comboCreateStrategy string
+	comboCreateDesc     string
+	comboListJSON       bool
 )
 
 func init() {
 	RootCmd.AddCommand(providerCmd)
 	RootCmd.AddCommand(keyCmd)
 	RootCmd.AddCommand(proxyCmd)
+	RootCmd.AddCommand(comboCmd)
 
 	providerCmd.AddCommand(providerPresetsCmd)
 
@@ -100,7 +107,7 @@ func init() {
 	providerCmd.AddCommand(providerRemoveCmd)
 
 	keyCreateCmd.Flags().StringVar(&keyCreateName, "name", "", "Name for this local API key (required)")
-	keyCreateCmd.Flags().StringVar(&keyCreateMode, "mode", "pinned", "Routing mode (pinned|quota_aware|round_robin|fallback)")
+	keyCreateCmd.Flags().StringVar(&keyCreateMode, "mode", "sticky_drain", "Routing mode (sticky_drain|pinned|quota_aware|round_robin|fallback)")
 	keyCreateCmd.Flags().StringVar(&keyCreateConn, "connection", "", "Pinned or primary provider connection ID/label/email")
 	keyCreateCmd.Flags().StringVar(&keyCreateWorkspace, "workspace", "", "Pinned Codex workspace ID (ChatGPT-Account-ID)")
 	keyCreateCmd.Flags().StringVar(&keyCreateProviders, "providers", "", "Comma-separated allowed provider IDs")
@@ -116,6 +123,15 @@ func init() {
 	keyCmd.AddCommand(keyResumeCmd)
 	keyCmd.AddCommand(keyRevokeCmd)
 	keyCmd.AddCommand(keyUsageCmd)
+
+	comboCreateCmd.Flags().StringVar(&comboCreateName, "name", "", "Combo name (exposed as combo/<name>, required)")
+	comboCreateCmd.Flags().StringVar(&comboCreateSteps, "steps", "", "Comma-separated provider/model steps (e.g. codex/gpt-5.6-sol,deepseek/deepseek-chat)")
+	comboCreateCmd.Flags().StringVar(&comboCreateStrategy, "strategy", "priority_fallback", "Combo strategy (priority_fallback)")
+	comboCreateCmd.Flags().StringVar(&comboCreateDesc, "desc", "", "Optional description")
+	comboCmd.AddCommand(comboCreateCmd)
+	comboListCmd.Flags().BoolVar(&comboListJSON, "json", false, "Output combos as JSON")
+	comboCmd.AddCommand(comboListCmd)
+	comboCmd.AddCommand(comboRemoveCmd)
 
 	proxyStartCmd.Flags().StringVar(&proxyHostOpt, "host", proxy.DefaultHost, "Bind host (default 127.0.0.1)")
 	proxyStartCmd.Flags().IntVar(&proxyPortOpt, "port", proxy.DefaultPort, "Bind TCP port (default 20128)")
@@ -714,6 +730,91 @@ var proxyTestCmd = &cobra.Command{
 		if resp.StatusCode >= 400 {
 			return fmt.Errorf("proxy test HTTP %d döndürdü", resp.StatusCode)
 		}
+		return nil
+	},
+}
+
+var comboCmd = &cobra.Command{
+	Use:   "combo",
+	Short: "Manage 9Router-style named model combos (combo/<name>)",
+}
+
+var comboCreateCmd = &cobra.Command{
+	Use:   "create",
+	Short: "Create or update a named model combo chain",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if err := db.EnsureStore(); err != nil {
+			return err
+		}
+		var steps []db.ComboStep
+		for _, item := range splitCSV(comboCreateSteps) {
+			parts := strings.SplitN(item, "/", 2)
+			if len(parts) != 2 {
+				return fmt.Errorf("geçersiz adım %q (beklenen: provider/model, örn. codex/gpt-5.6-sol)", item)
+			}
+			steps = append(steps, db.ComboStep{
+				ProviderID: strings.TrimSpace(parts[0]),
+				Model:      strings.TrimSpace(parts[1]),
+			})
+		}
+		saved, err := db.UpsertCombo(&db.ComboRecord{
+			Name:        comboCreateName,
+			Description: comboCreateDesc,
+			Strategy:    comboCreateStrategy,
+			Steps:       steps,
+			Enabled:     true,
+		})
+		if err != nil {
+			return err
+		}
+		cmd.Printf("Combo kaydedildi: combo/%s (%d adım)\n", saved.Name, len(saved.Steps))
+		return nil
+	},
+}
+
+var comboListCmd = &cobra.Command{
+	Use:   "list",
+	Short: "List configured model combos",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if err := db.EnsureStore(); err != nil {
+			return err
+		}
+		list, err := db.ListCombos()
+		if err != nil {
+			return err
+		}
+		if comboListJSON {
+			b, _ := json.MarshalIndent(list, "", "  ")
+			cmd.Println(string(b))
+			return nil
+		}
+		if len(list) == 0 {
+			cmd.Println("Henüz combo tanımlı değil. Oluşturmak için: anti combo create --name coding-pro --steps codex/gpt-5.6-sol,deepseek/deepseek-chat")
+			return nil
+		}
+		for _, c := range list {
+			var parts []string
+			for _, s := range c.Steps {
+				parts = append(parts, s.ProviderID+"/"+s.Model)
+			}
+			cmd.Printf("combo/%-18s [%s] -> %s\n", c.Name, c.Strategy, strings.Join(parts, " -> "))
+		}
+		return nil
+	},
+}
+
+var comboRemoveCmd = &cobra.Command{
+	Use:   "remove <id-or-name>",
+	Short: "Delete a model combo",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if err := db.EnsureStore(); err != nil {
+			return err
+		}
+		if err := db.DeleteCombo(args[0]); err != nil {
+			return err
+		}
+		cmd.Printf("Combo silindi: %s\n", args[0])
 		return nil
 	},
 }

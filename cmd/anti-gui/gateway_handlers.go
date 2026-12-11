@@ -74,6 +74,11 @@ func (a *App) registerGatewayRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH /api/gateway/keys/{id}", a.handleGatewayKeyPatch)
 	mux.HandleFunc("DELETE /api/gateway/keys/{id}", a.handleGatewayKeyDelete)
 
+	mux.HandleFunc("GET /api/gateway/combos", a.handleGatewayCombosList)
+	mux.HandleFunc("POST /api/gateway/combos", a.handleGatewayCombosCreate)
+	mux.HandleFunc("PATCH /api/gateway/combos/{id}", a.handleGatewayComboPatch)
+	mux.HandleFunc("DELETE /api/gateway/combos/{id}", a.handleGatewayComboDelete)
+
 	mux.HandleFunc("GET /api/gateway/proxy/status", a.handleGatewayProxyStatus)
 	mux.HandleFunc("POST /api/gateway/proxy/start", a.handleGatewayProxyStart)
 	mux.HandleFunc("POST /api/gateway/proxy/stop", a.handleGatewayProxyStop)
@@ -158,7 +163,10 @@ func (a *App) handleGatewayConnectionsList(w http.ResponseWriter, r *http.Reques
 	for _, c := range conns {
 		out = append(out, toConnectionDTO(c))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"connections": out})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"connections":       out,
+		"sticky_workspaces": proxy.SnapshotStickyWorkspaces(),
+	})
 }
 
 func (a *App) handleGatewayConnectionsCreate(w http.ResponseWriter, r *http.Request) {
@@ -848,4 +856,112 @@ func (a *App) handleGatewayUsage(w http.ResponseWriter, r *http.Request) {
 		"summary": sum,
 		"logs":    logs,
 	})
+}
+
+func (a *App) handleGatewayCombosList(w http.ResponseWriter, r *http.Request) {
+	if err := a.syncGatewayDataPaths(); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	list, err := db.ListCombos()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if list == nil {
+		list = []db.ComboRecord{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"combos": list})
+}
+
+func (a *App) handleGatewayCombosCreate(w http.ResponseWriter, r *http.Request) {
+	if err := a.syncGatewayDataPaths(); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	var req struct {
+		ID          string         `json:"id,omitempty"`
+		Name        string         `json:"name"`
+		Description string         `json:"description,omitempty"`
+		Strategy    string         `json:"strategy,omitempty"`
+		Steps       []db.ComboStep `json:"steps"`
+		Enabled     *bool          `json:"enabled,omitempty"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+	enabled := true
+	if req.Enabled != nil {
+		enabled = *req.Enabled
+	}
+	saved, err := db.UpsertCombo(&db.ComboRecord{
+		ID:          req.ID,
+		Name:        req.Name,
+		Description: req.Description,
+		Strategy:    req.Strategy,
+		Steps:       req.Steps,
+		Enabled:     enabled,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"combo": saved})
+}
+
+func (a *App) handleGatewayComboPatch(w http.ResponseWriter, r *http.Request) {
+	if err := a.syncGatewayDataPaths(); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	existing, err := db.GetComboByIDOrName(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	var req struct {
+		Name        *string         `json:"name,omitempty"`
+		Description *string         `json:"description,omitempty"`
+		Strategy    *string         `json:"strategy,omitempty"`
+		Steps       *[]db.ComboStep `json:"steps,omitempty"`
+		Enabled     *bool           `json:"enabled,omitempty"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+	if req.Name != nil {
+		existing.Name = *req.Name
+	}
+	if req.Description != nil {
+		existing.Description = *req.Description
+	}
+	if req.Strategy != nil {
+		existing.Strategy = *req.Strategy
+	}
+	if req.Steps != nil {
+		existing.Steps = *req.Steps
+	}
+	if req.Enabled != nil {
+		existing.Enabled = *req.Enabled
+	}
+	saved, err := db.UpsertCombo(existing)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"combo": saved})
+}
+
+func (a *App) handleGatewayComboDelete(w http.ResponseWriter, r *http.Request) {
+	if err := a.syncGatewayDataPaths(); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err := db.DeleteCombo(r.PathValue("id")); err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
 }

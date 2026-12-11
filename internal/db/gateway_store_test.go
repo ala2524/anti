@@ -292,3 +292,42 @@ func TestWorkspaceRenameHideAndDelete(t *testing.T) {
 		t.Fatalf("expected ws-1 deleted and fallback to ws-3 (enabled non-hidden), got id=%q ws=%#v", updated.WorkspaceID, updated.Workspaces)
 	}
 }
+
+func TestGatewayCombosCRUD(t *testing.T) {
+	setupGatewayTestDB(t)
+
+	created, err := UpsertCombo(&ComboRecord{
+		Name:        "combo/coding-pro",
+		Description: "Codex 5-WS then DeepSeek fallback",
+		Strategy:    "priority_fallback",
+		Steps: []ComboStep{
+			{ProviderID: "codex", Model: "gpt-5.6-sol"},
+			{ProviderID: "deepseek", Model: "deepseek-chat"},
+		},
+		Enabled: true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertCombo: %v", err)
+	}
+	if created.Name != "coding-pro" || len(created.Steps) != 2 {
+		t.Fatalf("unexpected combo: %#v", created)
+	}
+
+	found, err := GetComboByIDOrName("combo/coding-pro")
+	if err != nil || found.ID != created.ID {
+		t.Fatalf("GetComboByIDOrName failed: %#v err=%v", found, err)
+	}
+
+	list, err := ListCombos()
+	if err != nil || len(list) != 1 {
+		t.Fatalf("ListCombos unexpected: %#v err=%v", list, err)
+	}
+
+	if err := DeleteCombo("coding-pro"); err != nil {
+		t.Fatalf("DeleteCombo: %v", err)
+	}
+	list2, _ := ListCombos()
+	if len(list2) != 0 {
+		t.Fatalf("expected 0 combos after delete, got %d", len(list2))
+	}
+}
