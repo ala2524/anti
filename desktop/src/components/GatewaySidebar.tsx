@@ -311,6 +311,10 @@ export function GatewaySidebar({
                       <Badge variant="warning" className="h-4 px-1 text-[9px]">
                         Pasif
                       </Badge>
+                    ) : !c.has_auth && c.auth_type !== "none" ? (
+                      <Badge variant="destructive" className="h-4 px-1 text-[9px]">
+                        OAuth Yenile
+                      </Badge>
                     ) : inCooldown ? (
                       <Badge variant="destructive" className="h-4 px-1 text-[9px]">
                         Cooldown

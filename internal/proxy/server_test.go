@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -37,7 +38,13 @@ func TestProxyLoopbackSafetyAndStartStop(t *testing.T) {
 	if err := mgr.Start("0.0.0.0", 0, false); err == nil {
 		t.Fatalf("expected non-loopback host to be refused")
 	}
-	if err := mgr.Start("127.0.0.1", 0, false); err != nil {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	freePort := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	if err := mgr.Start("127.0.0.1", freePort, false); err != nil {
 		t.Fatalf("Start loopback failed: %v", err)
 	}
 	defer func() { _ = mgr.Stop(context.Background()) }()
@@ -789,5 +796,19 @@ func TestSmartOrchestrateComplexityAndQuotaDownshift(t *testing.T) {
 	fastReq := []byte(`{"model":"combo/coding-pro","messages":[{"role":"user","content":"Şu cümleyi İngilizceye kısaca çevir"}]}`)
 	if got := OrderComboStepsForSmartOrchestration(roleSteps, fastReq, mkConn(90), key)[0].Model; got != "gpt-6-luna" {
 		t.Fatalf("expected fast intent -> gpt-6-luna, got %s", got)
+	}
+}
+
+func TestExtractSSELineUsage(t *testing.T) {
+	chatLine := `data: {"id":"cmpl-1","choices":[],"usage":{"prompt_tokens":1250,"completion_tokens":340,"total_tokens":1590}}`
+	u := extractSSELineUsage(chatLine)
+	if u == nil || u.PromptTokens != 1250 || u.CompletionTokens != 340 {
+		t.Fatalf("expected chat SSE usage 1250/340, got %#v", u)
+	}
+
+	respLine := `data: {"type":"response.completed","response":{"id":"r1","usage":{"input_tokens":800,"output_tokens":210}}}`
+	u2 := extractSSELineUsage(respLine)
+	if u2 == nil || u2.PromptTokens != 800 || u2.CompletionTokens != 210 {
+		t.Fatalf("expected responses SSE usage 800/210, got %#v", u2)
 	}
 }

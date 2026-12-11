@@ -787,6 +787,28 @@ export function GatewayConnectionsPage({
           </CardHeader>
 
           <CardContent className="space-y-4 text-xs">
+            {!selectedConn.has_auth && selectedConn.auth_type !== "none" ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-2.5 text-destructive">
+                <div className="flex items-center gap-2">
+                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                  <span>
+                    Kimlik bilgisi çözülemedi (şifreleme anahtarı <code>.mk</code> değişmiş veya oturum eksik olabilir). Proxy isteklerinin çalışması için yeniden bağlanın.
+                  </span>
+                </div>
+                {selectedConn.provider_id === "codex" ? (
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    disabled={busy}
+                    onClick={() => onOpenCodexOAuth(selectedConn.email)}
+                    className="h-7 text-xs"
+                  >
+                    OAuth Yenile
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
+
             {selectedConn.status_reason ? (
               <div className="flex items-center gap-2 rounded-md border border-warning/40 bg-warning/10 p-2 text-warning">
                 <AlertTriangle className="h-4 w-4 shrink-0" />

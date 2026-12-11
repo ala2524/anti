@@ -233,8 +233,8 @@ export function GatewayKeysPage({
 
   const applyRecommendedSmartChain = () => {
     const preferredOrder: Array<{ model: string; role: string }> = [
-      { model: "gpt-6.3-astra", role: "plan" },
       { model: "gpt-6.2-astra", role: "plan" },
+      { model: "gpt-6.3-astra", role: "plan" },
       { model: "gpt-6.2-sol", role: "code" },
       { model: "gpt-6.1-terra", role: "debug" },
       { model: "gpt-6-luna", role: "fast" },
@@ -247,7 +247,10 @@ export function GatewayKeysPage({
           codexEntry.models.some((cm) => cm.toLowerCase() === item.model) &&
           !next.some((s) => s.model === item.model)
         ) {
-          if (item.model === "gpt-6.2-astra" && next.some((s) => s.model === "gpt-6.3-astra")) {
+          if (
+            (item.model === "gpt-6.3-astra" || item.model === "gpt-6.2-astra") &&
+            next.some((s) => s.role === "plan")
+          ) {
             continue;
           }
           next.push({ provider_id: "codex", model: item.model, role: item.role });

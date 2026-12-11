@@ -528,10 +528,15 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 					_ = db.UpdateConnectionQuota(cand.ID, out.ObservedQuota, cand.PlanType)
 				}
 			}
+			streamUsage := writeStreamOrJSON(w, out)
 			var pTok, cTok int
 			if out.Usage != nil {
 				pTok = out.Usage.PromptTokens
 				cTok = out.Usage.CompletionTokens
+			}
+			if streamUsage != nil && (streamUsage.PromptTokens > 0 || streamUsage.CompletionTokens > 0) {
+				pTok = streamUsage.PromptTokens
+				cTok = streamUsage.CompletionTokens
 			}
 			_ = db.RecordProxyUsage(&db.ProxyUsageLog{
 				APIKeyID:         key.ID,
@@ -545,7 +550,6 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 				CompletionTokens: cTok,
 				LatencyMS:        time.Since(started).Milliseconds(),
 			})
-			writeStreamOrJSON(w, out)
 			return
 		}
 		releaseSlot()
@@ -606,7 +610,7 @@ func (m *Manager) resolveAdapter(id string) (provider.Provider, error) {
 	return provider.GetAdapter(id)
 }
 
-func writeStreamOrJSON(w http.ResponseWriter, out *provider.StreamOrJSON) {
+func writeStreamOrJSON(w http.ResponseWriter, out *provider.StreamOrJSON) *provider.TokenUsage {
 	if out.IsStream && out.Body != nil {
 		defer out.Body.Close()
 		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
@@ -615,19 +619,42 @@ func writeStreamOrJSON(w http.ResponseWriter, out *provider.StreamOrJSON) {
 		w.WriteHeader(out.StatusCode)
 		flusher, _ := w.(http.Flusher)
 		buf := make([]byte, 4096)
+		var lineBuf strings.Builder
+		var observed *provider.TokenUsage
 		for {
 			n, err := out.Body.Read(buf)
 			if n > 0 {
-				_, _ = w.Write(buf[:n])
+				chunk := buf[:n]
+				_, _ = w.Write(chunk)
 				if flusher != nil {
 					flusher.Flush()
+				}
+				lineBuf.Write(chunk)
+				for {
+					s := lineBuf.String()
+					nl := strings.IndexByte(s, '\n')
+					if nl < 0 {
+						break
+					}
+					line := strings.TrimSpace(s[:nl])
+					rest := s[nl+1:]
+					lineBuf.Reset()
+					lineBuf.WriteString(rest)
+					if u := extractSSELineUsage(line); u != nil {
+						observed = u
+					}
 				}
 			}
 			if err != nil {
 				break
 			}
 		}
-		return
+		if rem := strings.TrimSpace(lineBuf.String()); rem != "" {
+			if u := extractSSELineUsage(rem); u != nil {
+				observed = u
+			}
+		}
+		return observed
 	}
 	ct := out.ContentType
 	if ct == "" {
@@ -636,6 +663,65 @@ func writeStreamOrJSON(w http.ResponseWriter, out *provider.StreamOrJSON) {
 	w.Header().Set("Content-Type", ct)
 	w.WriteHeader(out.StatusCode)
 	_, _ = w.Write(out.JSONBody)
+	return out.Usage
+}
+
+func extractSSELineUsage(line string) *provider.TokenUsage {
+	if !strings.HasPrefix(line, "data:") || !strings.Contains(line, `"usage"`) {
+		return nil
+	}
+	raw := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+	if raw == "" || raw == "[DONE]" {
+		return nil
+	}
+	var payload struct {
+		Usage *struct {
+			PromptTokens     int `json:"prompt_tokens"`
+			CompletionTokens int `json:"completion_tokens"`
+			InputTokens      int `json:"input_tokens"`
+			OutputTokens     int `json:"output_tokens"`
+			TotalTokens      int `json:"total_tokens"`
+		} `json:"usage"`
+		Response *struct {
+			Usage *struct {
+				PromptTokens     int `json:"prompt_tokens"`
+				CompletionTokens int `json:"completion_tokens"`
+				InputTokens      int `json:"input_tokens"`
+				OutputTokens     int `json:"output_tokens"`
+				TotalTokens      int `json:"total_tokens"`
+			} `json:"usage"`
+		} `json:"response"`
+	}
+	if json.Unmarshal([]byte(raw), &payload) != nil {
+		return nil
+	}
+	u := payload.Usage
+	if u == nil && payload.Response != nil {
+		u = payload.Response.Usage
+	}
+	if u == nil {
+		return nil
+	}
+	inTok := u.PromptTokens
+	if inTok == 0 {
+		inTok = u.InputTokens
+	}
+	outTok := u.CompletionTokens
+	if outTok == 0 {
+		outTok = u.OutputTokens
+	}
+	if inTok == 0 && outTok == 0 {
+		return nil
+	}
+	tot := u.TotalTokens
+	if tot == 0 {
+		tot = inTok + outTok
+	}
+	return &provider.TokenUsage{
+		PromptTokens:     inTok,
+		CompletionTokens: outTok,
+		TotalTokens:      tot,
+	}
 }
 
 func writePolicyOrRouterError(w http.ResponseWriter, err error) {

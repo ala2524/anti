@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -75,7 +77,13 @@ func TestGatewayHandlersCRUDAndProxyLifecycle(t *testing.T) {
 	}
 
 	// 4. Start & Stop local proxy
-	startBody := []byte(`{"host":"127.0.0.1","port":0}`)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	freePort := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	startBody := []byte(fmt.Sprintf(`{"host":"127.0.0.1","port":%d}`, freePort))
 	sReq := httptest.NewRequest(http.MethodPost, "/api/gateway/proxy/start", bytes.NewReader(startBody))
 	sRec := httptest.NewRecorder()
 	handler.ServeHTTP(sRec, sReq)
