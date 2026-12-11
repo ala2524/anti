@@ -40,6 +40,8 @@ import type {
   AppStatusResponse,
   BrowserInfo,
   CommandSpec,
+  GatewayComboRecord,
+  GatewayComboStep,
   GatewayConnection,
   GatewayKeyRecord,
   GatewayProxyStatus,
@@ -68,8 +70,10 @@ export default function App() {
   const [gatewayTab, setGatewayTab] = React.useState<GatewayTabId>("connections");
   const [gwPresets, setGwPresets] = React.useState<ProviderPreset[]>([]);
   const [gwConnections, setGwConnections] = React.useState<GatewayConnection[]>([]);
+  const [gwStickyWorkspaces, setGwStickyWorkspaces] = React.useState<Record<string, string>>({});
   const [selectedGwConnId, setSelectedGwConnId] = React.useState<string | null>(null);
   const [gwKeys, setGwKeys] = React.useState<GatewayKeyRecord[]>([]);
+  const [gwCombos, setGwCombos] = React.useState<GatewayComboRecord[]>([]);
   const [proxyStatus, setProxyStatus] = React.useState<GatewayProxyStatus | null>(null);
   const [proxyAutostart, setProxyAutostart] = React.useState(false);
   const [proxyBusy, setProxyBusy] = React.useState(false);
@@ -250,21 +254,24 @@ export default function App() {
   const loadGatewayAll = React.useCallback(async () => {
     setGwLoading(true);
     try {
-      const [presetsRes, connsRes, keysRes, proxyRes, usageRes] =
+      const [presetsRes, connsRes, keysRes, combosRes, proxyRes, usageRes] =
         await Promise.all([
           bridge.gateway.getPresets(),
           bridge.gateway.getConnections(),
           bridge.gateway.getKeys(),
+          bridge.gateway.getCombos(),
           bridge.gateway.getProxyStatus(),
           bridge.gateway.getUsage(24),
         ]);
       setGwPresets(presetsRes.presets ?? []);
       const conns = connsRes.connections ?? [];
       setGwConnections(conns);
+      setGwStickyWorkspaces(connsRes.sticky_workspaces ?? {});
       setSelectedGwConnId((prev) =>
         prev && conns.some((c) => c.id === prev) ? prev : (conns[0]?.id ?? null),
       );
       setGwKeys(keysRes.keys ?? []);
+      setGwCombos(combosRes.combos ?? []);
       setProxyStatus(proxyRes.status);
       setProxyAutostart(Boolean(proxyRes.autostart));
       setGwUsage(usageRes);
@@ -741,6 +748,68 @@ export default function App() {
       }
     },
     [loadGatewayAll],
+  );
+
+  const handleCreateGatewayCombo = React.useCallback(
+    async (payload: {
+      name: string;
+      description?: string;
+      strategy?: string;
+      steps: GatewayComboStep[];
+    }) => {
+      setGwBusy(true);
+      try {
+        const res = await bridge.gateway.createCombo(payload);
+        await loadGatewayAll();
+        toast({
+          title: "Combo kaydedildi",
+          description: `combo/${res.combo.name}`,
+          variant: "success",
+        });
+      } catch (err) {
+        toast({
+          title: "Combo oluşturulamadı",
+          description: err instanceof Error ? err.message : String(err),
+          variant: "destructive",
+        });
+      } finally {
+        setGwBusy(false);
+      }
+    },
+    [loadGatewayAll, toast],
+  );
+
+  const handleToggleGatewayCombo = React.useCallback(
+    async (rec: GatewayComboRecord) => {
+      setGwBusy(true);
+      try {
+        await bridge.gateway.updateCombo(rec.id, { enabled: !rec.enabled });
+        await loadGatewayAll();
+      } finally {
+        setGwBusy(false);
+      }
+    },
+    [loadGatewayAll],
+  );
+
+  const handleDeleteGatewayCombo = React.useCallback(
+    async (rec: GatewayComboRecord) => {
+      setGwBusy(true);
+      try {
+        await bridge.gateway.deleteCombo(rec.id);
+        await loadGatewayAll();
+        toast({ title: "Combo silindi", description: `combo/${rec.name}`, variant: "success" });
+      } catch (err) {
+        toast({
+          title: "Combo silinemedi",
+          description: err instanceof Error ? err.message : String(err),
+          variant: "destructive",
+        });
+      } finally {
+        setGwBusy(false);
+      }
+    },
+    [loadGatewayAll, toast],
   );
 
   const handleDeleteGatewayKey = React.useCallback(
@@ -1989,6 +2058,14 @@ export default function App() {
                       gwConnections[0] ??
                       null
                     }
+                    stickyWorkspaceId={
+                      gwStickyWorkspaces[
+                        (
+                          gwConnections.find((c) => c.id === selectedGwConnId) ??
+                          gwConnections[0]
+                        )?.id ?? ""
+                      ]
+                    }
                     loading={gwLoading}
                     busy={gwBusy}
                     addCompatOpen={gwAddCompatOpen}
@@ -2019,6 +2096,7 @@ export default function App() {
                     proxyBusy={proxyBusy}
                     connections={gwConnections}
                     keys={gwKeys}
+                    combos={gwCombos}
                     busy={gwBusy}
                     onStartProxy={handleStartProxy}
                     onStopProxy={handleStopProxy}
@@ -2026,6 +2104,9 @@ export default function App() {
                     onCreateKey={handleCreateGatewayKey}
                     onToggleKey={handleToggleGatewayKey}
                     onDeleteKey={handleDeleteGatewayKey}
+                    onCreateCombo={handleCreateGatewayCombo}
+                    onToggleCombo={handleToggleGatewayCombo}
+                    onDeleteCombo={handleDeleteGatewayCombo}
                   />
                 ) : null}
 

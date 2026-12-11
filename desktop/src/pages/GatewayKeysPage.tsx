@@ -3,6 +3,7 @@ import {
   Check,
   Copy,
   KeyRound,
+  Layers,
   Pause,
   Play,
   Plus,
@@ -22,6 +23,8 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import type {
+  GatewayComboRecord,
+  GatewayComboStep,
   GatewayConnection,
   GatewayKeyRecord,
   GatewayProxyStatus,
@@ -35,6 +38,7 @@ interface GatewayKeysPageProps {
   proxyBusy: boolean;
   connections: GatewayConnection[];
   keys: GatewayKeyRecord[];
+  combos: GatewayComboRecord[];
   busy: boolean;
   onStartProxy: (port: number) => Promise<void>;
   onStopProxy: () => Promise<void>;
@@ -52,6 +56,14 @@ interface GatewayKeysPageProps {
   }) => Promise<string | null>;
   onToggleKey: (rec: GatewayKeyRecord) => Promise<void>;
   onDeleteKey: (rec: GatewayKeyRecord) => void;
+  onCreateCombo: (payload: {
+    name: string;
+    description?: string;
+    strategy?: string;
+    steps: GatewayComboStep[];
+  }) => Promise<void>;
+  onToggleCombo: (rec: GatewayComboRecord) => Promise<void>;
+  onDeleteCombo: (rec: GatewayComboRecord) => Promise<void>;
 }
 
 export function GatewayKeysPage({
@@ -60,6 +72,7 @@ export function GatewayKeysPage({
   proxyBusy,
   connections,
   keys,
+  combos,
   busy,
   onStartProxy,
   onStopProxy,
@@ -67,6 +80,9 @@ export function GatewayKeysPage({
   onCreateKey,
   onToggleKey,
   onDeleteKey,
+  onCreateCombo,
+  onToggleCombo,
+  onDeleteCombo,
 }: GatewayKeysPageProps) {
   const [portInput, setPortInput] = React.useState<number>(proxyStatus?.port || 20128);
   const [copiedBase, setCopiedBase] = React.useState(false);
@@ -75,14 +91,21 @@ export function GatewayKeysPage({
   const [snippetTab, setSnippetTab] = React.useState<"curl" | "codex" | "sdk">("curl");
 
   const [name, setName] = React.useState("");
-  const [mode, setMode] = React.useState<GatewayRoutingMode>("pinned");
+  const [mode, setMode] = React.useState<GatewayRoutingMode>("sticky_drain");
   const [pinnedConnId, setPinnedConnId] = React.useState<string>("");
   const [pinnedWsId, setPinnedWsId] = React.useState<string>("");
   const [allowedProviders, setAllowedProviders] = React.useState("");
   const [allowedModels, setAllowedModels] = React.useState("");
-  const [rpm, setRpm] = React.useState(20);
+  const [rpm, setRpm] = React.useState(12);
   const [dailyLimit, setDailyLimit] = React.useState(0);
-  const [minQuota, setMinQuota] = React.useState(10);
+  const [minQuota, setMinQuota] = React.useState(15);
+
+  const [comboName, setComboName] = React.useState("");
+  const [comboDesc, setComboDesc] = React.useState("");
+  const [comboStepsInput, setComboStepsInput] = React.useState(
+    "codex/gpt-5.6-sol, codex/gpt-5.6-terra",
+  );
+  const [copiedComboId, setCopiedComboId] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     if (proxyStatus?.port) {
@@ -146,11 +169,49 @@ export function GatewayKeysPage({
   };
 
   const snippetKey = revealedKey || "anti_sk_...";
+  const firstEnabledCombo = combos.find((c) => c.enabled);
+  const exampleModel = firstEnabledCombo ? `combo/${firstEnabledCombo.name}` : "codex/gpt-5.6-sol";
   const sdkKeyParam = ["api", "key"].join("_");
   const snippets = {
-    curl: `curl ${baseURL}/chat/completions \\\n  -H "Authorization: Bearer ${snippetKey}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"codex/gpt-5.6-sol","messages":[{"role":"user","content":"Merhaba"}]}'`,
-    codex: `# Cursor / OpenAI-Uyumlu İstemci Ayarları\nBase URL: ${baseURL}\nAPI Key:  ${snippetKey}\nModel:    codex/gpt-5.6-sol  (veya openrouter/..., deepseek-chat)`,
-    sdk: `from openai import OpenAI\nclient = OpenAI(base_url="${baseURL}", ${sdkKeyParam}="${snippetKey}")\nresp = client.chat.completions.create(\n    model="codex/gpt-5.6-sol",\n    messages=[{"role": "user", "content": "Merhaba"}]\n)`,
+    curl: `curl ${baseURL}/chat/completions \\\n  -H "Authorization: Bearer ${snippetKey}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"${exampleModel}","messages":[{"role":"user","content":"Merhaba"}]}'`,
+    codex: `# Cursor / OpenAI-Uyumlu İstemci Ayarları (Tek Anahtar = Tüm Modeller)\nBase URL: ${baseURL}\nAPI Key:  ${snippetKey}\nModel:    ${exampleModel}  (veya codex/gpt-5.6-sol, combo/<ad>, openrouter/...)`,
+    sdk: `from openai import OpenAI\nclient = OpenAI(base_url="${baseURL}", ${sdkKeyParam}="${snippetKey}")\nresp = client.chat.completions.create(\n    model="${exampleModel}",\n    messages=[{"role": "user", "content": "Merhaba"}]\n)`,
+  };
+
+  const handleSubmitCombo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!comboName.trim()) return;
+    const steps: GatewayComboStep[] = comboStepsInput
+      .split(/[\n,]+/)
+      .map((item) => item.trim())
+      .filter(Boolean)
+      .map((item) => {
+        const slash = item.indexOf("/");
+        if (slash > 0) {
+          return {
+            provider_id: item.slice(0, slash).trim(),
+            model: item.slice(slash + 1).trim(),
+          };
+        }
+        return { provider_id: "codex", model: item };
+      })
+      .filter((s) => s.provider_id && s.model);
+    if (steps.length === 0) return;
+    await onCreateCombo({
+      name: comboName.trim(),
+      description: comboDesc.trim() || undefined,
+      strategy: "priority_fallback",
+      steps,
+    });
+    setComboName("");
+    setComboDesc("");
+  };
+
+  const handleCopyComboModel = async (c: GatewayComboRecord) => {
+    if (await copyToClipboard(`combo/${c.name}`)) {
+      setCopiedComboId(c.id);
+      window.setTimeout(() => setCopiedComboId(null), 1500);
+    }
   };
 
   return (
@@ -300,7 +361,7 @@ export function GatewayKeysPage({
             Yeni Kontrollü API Anahtarı Oluştur
           </CardTitle>
           <CardDescription className="text-xs">
-            Varsayılan olarak tek hesap/çalışma alanına sabit (pinned) mod seçilidir; dilerseniz kota-duyarlı havuz veya yedek (fallback) kullanabilirsiniz.
+            Tek bir API anahtarı tüm modelleri ve çalışma alanlarını yönetir. Varsayılan <strong>Yapışkan Kademeli Geçiş (sticky_drain)</strong> modu, ban riskini en aza indirir ve kota %15&apos;e inince otomatik sonraki workspace&apos;e geçer.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -323,10 +384,11 @@ export function GatewayKeysPage({
                 onChange={(e) => setMode(e.target.value as GatewayRoutingMode)}
                 className="h-8 w-full rounded-md border border-border bg-surface-sunken px-2 text-xs"
               >
-                <option value="pinned">Sabit Hesap / Workspace (Önerilen)</option>
+                <option value="sticky_drain">Yapışkan Kademeli Geçiş (Önerilen — Anti-Ban)</option>
+                <option value="pinned">Sabit Hesap / Workspace (Pinned)</option>
                 <option value="quota_aware">Kota Duyarlı Havuz (En Yüksek Kota)</option>
-                <option value="round_robin">Döngüsel Dağıtım (Round-Robin)</option>
                 <option value="fallback">Yedekli Fallback (Öncelik Sıralı)</option>
+                <option value="round_robin">Döngüsel Dağıtım (Round-Robin)</option>
               </select>
             </div>
 
@@ -516,6 +578,136 @@ export function GatewayKeysPage({
                 </div>
               );
             })
+          )}
+            </CardContent>
+          </Card>
+
+      {/* 9Router-style Combos (Named Model Chains) */}
+      <Card>
+        <CardHeader className="pb-3">
+          <CardTitle className="flex items-center gap-1.5 text-sm">
+            <Layers className="h-4 w-4 text-primary" />
+            Combo&apos;lar — 9Router Tarzı Model Zincirleri ({combos.length})
+          </CardTitle>
+          <CardDescription className="text-xs">
+            İstemcide tek bir model adı (ör. <code>combo/coding-pro</code>) seçin; arka planda önce 5 Codex çalışma alanınız kademeli tüketilsin, hepsi dolarsa sıradaki modele veya yedek sağlayıcıya (DeepSeek / OpenRouter / Ollama) kesintisiz geçilsin.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3 text-xs">
+          <form onSubmit={(e) => void handleSubmitCombo(e)} className="grid gap-2.5 sm:grid-cols-4">
+            <div className="space-y-1">
+              <label className="font-medium text-foreground">Combo Adı *</label>
+              <input
+                required
+                value={comboName}
+                onChange={(e) => setComboName(e.target.value)}
+                placeholder="coding-pro"
+                className="h-8 w-full rounded-md border border-border bg-surface-sunken px-2.5 font-mono text-xs"
+              />
+            </div>
+            <div className="space-y-1 sm:col-span-2">
+              <label className="font-medium text-foreground">
+                Sıralı Adımlar (virgülle: sağlayıcı/model) *
+              </label>
+              <input
+                required
+                value={comboStepsInput}
+                onChange={(e) => setComboStepsInput(e.target.value)}
+                placeholder="codex/gpt-5.6-sol, codex/gpt-5.6-terra, deepseek/deepseek-chat"
+                className="h-8 w-full rounded-md border border-border bg-surface-sunken px-2.5 font-mono text-xs"
+              />
+            </div>
+            <div className="flex items-end">
+              <Button type="submit" size="sm" disabled={busy} className="h-8 w-full gap-1 text-xs">
+                <Plus className="h-3.5 w-3.5" />
+                Combo Kaydet
+              </Button>
+            </div>
+            <div className="space-y-1 sm:col-span-4">
+              <input
+                value={comboDesc}
+                onChange={(e) => setComboDesc(e.target.value)}
+                placeholder="İsteğe bağlı açıklama (ör. Cursor ana kodlama zinciri)"
+                className="h-7 w-full rounded-md border border-border bg-surface-sunken px-2.5 text-[11px]"
+              />
+            </div>
+          </form>
+
+          {combos.length === 0 ? (
+            <p className="rounded-md border border-dashed border-border py-3 text-center text-muted-foreground">
+              Henüz combo tanımlı değil. Yukarıdan bir model zinciri oluşturduğunuzda <code>/v1/models</code> listesinde <code>combo/&lt;ad&gt;</code> olarak görünür.
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {combos.map((c) => (
+                <div
+                  key={c.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface-sunken/40 p-2.5"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <code className="rounded bg-primary/15 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-primary">
+                        combo/{c.name}
+                      </code>
+                      <Badge variant={c.enabled ? "success" : "warning"} className="text-[10px]">
+                        {c.enabled ? "Aktif" : "Pasif"}
+                      </Badge>
+                      {c.description ? (
+                        <span className="text-[11px] text-muted-foreground">{c.description}</span>
+                      ) : null}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1 font-mono text-[10.5px] text-muted-foreground">
+                      {c.steps.map((st, idx) => (
+                        <React.Fragment key={`${st.provider_id}-${st.model}-${idx}`}>
+                          {idx > 0 ? <span className="text-primary">→</span> : null}
+                          <span className="rounded border border-border bg-surface px-1.5 py-0.5 text-foreground">
+                            {st.provider_id}/{st.model}
+                          </span>
+                        </React.Fragment>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void handleCopyComboModel(c)}
+                      className="h-7 gap-1 text-xs"
+                    >
+                      {copiedComboId === c.id ? (
+                        <Check className="h-3 w-3 text-success" />
+                      ) : (
+                        <Copy className="h-3 w-3" />
+                      )}
+                      Model Adı
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => void onToggleCombo(c)}
+                      className="h-7 gap-1 text-xs"
+                    >
+                      {c.enabled ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                      {c.enabled ? "Duraklat" : "Etkinleştir"}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="destructive"
+                      disabled={busy}
+                      onClick={() => void onDeleteCombo(c)}
+                      className="h-7 gap-1 text-xs"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      Sil
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
           )}
         </CardContent>
       </Card>

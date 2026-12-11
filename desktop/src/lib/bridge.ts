@@ -10,6 +10,8 @@ import type {
   ConfigUpdateResponse,
   DeviceVerificationStatus,
   DoctorResponse,
+  GatewayComboRecord,
+  GatewayComboStep,
   GatewayConnection,
   GatewayKeyRecord,
   GatewayProxyStatusResponse,
@@ -282,9 +284,15 @@ export const bridge = {
       return fetchJSON<{ presets: ProviderPreset[] }>("/api/gateway/presets");
     },
 
-    getConnections(provider?: string): Promise<{ connections: GatewayConnection[] }> {
+    getConnections(provider?: string): Promise<{
+      connections: GatewayConnection[];
+      sticky_workspaces?: Record<string, string>;
+    }> {
       const qs = provider ? `?provider=${encodeURIComponent(provider)}` : "";
-      return fetchJSON<{ connections: GatewayConnection[] }>(`/api/gateway/connections${qs}`);
+      return fetchJSON<{
+        connections: GatewayConnection[];
+        sticky_workspaces?: Record<string, string>;
+      }>(`/api/gateway/connections${qs}`);
     },
 
     createConnection(payload: {
@@ -477,6 +485,43 @@ export const bridge = {
     deleteKey(id: string): Promise<{ deleted: boolean }> {
       return fetchJSON<{ deleted: boolean }>(
         `/api/gateway/keys/${encodeURIComponent(id)}`,
+        { method: "DELETE" },
+      );
+    },
+
+    getCombos(): Promise<{ combos: GatewayComboRecord[] }> {
+      return fetchJSON<{ combos: GatewayComboRecord[] }>("/api/gateway/combos");
+    },
+
+    createCombo(payload: {
+      name: string;
+      description?: string;
+      strategy?: string;
+      steps: GatewayComboStep[];
+      enabled?: boolean;
+    }): Promise<{ combo: GatewayComboRecord }> {
+      return fetchJSON<{ combo: GatewayComboRecord }>("/api/gateway/combos", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+    },
+
+    updateCombo(
+      id: string,
+      payload: Partial<GatewayComboRecord>,
+    ): Promise<{ combo: GatewayComboRecord }> {
+      return fetchJSON<{ combo: GatewayComboRecord }>(
+        `/api/gateway/combos/${encodeURIComponent(id)}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify(payload),
+        },
+      );
+    },
+
+    deleteCombo(id: string): Promise<{ deleted: boolean }> {
+      return fetchJSON<{ deleted: boolean }>(
+        `/api/gateway/combos/${encodeURIComponent(id)}`,
         { method: "DELETE" },
       );
     },

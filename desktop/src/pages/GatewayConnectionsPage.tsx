@@ -41,6 +41,7 @@ interface GatewayConnectionsPageProps {
   presets: ProviderPreset[];
   connections: GatewayConnection[];
   selectedConn: GatewayConnection | null;
+  stickyWorkspaceId?: string;
   loading: boolean;
   busy: boolean;
   addCompatOpen: boolean;
@@ -81,6 +82,7 @@ export function GatewayConnectionsPage({
   presets,
   connections,
   selectedConn,
+  stickyWorkspaceId,
   loading,
   busy,
   addCompatOpen,
@@ -207,6 +209,7 @@ export function GatewayConnectionsPage({
     if (!selectedConn) return null;
     const isChecked = !isHiddenSection && Boolean(ws.enabled);
     const isDefault = ws.id === selectedConn.workspace_id;
+    const isStickyActive = Boolean(stickyWorkspaceId && ws.id === stickyWorkspaceId);
     const inCooldown = Boolean(ws.cooldown_until && ws.cooldown_until > nowUnix);
     const buckets = (ws.quota?.usage_groups ?? []).flatMap((g) => g.buckets ?? []);
     const isEditingThis = editingWsId === ws.id;
@@ -304,6 +307,14 @@ export function GatewayConnectionsPage({
                 {isDefault ? (
                   <Badge variant="default" className="h-4 px-1 text-[9px]">
                     Varsayılan
+                  </Badge>
+                ) : null}
+                {isStickyActive ? (
+                  <Badge
+                    variant="outline"
+                    className="h-4 border-emerald-500/45 bg-emerald-500/15 px-1 text-[9px] text-emerald-600 dark:text-emerald-300"
+                  >
+                    Aktif Kilit (Sticky)
                   </Badge>
                 ) : null}
                 {inCooldown ? (

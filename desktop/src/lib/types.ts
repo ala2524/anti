@@ -315,7 +315,24 @@ export type AccountSortMode =
 
 export type TopWorkspaceMode = "antigravity" | "gateway";
 export type GatewayTabId = "connections" | "keys" | "usage";
-export type GatewayRoutingMode = "pinned" | "quota_aware" | "round_robin" | "fallback";
+export type GatewayRoutingMode = "sticky_drain" | "pinned" | "quota_aware" | "round_robin" | "fallback";
+
+export interface GatewayComboStep {
+  provider_id: string;
+  model: string;
+  connection_id?: string;
+}
+
+export interface GatewayComboRecord {
+  id: string;
+  name: string;
+  description?: string;
+  strategy: string;
+  steps: GatewayComboStep[];
+  enabled: boolean;
+  created_at: number;
+  updated_at: number;
+}
 
 export interface ProviderPreset {
   id: string;
