@@ -38,7 +38,7 @@ func formatTrayTooltip(proxyRunning bool, port int) string {
 		}
 		return fmt.Sprintf("anti — API Proxy Açık (:%d)", port)
 	}
-	return "anti — API Proxy Kapalı (Çift tıklayarak aç)"
+	return "anti — API Proxy Kapalı (Tıklayarak aç / odakla)"
 }
 
 // extractICOFrame parses a multi-resolution Windows .ico container and returns

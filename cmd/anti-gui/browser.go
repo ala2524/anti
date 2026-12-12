@@ -6,10 +6,28 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"time"
 )
 
+const appWindowLaunchCooldown = 2500 * time.Millisecond
+
+var (
+	appWindowMu         sync.Mutex
+	lastAppWindowLaunch time.Time
+
+	focusWindowFn  = focusExistingWindowsAppWindow
+	launchWindowFn = launchWindowsAppWindow
+	browserNowFn   = time.Now
+)
+
+func isAntiAppWindow(className, title string) bool {
+	return strings.EqualFold(strings.TrimSpace(className), "Chrome_WidgetWin_1") &&
+		strings.TrimSpace(title) == "anti"
+}
+
 // openAppWindow launches the GUI URL in an app-mode desktop window when possible,
-// falling back to the OS default browser opener.
+// restoring/focusing an existing window first on Windows to avoid duplicates.
 func openAppWindow(url string) error {
 	switch runtime.GOOS {
 	case "windows":
@@ -20,6 +38,21 @@ func openAppWindow(url string) error {
 }
 
 func openWindowsAppWindow(url string) error {
+	appWindowMu.Lock()
+	defer appWindowMu.Unlock()
+
+	if focusWindowFn() {
+		return nil
+	}
+	now := browserNowFn()
+	if !lastAppWindowLaunch.IsZero() && now.Sub(lastAppWindowLaunch) < appWindowLaunchCooldown {
+		return nil
+	}
+	lastAppWindowLaunch = now
+	return launchWindowFn(url)
+}
+
+func launchWindowsAppWindow(url string) error {
 	appArg := "--app=" + url
 	for _, browserPath := range findWindowsAppBrowsers() {
 		if err := startDetached(browserPath, appArg); err == nil {

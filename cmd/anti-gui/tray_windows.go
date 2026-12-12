@@ -203,7 +203,7 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		return 0
 	case msg == wmTrayIcon:
 		switch uint32(lParam) {
-		case wmLButtonUp, wmLButtonDbl:
+		case wmLButtonUp:
 			if st.opts.OnOpenUI != nil {
 				go st.opts.OnOpenUI()
 			}

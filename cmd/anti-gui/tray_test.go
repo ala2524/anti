@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestExtractICOFrameFormatTooltipAndInstanceFile(t *testing.T) {
@@ -44,5 +45,86 @@ func TestExtractICOFrameFormatTooltipAndInstanceFile(t *testing.T) {
 	removeInstanceFile(dir)
 	if got := readInstanceURL(dir); got != "" {
 		t.Fatalf("expected empty URL after removeInstanceFile, got %q", got)
+	}
+}
+
+func TestIsAntiAppWindow(t *testing.T) {
+	if !isAntiAppWindow("Chrome_WidgetWin_1", "anti") {
+		t.Fatalf("expected Chrome_WidgetWin_1 + 'anti' to match")
+	}
+	if !isAntiAppWindow(" chrome_widgetwin_1 ", " anti ") {
+		t.Fatalf("expected case-insensitive trimmed match")
+	}
+	for _, tc := range [][2]string{
+		{"Chrome_WidgetWin_1", "GitHub - ala2524/anti"},
+		{"Chrome_WidgetWin_1", "anti - Microsoft Edge"},
+		{"CabinetWClass", "anti"},
+		{"Chrome_WidgetWin_1", ""},
+	} {
+		if isAntiAppWindow(tc[0], tc[1]) {
+			t.Fatalf("did not expect (%q, %q) to match", tc[0], tc[1])
+		}
+	}
+}
+
+func TestOpenWindowsAppWindowFocusAndDebounce(t *testing.T) {
+	origFocus := focusWindowFn
+	origLaunch := launchWindowFn
+	origNow := browserNowFn
+	appWindowMu.Lock()
+	origLast := lastAppWindowLaunch
+	lastAppWindowLaunch = time.Time{}
+	appWindowMu.Unlock()
+	t.Cleanup(func() {
+		focusWindowFn = origFocus
+		launchWindowFn = origLaunch
+		browserNowFn = origNow
+		appWindowMu.Lock()
+		lastAppWindowLaunch = origLast
+		appWindowMu.Unlock()
+	})
+
+	now := time.Unix(1_760_000_000, 0)
+	browserNowFn = func() time.Time { return now }
+
+	windowExists := true
+	launchCount := 0
+	focusWindowFn = func() bool { return windowExists }
+	launchWindowFn = func(url string) error {
+		launchCount++
+		return nil
+	}
+
+	// 1. Existing window found -> focus only, never launch a duplicate
+	if err := openWindowsAppWindow("http://127.0.0.1:9999"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if launchCount != 0 {
+		t.Fatalf("expected 0 launches when existing window focused, got %d", launchCount)
+	}
+
+	// 2. No window yet -> first call launches once, rapid 2nd click (200ms) is debounced
+	windowExists = false
+	if err := openWindowsAppWindow("http://127.0.0.1:9999"); err != nil {
+		t.Fatalf("unexpected error on initial launch: %v", err)
+	}
+	if launchCount != 1 {
+		t.Fatalf("expected 1 launch on first call, got %d", launchCount)
+	}
+	now = now.Add(200 * time.Millisecond)
+	if err := openWindowsAppWindow("http://127.0.0.1:9999"); err != nil {
+		t.Fatalf("unexpected error during debounce window: %v", err)
+	}
+	if launchCount != 1 {
+		t.Fatalf("expected second click within debounce to be ignored, got %d launches", launchCount)
+	}
+
+	// 3. After cooldown (>2.5s), if window is still absent, launch succeeds again
+	now = now.Add(3 * time.Second)
+	if err := openWindowsAppWindow("http://127.0.0.1:9999"); err != nil {
+		t.Fatalf("unexpected error after cooldown: %v", err)
+	}
+	if launchCount != 2 {
+		t.Fatalf("expected launch after cooldown expired, got %d launches", launchCount)
 	}
 }
