@@ -794,3 +794,93 @@ func TestIncognitoBrowserRouting(t *testing.T) {
 		t.Fatalf("expected LoginInteractiveWithOptions to call incognito browser with login_hint, got %q", incogCalled)
 	}
 }
+
+func TestClassifyCLIErrorAndBlockedPreservation(t *testing.T) {
+	setupAPITestDB(t)
+	saveAPIHooks(t)
+
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"suspended_tr", "Hesabın erişimi durduruldu, itiraz edebilirsiniz", "blocked"},
+		{"suspended_en", "Account access has been suspended. You can appeal.", "blocked"},
+		{"http_403", "HTTP 403 PERMISSION_DENIED", "blocked"},
+		{"rate_429", "HTTP 429 Too Many Requests", "cooldown"},
+		{"auth_401", "401 invalid_grant", "reauth_required"},
+		{"verify_url", "VALIDATION_REQUIRED https://accounts.google.com/verify", "validation_required"},
+	}
+	for _, tc := range cases {
+		st, _, _ := ClassifyCLIError(tc.raw)
+		if st != tc.want {
+			t.Errorf("%s: ClassifyCLIError(%q) = %q, want %q", tc.name, tc.raw, st, tc.want)
+		}
+	}
+
+	// Hard suspension inside ineligibleTiers must be detected even if ProjectID/CurrentTierID are populated.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/project":
+			_, _ = w.Write([]byte(`{
+				"cloudaicompanionProject":"proj-1",
+				"currentTier":{"id":"free-tier","name":"Free"},
+				"ineligibleTiers":[{"reasonCode":"ACCOUNT_SUSPENDED","reasonMessage":"Your account has been suspended"}]
+			}`))
+		case "/quota":
+			_, _ = w.Write([]byte(`{"models":{"gemini-2.5-pro":{"quotaInfo":{"remainingFraction":1.0}}}}`))
+		}
+	}))
+	defer srv.Close()
+	urlProjectFn = func() string { return srv.URL + "/project" }
+	urlQuotaFn = func() string { return srv.URL + "/quota" }
+
+	tok := &db.Token{
+		AccessToken:     "tok-susp",
+		RefreshToken:    "ref-susp",
+		ExpiryTimestamp: time.Now().Add(time.Hour).Unix(),
+	}
+	if err := db.UpsertAccount("susp@example.com", "Susp", "", tok, nil); err != nil {
+		t.Fatal(err)
+	}
+	acc, _ := db.FindAccount("susp@example.com")
+	if err := RefreshAccountQuota(acc); err != nil {
+		t.Fatalf("RefreshAccountQuota: %v", err)
+	}
+	reloaded, _ := db.FindAccount("susp@example.com")
+	if reloaded.Status != "blocked" {
+		t.Fatalf("expected status=blocked even with ProjectID present, got %q", reloaded.Status)
+	}
+
+	// Transient API-level block recovers when healthy /project + /quota return;
+	// explicit [prompt] / [manual] blocks stay preserved until probe/unblock.
+	srvHealthy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/project":
+			_, _ = w.Write([]byte(`{"cloudaicompanionProject":"proj-1","currentTier":{"id":"free-tier","name":"Free"}}`))
+		case "/quota":
+			_, _ = w.Write([]byte(`{"models":{"gemini-2.5-pro":{"quotaInfo":{"remainingFraction":1.0}}}}`))
+		}
+	}))
+	defer srvHealthy.Close()
+	urlProjectFn = func() string { return srvHealthy.URL + "/project" }
+	urlQuotaFn = func() string { return srvHealthy.URL + "/quota" }
+
+	if err := RefreshAccountQuota(reloaded); err != nil {
+		t.Fatalf("RefreshAccountQuota healthy server: %v", err)
+	}
+	recoveredAPI, _ := db.FindAccount("susp@example.com")
+	if recoveredAPI.Status != "active" {
+		t.Fatalf("expected transient API block to recover on healthy /project+/quota, got %q", recoveredAPI.Status)
+	}
+
+	_ = db.UpdateAccountStatus("susp@example.com", "blocked", "[prompt] Hesap askıya alındı")
+	promptBlocked, _ := db.FindAccount("susp@example.com")
+	if err := RefreshAccountQuota(promptBlocked); err != nil {
+		t.Fatalf("RefreshAccountQuota prompt-blocked: %v", err)
+	}
+	stillBlocked, _ := db.FindAccount("susp@example.com")
+	if stillBlocked.Status != "blocked" {
+		t.Fatalf("expected RefreshAccountQuota to preserve [prompt] blocked status, got %q", stillBlocked.Status)
+	}
+}

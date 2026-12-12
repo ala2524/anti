@@ -69,6 +69,10 @@ func init() {
 	registerCmd.Flags().StringVar(&registerTier, "tier", "", "Assign plan tier (ultra|pro|student|plus|free)")
 	registerCmd.Flags().StringVar(&registerName, "name", "", "Optional account label")
 	RootCmd.AddCommand(registerCmd)
+
+	blockCmd.Flags().StringVar(&blockReason, "reason", "", "Optional suspension/block reason")
+	RootCmd.AddCommand(blockCmd)
+	RootCmd.AddCommand(unblockCmd)
 }
 
 type listModelJSON struct {
@@ -157,12 +161,15 @@ func groupUsableBottleneckPct(usageGroups []db.QuotaGroup, groupKey string) *int
 //   Band 3: Weekly nearly exhausted (1..3% weekly remaining, even if 5h is 100%)
 //   Band 4: Weekly exhausted (0%)
 //   Band 5: Pending login or 429 cooldown
-//   Band 6: Blocked, paid_disabled, or reauth_required
+//   Band 6: Blocked (-1000), paid_disabled (-900), or reauth_required (-900)
 func computeOptimalAccountScore(a *db.Account, groupFilter string, activeCLIID string, now time.Time) (band int, usable int, score float64) {
 	if a == nil {
 		return 6, 0, -1000
 	}
-	if a.Status == "blocked" || a.Status == "paid_disabled" || a.Status == "reauth_required" {
+	if a.Status == "blocked" {
+		return 6, 0, -1000
+	}
+	if a.Status == "paid_disabled" || a.Status == "reauth_required" {
 		return 6, 0, -900
 	}
 	if a.Status == "validation_required" || a.IsPending() || a.IsInCooldown() {
@@ -1347,6 +1354,50 @@ var registerCmd = &cobra.Command{
 				cmd.Printf("Updated %s\n", email)
 			}
 		}
+		return nil
+	},
+}
+
+var blockReason string
+
+var blockCmd = &cobra.Command{
+	Use:               "block <email|alias>",
+	Short:             "Mark an account as suspended/blocked by Antigravity",
+	Args:              cobra.ExactArgs(1),
+	ValidArgsFunction: completeAccountsAndAliases,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		acc, err := findAccount(args[0])
+		if err != nil {
+			return err
+		}
+		reason := strings.TrimSpace(blockReason)
+		if reason == "" {
+			reason = "[manual] Hesap Antigravity tarafından askıya alındı / erişim durduruldu"
+		} else if !strings.HasPrefix(reason, "[") {
+			reason = "[manual] " + reason
+		}
+		if err := db.UpdateAccountStatus(acc.Email, "blocked", reason); err != nil {
+			return err
+		}
+		cmd.Printf("✓ %s marked as blocked (%s)\n", acc.Email, reason)
+		return nil
+	},
+}
+
+var unblockCmd = &cobra.Command{
+	Use:               "unblock <email|alias>",
+	Short:             "Clear blocked/suspended status on an account",
+	Args:              cobra.ExactArgs(1),
+	ValidArgsFunction: completeAccountsAndAliases,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		acc, err := findAccount(args[0])
+		if err != nil {
+			return err
+		}
+		if err := db.UpdateAccountStatus(acc.Email, "active", ""); err != nil {
+			return err
+		}
+		cmd.Printf("✓ %s cleared back to active\n", acc.Email)
 		return nil
 	},
 }

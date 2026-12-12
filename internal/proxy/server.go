@@ -196,6 +196,7 @@ func (m *Manager) Stop(ctx context.Context) error {
 	if !running || srv == nil {
 		return nil
 	}
+	provider.DefaultACPPool().CloseAll()
 	if ctx == nil {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
@@ -211,6 +212,8 @@ func (m *Manager) Handler() http.Handler {
 	mux.HandleFunc("/v1/models", m.handleModels)
 	mux.HandleFunc("/v1/chat/completions", m.handleChatCompletions)
 	mux.HandleFunc("/v1/responses", m.handleResponses)
+	mux.HandleFunc("/v1/messages", m.handleAnthropicMessages)
+	mux.HandleFunc("/v1/messages/count_tokens", m.handleAnthropicCountTokens)
 	return withLocalCORS(mux)
 }
 
@@ -219,7 +222,7 @@ func withLocalCORS(next http.Handler) http.Handler {
 		origin := r.Header.Get("Origin")
 		if origin == "" || strings.HasPrefix(origin, "http://127.0.0.1") || strings.HasPrefix(origin, "http://localhost") {
 			w.Header().Set("Access-Control-Allow-Origin", "*")
-			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-API-Key")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-API-Key, Anthropic-Version, Anthropic-Beta, X-Anti-Fast-Lane")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 		}
 		if r.Method == http.MethodOptions {
@@ -236,8 +239,10 @@ func (m *Manager) handleHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":     true,
-		"status": m.Status(),
+		"ok":             true,
+		"status":         m.Status(),
+		"acp_sessions":   len(provider.DefaultACPPool().ListSessions()),
+		"fast_lane_hits": FastLaneHits(),
 	})
 }
 
@@ -337,34 +342,62 @@ func (m *Manager) handleResponses(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, endpoint string) {
+	isAnthropic := kind == "anthropic_messages"
+	writeErr := func(status int, code, msg string) {
+		if isAnthropic {
+			writeAnthropicError(w, status, code, msg)
+		} else {
+			writeOpenAIError(w, status, code, msg)
+		}
+	}
+	writePolicyErr := func(err error) {
+		if isAnthropic {
+			writeAnthropicPolicyOrRouterError(w, err)
+		} else {
+			writePolicyOrRouterError(w, err)
+		}
+	}
+
 	if r.Method != http.MethodPost {
-		writeOpenAIError(w, http.StatusMethodNotAllowed, "method_not_allowed", "POST bekleniyor")
+		writeErr(http.StatusMethodNotAllowed, "method_not_allowed", "POST bekleniyor")
 		return
 	}
 	started := time.Now()
 	key, err := m.authenticateRequest(r)
 	if err != nil {
-		writePolicyOrRouterError(w, err)
+		writePolicyErr(err)
 		return
 	}
 
 	rawBody, err := io.ReadAll(io.LimitReader(r.Body, maxProxyReqBytes))
 	if err != nil {
-		writeOpenAIError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		writeErr(http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
 	var reqMeta struct {
 		Model  string `json:"model"`
 		Stream bool   `json:"stream"`
 	}
-	if err := json.Unmarshal(rawBody, &reqMeta); err != nil {
-		writeOpenAIError(w, http.StatusBadRequest, "invalid_json", err.Error())
-		return
+	upstreamBody := rawBody
+	if isAnthropic {
+		translated, model, stream, tErr := translateAnthropicToOpenAIChat(rawBody)
+		if tErr != nil {
+			writeErr(http.StatusBadRequest, "invalid_request_error", tErr.Error())
+			return
+		}
+		upstreamBody = translated
+		reqMeta.Model = model
+		reqMeta.Stream = stream
+	} else {
+		if err := json.Unmarshal(rawBody, &reqMeta); err != nil {
+			writeErr(http.StatusBadRequest, "invalid_json", err.Error())
+			return
+		}
 	}
 
 	conns, err := db.ListProviderConnections("")
 	if err != nil {
-		writeOpenAIError(w, http.StatusInternalServerError, "db_error", err.Error())
+		writeErr(http.StatusInternalServerError, "db_error", err.Error())
 		return
 	}
 
@@ -388,14 +421,14 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 				LatencyMS:  time.Since(started).Milliseconds(),
 				ErrorCode:  policyErrorCode(err),
 			})
-			writePolicyOrRouterError(w, err)
+			writePolicyErr(err)
 			return
 		}
 		allowFailover = true
 		var skipReasons []string
 		orderedSteps := combo.Steps
 		if strings.EqualFold(strings.TrimSpace(combo.Strategy), "smart_orchestrate") {
-			orderedSteps = OrderComboStepsForSmartOrchestration(combo.Steps, rawBody, conns, key)
+			orderedSteps = OrderComboStepsForSmartOrchestration(combo.Steps, upstreamBody, conns, key)
 		}
 		for _, step := range orderedSteps {
 			if len(key.AllowedProviders) > 0 && !containsStrFold(key.AllowedProviders, step.ProviderID) {
@@ -448,7 +481,7 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 				LatencyMS:  time.Since(started).Milliseconds(),
 				ErrorCode:  rErr.Code,
 			})
-			writePolicyOrRouterError(w, rErr)
+			writePolicyErr(rErr)
 			return
 		}
 	} else {
@@ -463,7 +496,7 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 				LatencyMS:  time.Since(started).Milliseconds(),
 				ErrorCode:  policyErrorCode(err),
 			})
-			writePolicyOrRouterError(w, err)
+			writePolicyErr(err)
 			return
 		}
 
@@ -478,13 +511,27 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 				LatencyMS:  time.Since(started).Milliseconds(),
 				ErrorCode:  policyErrorCode(err),
 			})
-			writePolicyOrRouterError(w, err)
+			writePolicyErr(err)
 			return
 		}
+		fastLaneReason := ""
+		if FastLaneEnabled(r.Header.Get("X-Anti-Fast-Lane")) {
+			if matched, reason := DetectFastLaneTask(upstreamBody); matched {
+				fastLaneReason = reason
+			}
+		}
 		for _, cand := range candidates {
+			effModel := EffectiveModelForConnection(key, reqProvider, bareModel, cand)
+			if fastLaneReason != "" {
+				if fastModel, redirected := SelectFastLaneModel(cand.ProviderID, effModel, cand.Models); redirected {
+					effModel = fastModel
+					fastLaneHitCount.Add(1)
+					w.Header().Set("X-Anti-Fast-Lane", fastLaneReason)
+				}
+			}
 			attempts = append(attempts, executionAttempt{
 				cand:        cand,
-				targetModel: EffectiveModelForConnection(key, reqProvider, bareModel, cand),
+				targetModel: effModel,
 			})
 		}
 	}
@@ -506,9 +553,9 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 		}
 		var out *provider.StreamOrJSON
 		if kind == "responses" {
-			out, err = adapter.ExecuteResponses(r.Context(), &cand, rawBody, targetModel, reqMeta.Stream)
+			out, err = adapter.ExecuteResponses(r.Context(), &cand, upstreamBody, targetModel, reqMeta.Stream)
 		} else {
-			out, err = adapter.ExecuteChat(r.Context(), &cand, rawBody, targetModel, reqMeta.Stream)
+			out, err = adapter.ExecuteChat(r.Context(), &cand, upstreamBody, targetModel, reqMeta.Stream)
 		}
 		if err == nil && out != nil {
 			if out.IsStream && out.Body != nil {
@@ -528,7 +575,12 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 					_ = db.UpdateConnectionQuota(cand.ID, out.ObservedQuota, cand.PlanType)
 				}
 			}
-			streamUsage := writeStreamOrJSON(w, out)
+			var streamUsage *provider.TokenUsage
+			if isAnthropic {
+				streamUsage = writeAnthropicStreamOrJSON(w, out, reqMeta.Model)
+			} else {
+				streamUsage = writeStreamOrJSON(w, out)
+			}
 			var pTok, cTok int
 			if out.Usage != nil {
 				pTok = out.Usage.PromptTokens
@@ -588,7 +640,11 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 		}
 	}
 
-	writeUpstreamOrGenericError(w, lastErr)
+	if isAnthropic {
+		writeAnthropicPolicyOrRouterError(w, lastErr)
+	} else {
+		writeUpstreamOrGenericError(w, lastErr)
+	}
 }
 
 func findMatchingCombo(rawModel string) *db.ComboRecord {

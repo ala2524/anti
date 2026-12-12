@@ -18,6 +18,7 @@ import type {
   GatewayModelPricing,
   GatewayProxyStatusResponse,
   GatewayRoutingMode,
+  GatewaySessionsResponse,
   GatewayUsageResponse,
   InfoResponse,
   JobEvent,
@@ -437,6 +438,24 @@ export const bridge = {
       );
     },
 
+    testWorkspace(
+      connId: string,
+      wsId: string,
+    ): Promise<{
+      ok: boolean;
+      workspace_id: string;
+      model?: string;
+      latency_ms?: number;
+      status_code?: number;
+      error?: string;
+      connection?: GatewayConnection;
+    }> {
+      return fetchJSON(
+        `/api/gateway/connections/${encodeURIComponent(connId)}/workspaces/${encodeURIComponent(wsId)}/test`,
+        { method: "POST" },
+      );
+    },
+
     startCodexOAuth(payload: {
       email?: string;
       workspace_id?: string;
@@ -564,6 +583,17 @@ export const bridge = {
       const params = new URLSearchParams({ hours: String(hours) });
       if (keyId) params.set("key_id", keyId);
       return fetchJSON<GatewayUsageResponse>(`/api/gateway/usage?${params.toString()}`);
+    },
+
+    getSessions(): Promise<GatewaySessionsResponse> {
+      return fetchJSON<GatewaySessionsResponse>("/api/gateway/sessions");
+    },
+
+    closeSession(id: string): Promise<{ ok: boolean; closed: boolean; id: string }> {
+      return fetchJSON<{ ok: boolean; closed: boolean; id: string }>(
+        `/api/gateway/sessions/${encodeURIComponent(id)}`,
+        { method: "DELETE" },
+      );
     },
   },
 };

@@ -1012,6 +1012,61 @@ func TestWarmupDryRunPacingFailFastAndRestore(t *testing.T) {
 	if len(written) == 0 || written[len(written)-1] != "orig-acc" {
 		t.Fatalf("expected original CLI credential restored after fail-fast, got %v", written)
 	}
+
+	// 5. Fail-fast on 403 / suspension marks account as blocked (NOT reauth_required) and restores orig cred
+	_ = db.UpsertAccount("susp403@example.com", "Susp403", "", &db.Token{AccessToken: "s-acc", RefreshToken: "s-ref", ExpiryTimestamp: time.Now().Add(time.Hour).Unix()}, nil)
+	written = nil
+	warmupPromptFn = func(ctx context.Context, model, prompt string) (string, error) {
+		return "Your account access has been suspended. You can appeal.", fmt.Errorf("exit status 1")
+	}
+	if _, _, err := executeRootWithOutput(t, "", "warmup", "--accounts", "susp403@example.com", "--yes"); err == nil || !strings.Contains(err.Error(), "suspended/blocked") {
+		t.Fatalf("expected fail-fast suspended/blocked error, got: %v", err)
+	}
+	sReloaded, _ := db.FindAccount("susp403@example.com")
+	if sReloaded.Status != "blocked" {
+		t.Fatalf("expected status=blocked on suspended warmup prompt, got %q (reason=%q)", sReloaded.Status, sReloaded.StatusReason)
+	}
+	if len(written) == 0 || written[len(written)-1] != "orig-acc" {
+		t.Fatalf("expected original CLI credential restored after blocked fail-fast, got %v", written)
+	}
+
+	// 6. Score places blocked strictly below reauth_required and anti unblock clears it
+	_, _, scoreBlk := computeOptimalAccountScore(sReloaded, "all", "", time.Now())
+	_, _, scoreReauth := computeOptimalAccountScore(&db.Account{Email: "r@example.com", Status: "reauth_required"}, "all", "", time.Now())
+	if scoreBlk >= scoreReauth {
+		t.Fatalf("expected blocked score (%.1f) < reauth_required score (%.1f)", scoreBlk, scoreReauth)
+	}
+	if _, _, err := executeRootWithOutput(t, "", "unblock", "susp403@example.com"); err != nil {
+		t.Fatalf("anti unblock failed: %v", err)
+	}
+	sUnblocked, _ := db.FindAccount("susp403@example.com")
+	if sUnblocked.Status != "active" {
+		t.Fatalf("expected status=active after unblock, got %q", sUnblocked.Status)
+	}
+	if _, _, err := executeRootWithOutput(t, "", "block", "susp403@example.com", "--reason", "manual test"); err != nil {
+		t.Fatalf("anti block failed: %v", err)
+	}
+	sBlockedAgain, _ := db.FindAccount("susp403@example.com")
+	if sBlockedAgain.Status != "blocked" || sBlockedAgain.StatusReason != "[manual] manual test" {
+		t.Fatalf("expected status=blocked reason='[manual] manual test', got %q %q", sBlockedAgain.Status, sBlockedAgain.StatusReason)
+	}
+
+	// 7. anti probe detects prompt-level suspension even when OAuth token is valid and restores orig cred
+	_ = db.UpdateAccountStatus("susp403@example.com", "active", "")
+	written = nil
+	warmupPromptFn = func(ctx context.Context, model, prompt string) (string, error) {
+		return "Hesabın erişimi durduruldu, itiraz edebilirsiniz", fmt.Errorf("exit status 1")
+	}
+	if _, _, err := executeRootWithOutput(t, "", "probe", "susp403@example.com"); err == nil || !strings.Contains(err.Error(), "suspended/blocked") {
+		t.Fatalf("expected suspended/blocked error from anti probe, got: %v", err)
+	}
+	probed, _ := db.FindAccount("susp403@example.com")
+	if probed.Status != "blocked" {
+		t.Fatalf("expected status=blocked after anti probe, got %q", probed.Status)
+	}
+	if len(written) == 0 || written[len(written)-1] != "orig-acc" {
+		t.Fatalf("expected original CLI credential restored after probe, got %v", written)
+	}
 }
 
 func TestLoginPositionalEmailAndAlias(t *testing.T) {

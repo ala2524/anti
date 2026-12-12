@@ -273,13 +273,19 @@ func parseCodexHeaderBucket(h http.Header, pctHeader, resetHeader, id, name, win
 }
 
 // parseCodexRetryAfter extracts the most accurate cooldown duration from Codex 429 headers,
-// falling back from Retry-After to x-codex-primary-reset-after-seconds.
+// falling back from Retry-After to x-codex-primary-reset-after-seconds only when primary quota is nearly exhausted.
 func parseCodexRetryAfter(h http.Header) time.Duration {
 	if d := parseRetryAfterHeader(h); d > 0 {
 		return d
 	}
 	if h == nil {
 		return 0
+	}
+	primaryUsed := -1.0
+	if rawUsed := strings.TrimSpace(h.Get("x-codex-primary-used-percent")); rawUsed != "" {
+		if u, err := strconv.ParseFloat(rawUsed, 64); err == nil {
+			primaryUsed = u
+		}
 	}
 	for _, key := range []string{"x-codex-primary-reset-after-seconds", "x-codex-secondary-reset-after-seconds"} {
 		raw := strings.TrimSpace(h.Get(key))
@@ -290,6 +296,11 @@ func parseCodexRetryAfter(h http.Header) time.Duration {
 			d := time.Duration(secs) * time.Second
 			if d > 6*time.Hour {
 				d = 6 * time.Hour
+			}
+			// If primary 5h quota still has plenty of capacity (>10% remaining),
+			// avoid multi-hour (>1h) lockouts caused by a transient burst/seat 429.
+			if key == "x-codex-primary-reset-after-seconds" && primaryUsed >= 0 && primaryUsed < 90 && d > time.Hour {
+				return 5 * time.Minute
 			}
 			return d
 		}

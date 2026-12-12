@@ -463,6 +463,14 @@ func TestParseCodexRateLimitHeadersAndRetryAfter(t *testing.T) {
 	if got := parseCodexRetryAfter(h); got != 45*time.Second {
 		t.Fatalf("expected Retry-After precedence 45s, got %v", got)
 	}
+
+	// Burst/seat 429 with plenty of remaining 5h quota (>10%) must not lock out for 5 hours.
+	hBurst := http.Header{}
+	hBurst.Set("x-codex-primary-used-percent", "8")
+	hBurst.Set("x-codex-primary-reset-after-seconds", "15400")
+	if got := parseCodexRetryAfter(hBurst); got != 5*time.Minute {
+		t.Fatalf("expected 5m burst cap when primary used <90%%, got %v", got)
+	}
 }
 
 func TestCodexLiveDiscoverModels(t *testing.T) {

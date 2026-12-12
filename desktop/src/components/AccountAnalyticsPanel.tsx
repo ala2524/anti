@@ -1,5 +1,6 @@
 import * as React from "react";
 import {
+  Activity,
   AlertTriangle,
   Ban,
   CalendarClock,
@@ -49,6 +50,8 @@ export interface AccountAnalyticsPanelProps {
   runningCommand: boolean;
   onSwitch: (email: string, target: "agy" | "ide" | "all") => void;
   onRefreshAccount: (email: string) => void;
+  onProbeAccount: (email: string) => void;
+  onToggleBlocked: (email: string, currentlyBlocked: boolean) => void;
   onShowInfo: (email: string) => void;
   onRemoveAccount: (email: string) => void;
   onSetTier: (email: string, tier: AccountTier) => Promise<void>;
@@ -378,6 +381,8 @@ export function AccountAnalyticsPanel({
   runningCommand,
   onSwitch,
   onRefreshAccount,
+  onProbeAccount,
+  onToggleBlocked,
   onShowInfo,
   onRemoveAccount,
   onSetTier,
@@ -701,6 +706,55 @@ export function AccountAnalyticsPanel({
                 <Button
                   variant="outline"
                   size="sm"
+                  disabled={runningCommand || isPending}
+                  onClick={() => onProbeAccount(account.email)}
+                  className="h-8 gap-1 px-2 text-xs"
+                >
+                  <Activity className="h-3.5 w-3.5 text-warning" />
+                  <span className="hidden md:inline">Askı Testi</span>
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>
+                Seçili hesaba tek seferlik hafif prompt göndererek askıya alınma (403 / erişim durdurma) durumunu canlı test et (anti probe)
+              </TooltipContent>
+            </Tooltip>
+
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant={isBlocked ? "secondary" : "outline"}
+                  size="sm"
+                  disabled={runningCommand}
+                  onClick={() => onToggleBlocked(account.email, isBlocked)}
+                  className={cn(
+                    "h-8 gap-1 px-2 text-xs",
+                    isBlocked
+                      ? "text-success hover:text-success"
+                      : "text-destructive hover:bg-destructive/10 hover:text-destructive",
+                  )}
+                >
+                  {isBlocked ? (
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                  ) : (
+                    <Ban className="h-3.5 w-3.5" />
+                  )}
+                  <span className="hidden md:inline">
+                    {isBlocked ? "Bloku Kaldır" : "Askıda İşaretle"}
+                  </span>
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>
+                {isBlocked
+                  ? "Hesap üzerindeki Askıda / Bloke işaretini kaldır (anti unblock)"
+                  : "Antigravity tarafından durdurulan hesabı Askıda / Bloke olarak işaretle ve en alta al (anti block)"}
+              </TooltipContent>
+            </Tooltip>
+
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="outline"
+                  size="sm"
                   disabled={runningCommand}
                   onClick={() => onShowInfo(account.email)}
                   className="h-8 gap-1 px-2 text-xs"
@@ -737,6 +791,33 @@ export function AccountAnalyticsPanel({
 
       <CardContent className="space-y-4 pt-4">
         {/* Priority Inline Status Alerts */}
+        {isBlocked ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/50 bg-destructive/10 px-3.5 py-2.5 text-xs">
+            <div className="flex min-w-0 flex-1 items-start gap-2.5">
+              <Ban className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
+              <div className="min-w-0 space-y-0.5">
+                <p className="font-semibold text-destructive">
+                  Hesap Askıda / Erişim Durduruldu
+                </p>
+                <p className="text-[11px] leading-relaxed text-muted-foreground">
+                  {account.status_reason ||
+                    "Bu hesap Antigravity tarafından askıya alınmış / bloke edilmiş olarak işaretlendi ve sıralamada en alta alındı."}
+                </p>
+              </div>
+            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={runningCommand}
+              onClick={() => onToggleBlocked(account.email, true)}
+              className="h-7 shrink-0 gap-1.5 border-destructive/40 text-xs hover:bg-destructive/15"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              <span>Bloku Kaldır</span>
+            </Button>
+          </div>
+        ) : null}
+
         {isFirstUse ? (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-warning/45 bg-warning/10 px-3.5 py-2.5 text-xs">
             <div className="flex min-w-0 flex-1 items-start gap-2.5">

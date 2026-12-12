@@ -89,7 +89,7 @@ func (a *App) recordAntigravityCommandActivity(commandLine string, exitCode int)
 	}
 	action := strings.ToLower(fields[cmdIdx])
 	switch action {
-	case "switch", "refresh", "warmup", "login", "verify-account", "verify-device", "remove":
+	case "switch", "refresh", "refresh-all", "validate", "warmup", "probe", "login", "verify-account", "verify-device", "remove", "block", "unblock":
 	default:
 		return
 	}

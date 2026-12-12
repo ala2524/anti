@@ -4,6 +4,7 @@ import {
   Activity,
   AlertTriangle,
   ArrowRightLeft,
+  Ban,
   Bookmark,
   CheckCircle2,
   ChevronDown,
@@ -194,9 +195,13 @@ function SidebarAccountCard({
       : isCli
         ? "border-emerald-500/45 bg-emerald-500/[0.06] hover:border-emerald-500/75 hover:bg-emerald-500/[0.1]"
         : "border-primary/45 bg-primary/[0.05] hover:border-primary/75 hover:bg-primary/[0.09]"
-    : isSelected
-      ? "border-primary/70 bg-surface-elevated shadow-sm"
-      : "border-border/80 bg-surface-sunken/40 hover:border-border-strong hover:bg-surface-elevated/60";
+    : isBlocked
+      ? isSelected
+        ? "border-destructive/75 bg-destructive/[0.08] shadow-sm"
+        : "border-destructive/40 bg-destructive/[0.03] opacity-75 hover:border-destructive/65 hover:bg-destructive/[0.06]"
+      : isSelected
+        ? "border-primary/70 bg-surface-elevated shadow-sm"
+        : "border-border/80 bg-surface-sunken/40 hover:border-border-strong hover:bg-surface-elevated/60";
 
   const showDualBars =
     !isPending && (typeof h5 === "number" || typeof wk === "number");
@@ -271,9 +276,10 @@ function SidebarAccountCard({
               <Badge
                 variant="destructive"
                 title={acc.status_reason || eff.reason}
-                className="h-4 px-1 text-[9px] uppercase"
+                className="h-4 gap-0.5 px-1 text-[9px] uppercase"
               >
-                Bloke
+                <Ban className="h-2.5 w-2.5" />
+                Askıda / Bloke
               </Badge>
             ) : null}
             {isPaidOff ? (

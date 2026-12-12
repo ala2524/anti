@@ -435,6 +435,20 @@ export interface GatewayProxyStatusResponse {
   autostart: boolean;
 }
 
+export interface GatewayACPSession {
+  id: string;
+  model: string;
+  created_at: string;
+  last_used_at: string;
+  turn_count: number;
+  in_flight: boolean;
+}
+
+export interface GatewaySessionsResponse {
+  sessions: GatewayACPSession[];
+  fast_lane_hits: number;
+}
+
 export interface GatewayUsageBucket {
   id: string;
   provider_id?: string;

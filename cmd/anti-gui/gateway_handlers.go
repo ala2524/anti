@@ -63,6 +63,7 @@ func (a *App) registerGatewayRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/gateway/connections/{id}/workspaces/discover", a.handleGatewayConnectionWorkspacesDiscover)
 	mux.HandleFunc("POST /api/gateway/connections/{id}/workspaces/select", a.handleGatewayConnectionWorkspacesSelect)
 	mux.HandleFunc("PATCH /api/gateway/connections/{id}/workspaces/{wsId}", a.handleGatewayConnectionWorkspacePatch)
+	mux.HandleFunc("POST /api/gateway/connections/{id}/workspaces/{wsId}/test", a.handleGatewayConnectionWorkspaceTest)
 	mux.HandleFunc("DELETE /api/gateway/connections/{id}/workspaces/{wsId}", a.handleGatewayConnectionWorkspaceDelete)
 	mux.HandleFunc("POST /api/gateway/connections/{id}/refresh", a.handleGatewayConnectionRefresh)
 	mux.HandleFunc("POST /api/gateway/connections/{id}/test", a.handleGatewayConnectionTest)
@@ -85,6 +86,8 @@ func (a *App) registerGatewayRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/gateway/proxy/autostart", a.handleGatewayProxyAutostart)
 
 	mux.HandleFunc("GET /api/gateway/usage", a.handleGatewayUsage)
+	mux.HandleFunc("GET /api/gateway/sessions", a.handleGatewaySessionsList)
+	mux.HandleFunc("DELETE /api/gateway/sessions/{id}", a.handleGatewaySessionClose)
 }
 
 type gatewayConnectionDTO struct {
@@ -245,10 +248,14 @@ func (a *App) handleGatewayConnectionsCreate(w http.ResponseWriter, r *http.Requ
 	auth := &db.ConnectionAuth{ExtraHeaders: req.ExtraHeaders}
 	auth.StaticAuth = strings.TrimSpace(req.Token)
 
+	adapterID := "openai_compat"
+	if known && strings.TrimSpace(preset.Adapter) != "" {
+		adapterID = preset.Adapter
+	}
 	saved, err := db.UpsertProviderConnection(&db.ProviderConnection{
 		ID:         strings.TrimSpace(req.ID),
 		ProviderID: provID,
-		Adapter:    "openai_compat",
+		Adapter:    adapterID,
 		Label:      label,
 		BaseURL:    baseURL,
 		AuthType:   authType,
@@ -295,6 +302,7 @@ func (a *App) handleGatewayConnectionPatch(w http.ResponseWriter, r *http.Reques
 	}
 	if req.ClearCooldown {
 		_ = db.SetConnectionCooldown(conn.ID, 0, "")
+		proxy.ClearStickyChoices()
 	}
 	if req.Label != nil || req.BaseURL != nil || req.Token != nil {
 		if req.Label != nil && strings.TrimSpace(*req.Label) != "" {
@@ -367,6 +375,7 @@ func (a *App) handleGatewayConnectionWorkspace(w http.ResponseWriter, r *http.Re
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	proxy.ClearStickyChoices()
 	updated, _ := db.GetProviderConnection(conn.ID)
 	writeJSON(w, http.StatusOK, map[string]any{"connection": toConnectionDTO(*updated)})
 }
@@ -452,6 +461,120 @@ func (a *App) handleGatewayConnectionWorkspaceDelete(w http.ResponseWriter, r *h
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"connection": toConnectionDTO(*updated)})
+}
+
+func (a *App) handleGatewayConnectionWorkspaceTest(w http.ResponseWriter, r *http.Request) {
+	if err := a.syncGatewayDataPaths(); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	conn, err := db.GetProviderConnection(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	wsID := strings.TrimSpace(r.PathValue("wsId"))
+	if wsID == "" {
+		writeError(w, http.StatusBadRequest, "workspace id gerekli")
+		return
+	}
+	adapter, err := provider.GetAdapter(conn.Adapter)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	testModel := ""
+	for _, m := range conn.Models {
+		if strings.TrimSpace(m) != "" {
+			testModel = strings.TrimSpace(m)
+			// Prefer fast/lightweight model for workspace health check when available.
+			if strings.Contains(strings.ToLower(testModel), "luna") || strings.Contains(strings.ToLower(testModel), "mini") {
+				break
+			}
+		}
+	}
+	if testModel == "" {
+		if conn.ProviderID == "codex" {
+			testModel = "gpt-6-luna"
+		} else if p, ok := provider.GetPreset(conn.ProviderID); ok && len(p.DefaultModels) > 0 {
+			testModel = p.DefaultModels[0]
+		}
+	}
+
+	testConn := *conn
+	testConn.WorkspaceID = wsID
+	for _, ws := range conn.Workspaces {
+		if ws.ID == wsID {
+			if ws.Name != "" {
+				testConn.WorkspaceName = ws.Name
+			}
+			if ws.PlanType != "" {
+				testConn.PlanType = ws.PlanType
+			}
+			break
+		}
+	}
+
+	reqBody, _ := json.Marshal(map[string]any{
+		"model": testModel,
+		"messages": []map[string]any{
+			{"role": "user", "content": "Reply with OK."},
+		},
+		"max_tokens": 16,
+	})
+
+	started := time.Now()
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	out, execErr := adapter.ExecuteChat(ctx, &testConn, reqBody, testModel, false)
+	latencyMS := time.Since(started).Milliseconds()
+
+	if execErr != nil {
+		statusCode := http.StatusBadGateway
+		if upErr, ok := execErr.(*provider.UpstreamError); ok {
+			statusCode = upErr.StatusCode
+			if upErr.ShouldCooldown() {
+				until := time.Now().Add(upErr.CooldownDuration()).Unix()
+				_ = db.SetWorkspaceCooldown(conn.ID, wsID, until, upErr.Message)
+			}
+		}
+		updated, _ := db.GetProviderConnection(conn.ID)
+		var dto any
+		if updated != nil {
+			dto = toConnectionDTO(*updated)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":           false,
+			"workspace_id": wsID,
+			"model":        testModel,
+			"latency_ms":   latencyMS,
+			"status_code":  statusCode,
+			"error":        execErr.Error(),
+			"connection":   dto,
+		})
+		return
+	}
+
+	if out != nil && out.Body != nil {
+		_ = out.Body.Close()
+	}
+	_ = db.SetWorkspaceCooldown(conn.ID, wsID, 0, "")
+	if out != nil && out.ObservedQuota != nil {
+		_ = db.UpdateWorkspaceQuota(conn.ID, wsID, out.ObservedQuota, testConn.PlanType)
+	}
+	updated, _ := db.GetProviderConnection(conn.ID)
+	var dto any
+	if updated != nil {
+		dto = toConnectionDTO(*updated)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"workspace_id": wsID,
+		"model":        testModel,
+		"latency_ms":   latencyMS,
+		"connection":   dto,
+	})
 }
 
 func (a *App) handleGatewayConnectionRefresh(w http.ResponseWriter, r *http.Request) {
@@ -1016,4 +1139,25 @@ func (a *App) handleGatewayComboDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
+}
+
+func (a *App) handleGatewaySessionsList(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"sessions":       provider.DefaultACPPool().ListSessions(),
+		"fast_lane_hits": proxy.FastLaneHits(),
+	})
+}
+
+func (a *App) handleGatewaySessionClose(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeError(w, http.StatusBadRequest, "session id gerekli")
+		return
+	}
+	closed := provider.DefaultACPPool().CloseSession(id)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"closed": closed,
+		"id":     id,
+	})
 }

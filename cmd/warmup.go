@@ -55,6 +55,120 @@ func init() {
 		return []string{"gemini", "claude", "both"}, cobra.ShellCompDirectiveNoFileComp
 	})
 	RootCmd.AddCommand(warmupCmd)
+
+	probeCmd.Flags().StringVar(&probeModel, "model", "", "Optional model override for live suspension probe")
+	RootCmd.AddCommand(probeCmd)
+}
+
+var probeModel string
+
+var probeCmd = &cobra.Command{
+	Use:               "probe <email|alias>",
+	Short:             "Send a single lightweight prompt via agy CLI to detect prompt-level account suspension/block",
+	Args:              cobra.ExactArgs(1),
+	ValidArgsFunction: completeAccountsAndAliases,
+	RunE:              runProbe,
+}
+
+func runProbe(cmd *cobra.Command, args []string) error {
+	acc, err := findAccount(args[0])
+	if err != nil {
+		return err
+	}
+	if acc.IsPending() {
+		return fmt.Errorf("account %s is not logged in yet", acc.Email)
+	}
+	baseCtx := cmd.Context()
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	if devSt := deviceCheckFn(baseCtx); !devSt.Verified {
+		return fmt.Errorf("device verification required before probe (%s) — run: anti verify-device", devSt.Reason)
+	}
+	ctx, stopSignals := signal.NotifyContext(baseCtx, os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+
+	if _, _, err := warmupValidateFn(acc); err != nil {
+		_ = db.UpdateAccountStatus(acc.Email, "reauth_required", err.Error())
+		return fmt.Errorf("token validation failed for %s: %w", acc.Email, err)
+	}
+	if acc.Token == nil {
+		return fmt.Errorf("missing decrypted token for %s", acc.Email)
+	}
+
+	origCred, origCredErr := warmupReadCredFn()
+	origCLIID := db.GetActiveForTarget(string(target.Agy))
+	var origEmail string
+	if origCLIID != "" {
+		if all, lErr := db.ListAccounts(); lErr == nil {
+			for i := range all {
+				if all[i].ID == origCLIID {
+					origEmail = all[i].Email
+					break
+				}
+			}
+		}
+	}
+
+	changedCred := false
+	defer func() {
+		if !changedCred {
+			return
+		}
+		if origCredErr == nil && origCred != nil {
+			_ = warmupWriteCredFn(origCred)
+		}
+		if origCLIID != "" {
+			_ = db.SetActiveForTarget(string(target.Agy), origCLIID)
+		}
+		if origEmail != "" {
+			_ = db.SetActive(origEmail)
+		}
+	}()
+
+	if err := warmupWriteCredFn(acc.Token); err != nil {
+		return fmt.Errorf("write CLI credentials for %s: %w", acc.Email, err)
+	}
+	changedCred = true
+
+	model := strings.TrimSpace(probeModel)
+	if model == "" {
+		model = warmupPickModelFn(ctx, "gemini")
+	}
+	cmd.Printf("Probing %s via %s...\n", acc.Email, model)
+	out, pErr := warmupPromptFn(ctx, model, "Reply with OK.")
+	if pErr != nil {
+		combined := strings.TrimSpace(out)
+		if combined == "" {
+			combined = pErr.Error()
+		} else if !strings.Contains(combined, pErr.Error()) {
+			combined = pErr.Error() + ": " + combined
+		}
+		st, reason, valURL := api.ClassifyCLIError(combined)
+		switch st {
+		case "cooldown":
+			_ = db.SetAccountCooldown(acc.Email, time.Now().Add(10*time.Minute).Unix())
+			return fmt.Errorf("rate limit on %s (10m cooldown set): %w", acc.Email, pErr)
+		case "validation_required":
+			_ = db.UpdateAccountStatusWithURL(acc.Email, "validation_required", reason, valURL)
+			return fmt.Errorf("validation required on %s: %s", acc.Email, reason)
+		case "blocked":
+			if !strings.HasPrefix(reason, "[prompt]") {
+				reason = "[prompt] " + reason
+			}
+			_ = db.UpdateAccountStatus(acc.Email, "blocked", reason)
+			return fmt.Errorf("account suspended/blocked on %s: %s", acc.Email, reason)
+		case "reauth_required":
+			_ = db.UpdateAccountStatus(acc.Email, "reauth_required", reason)
+			return fmt.Errorf("auth rejected on %s: %s", acc.Email, reason)
+		default:
+			return fmt.Errorf("probe prompt error on %s: %w (%s)", acc.Email, pErr, combined)
+		}
+	}
+
+	_ = db.UpdateAccountStatus(acc.Email, "active", "")
+	cmd.Printf("✓ %s: live prompt succeeded (account active & healthy)\n", acc.Email)
+	return nil
 }
 
 var warmupCmd = &cobra.Command{
@@ -282,20 +396,39 @@ func runWarmup(cmd *cobra.Command, args []string) error {
 			out, pErr := warmupPromptFn(ctx, model, "Reply with OK.")
 			prompted = true
 			if pErr != nil {
-				combined := strings.ToLower(pErr.Error() + " " + out)
-				if strings.Contains(combined, "429") || strings.Contains(combined, "rate limit") || strings.Contains(combined, "too many") {
+				combined := strings.TrimSpace(out)
+				if combined == "" {
+					combined = pErr.Error()
+				} else if !strings.Contains(combined, pErr.Error()) {
+					combined = pErr.Error() + ": " + combined
+				}
+				st, reason, valURL := api.ClassifyCLIError(combined)
+				switch st {
+				case "cooldown":
 					_ = db.SetAccountCooldown(acc.Email, time.Now().Add(10*time.Minute).Unix())
 					return fmt.Errorf("fail-fast rate limit on %s (cooldown 10m set): %w", acc.Email, pErr)
-				}
-				if strings.Contains(combined, "401") || strings.Contains(combined, "403") || strings.Contains(combined, "invalid_grant") {
-					_ = db.UpdateAccountStatus(acc.Email, "reauth_required", pErr.Error())
+				case "validation_required":
+					_ = db.UpdateAccountStatusWithURL(acc.Email, "validation_required", reason, valURL)
+					return fmt.Errorf("fail-fast validation required on %s: %w", acc.Email, pErr)
+				case "blocked":
+					if !strings.HasPrefix(reason, "[prompt]") {
+						reason = "[prompt] " + reason
+					}
+					_ = db.UpdateAccountStatus(acc.Email, "blocked", reason)
+					return fmt.Errorf("fail-fast account suspended/blocked on %s (%s): %w", acc.Email, reason, pErr)
+				case "reauth_required":
+					_ = db.UpdateAccountStatus(acc.Email, "reauth_required", reason)
 					return fmt.Errorf("fail-fast auth rejection on %s: %w", acc.Email, pErr)
+				default:
+					return fmt.Errorf("fail-fast prompt error on %s: %w", acc.Email, pErr)
 				}
-				return fmt.Errorf("fail-fast prompt error on %s: %w", acc.Email, pErr)
 			}
 		}
 
 		if prompted {
+			if acc.Status == "blocked" || acc.Status == "validation_required" || acc.Status == "reauth_required" {
+				_ = db.UpdateAccountStatus(acc.Email, "active", "")
+			}
 			startedCount++
 			if groups, uErr := warmupFetchUsageFn(ctx); uErr == nil && len(groups) > 0 {
 				_ = api.SaveAccountUsageGroups(acc, groups)

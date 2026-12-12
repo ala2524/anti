@@ -128,11 +128,19 @@ func (e *APIError) IsAccountBlocked() bool {
 		"account_suspended",
 		"user_blocked",
 		"account_disabled",
+		"access has been suspended",
+		"access is suspended",
+		"account has been suspended",
+		"tos_violation",
 		"suspended",
 		"banned",
 		"ineligible",
 		"violat",
 		"not eligible",
+		"appeal",
+		"durdurul",
+		"askıya",
+		"itiraz",
 	} {
 		if strings.Contains(low, needle) {
 			return true
@@ -188,7 +196,7 @@ func FormatBlockReasonTR(raw string) string {
 	switch {
 	case strings.Contains(low, "validation_required") || (strings.Contains(low, "verify") && (strings.Contains(low, "url") || strings.Contains(low, "http"))):
 		prefix = "Hesap için tarayıcı doğrulaması gerekiyor"
-	case strings.Contains(low, "suspend") || strings.Contains(low, "ban") || strings.Contains(low, "violat") || strings.Contains(low, "disabled"):
+	case strings.Contains(low, "suspend") || strings.Contains(low, "ban") || strings.Contains(low, "violat") || strings.Contains(low, "disabled") || strings.Contains(low, "durdurul") || strings.Contains(low, "askıya") || strings.Contains(low, "appeal") || strings.Contains(low, "itiraz"):
 		prefix = "Hesap Antigravity tarafından askıya alınmış veya yasaklanmış"
 	case strings.Contains(low, "ineligible") || strings.Contains(low, "region") || strings.Contains(low, "country") || strings.Contains(low, "age"):
 		prefix = "Hesap bu hizmet veya bölge/uygunluk şartları için bloke edilmiş"
@@ -967,6 +975,58 @@ func fetchProjectDiagnostic(accessToken string) (*ProjectDiagnostic, error) {
 	}, nil
 }
 
+func hasHardBlockReason(reasons []string) bool {
+	joined := strings.ToLower(strings.Join(reasons, "; "))
+	if joined == "" {
+		return false
+	}
+	for _, needle := range []string{
+		"account_suspended",
+		"user_blocked",
+		"account_disabled",
+		"access has been suspended",
+		"access is suspended",
+		"account has been suspended",
+		"tos_violation",
+		"suspend",
+		"banned",
+		"violat",
+		"appeal",
+		"durdurul",
+		"askıya",
+		"itiraz",
+	} {
+		if strings.Contains(joined, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// ClassifyCLIError classifies an error/output string from agy CLI (e.g. warmup prompt)
+// into cooldown, validation_required, blocked, or reauth_required.
+func ClassifyCLIError(raw string) (status, reason, validationURL string) {
+	cleaned := strings.TrimSpace(raw)
+	if cleaned == "" {
+		return "", "", ""
+	}
+	low := strings.ToLower(cleaned)
+	if strings.Contains(low, "429") || strings.Contains(low, "rate limit") || strings.Contains(low, "too many") || strings.Contains(low, "resource_exhausted") {
+		return "cooldown", truncate(cleaned, 240), ""
+	}
+	valURL := ExtractHTTPURL(cleaned)
+	if strings.Contains(low, "validation_required") || (valURL != "" && strings.Contains(low, "verify")) {
+		return "validation_required", FormatBlockReasonTR(cleaned), valURL
+	}
+	if strings.Contains(low, "403") || strings.Contains(low, "forbidden") || (&APIError{Message: cleaned}).IsAccountBlocked() {
+		return "blocked", FormatBlockReasonTR(cleaned), ""
+	}
+	if strings.Contains(low, "401") || strings.Contains(low, "invalid_grant") || strings.Contains(low, "token has been expired or revoked") || strings.Contains(low, "unauthenticated") {
+		return "reauth_required", truncate(cleaned, 240), ""
+	}
+	return "", "", ""
+}
+
 func classifyProjectDiagnostic(storedTier string, diag *ProjectDiagnostic) (status, reason, validationURL string) {
 	if diag == nil {
 		return "active", "", ""
@@ -978,7 +1038,7 @@ func classifyProjectDiagnostic(storedTier string, diag *ProjectDiagnostic) (stat
 		}
 		return "validation_required", msg, strings.TrimSpace(diag.ValidationURL)
 	}
-	if diag.ProjectID == "" && diag.CurrentTierID == "" && len(diag.IneligibleReasons) > 0 {
+	if hasHardBlockReason(diag.IneligibleReasons) || (diag.ProjectID == "" && diag.CurrentTierID == "" && len(diag.IneligibleReasons) > 0) {
 		return "blocked", FormatBlockReasonTR(strings.Join(diag.IneligibleReasons, "; ")), ""
 	}
 	if isPaidTierName(storedTier) && !diag.HasPaidTier && diag.DetectedTier == "free" {
@@ -1198,8 +1258,16 @@ func RefreshAccountQuota(account *db.Account) error {
 	default:
 		if isPaidTierName(account.Tier) && quota != nil && len(quota.Models) == 0 {
 			_ = db.UpdateAccountStatus(account.Email, "paid_disabled", "Sunucu bu hesap için kullanılabilir model döndürmedi (paid özellikler kapanmış olabilir)")
-		} else if account.Status == "reauth_required" || account.Status == "blocked" || account.Status == "paid_disabled" || account.Status == "validation_required" {
+		} else if account.Status == "reauth_required" || account.Status == "paid_disabled" || account.Status == "validation_required" {
 			_ = db.UpdateAccountStatus(account.Email, "active", "")
+		} else if account.Status == "blocked" {
+			// Recover transient API-level blocks when loadCodeAssist + /quota both succeed cleanly,
+			// while preserving explicit [prompt] or [manual] suspension markers until probe/unblock.
+			rLow := strings.ToLower(strings.TrimSpace(account.StatusReason))
+			isStickyBlock := strings.Contains(rLow, "[prompt]") || strings.Contains(rLow, "[manual]")
+			if !isStickyBlock && diag != nil && diag.ProjectID != "" && len(diag.IneligibleReasons) == 0 && quota != nil && len(quota.Models) > 0 {
+				_ = db.UpdateAccountStatus(account.Email, "active", "")
+			}
 		}
 	}
 

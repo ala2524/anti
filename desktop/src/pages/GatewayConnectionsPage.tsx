@@ -64,6 +64,15 @@ interface GatewayConnectionsPageProps {
   ) => Promise<void>;
   onRefreshConnection: (connId: string) => Promise<void>;
   onTestConnection: (connId: string) => Promise<void>;
+  onTestWorkspace: (
+    connId: string,
+    wsId: string,
+  ) => Promise<{
+    ok: boolean;
+    model?: string;
+    latency_ms?: number;
+    error?: string;
+  }>;
   onToggleConnection: (conn: GatewayConnection) => Promise<void>;
   onClearCooldown: (connId: string) => Promise<void>;
   onUpdatePriority: (connId: string, priority: number) => Promise<void>;
@@ -95,6 +104,7 @@ export function GatewayConnectionsPage({
   onSelectWorkspaces,
   onRefreshConnection,
   onTestConnection,
+  onTestWorkspace,
   onToggleConnection,
   onClearCooldown,
   onUpdatePriority,
@@ -116,6 +126,10 @@ export function GatewayConnectionsPage({
   const [modelsInput, setModelsInput] = React.useState("");
   const [priority, setPriority] = React.useState(100);
   const [customWorkspace, setCustomWorkspace] = React.useState("");
+  const [testingWsId, setTestingWsId] = React.useState<string | null>(null);
+  const [wsTestResults, setWsTestResults] = React.useState<
+    Record<string, { ok: boolean; label: string; detail?: string }>
+  >({});
   const [priorityDraft, setPriorityDraft] = React.useState<number>(100);
   const [editingConnLabel, setEditingConnLabel] = React.useState(false);
   const [connLabelDraft, setConnLabelDraft] = React.useState("");
@@ -212,6 +226,18 @@ export function GatewayConnectionsPage({
     const isStickyActive = Boolean(stickyWorkspaceId && ws.id === stickyWorkspaceId);
     const inCooldown = Boolean(ws.cooldown_until && ws.cooldown_until > nowUnix);
     const buckets = (ws.quota?.usage_groups ?? []).flatMap((g) => g.buckets ?? []);
+    const fiveHourBucket = buckets.find((b) => b.window !== "weekly");
+    const weeklyBucket = buckets.find((b) => b.window === "weekly");
+    const fiveHourRel = formatRelativeReset(fiveHourBucket?.reset_time);
+    const weeklyRel = formatRelativeReset(weeklyBucket?.reset_time);
+    const cdIso = inCooldown ? new Date((ws.cooldown_until ?? 0) * 1000).toISOString() : "";
+    const cdRel = inCooldown ? formatRelativeReset(cdIso) : "";
+    const cdClock = inCooldown
+      ? new Date((ws.cooldown_until ?? 0) * 1000).toLocaleTimeString("tr-TR", {
+          hour: "2-digit",
+          minute: "2-digit",
+        })
+      : "";
     const isEditingThis = editingWsId === ws.id;
 
     return (
@@ -318,34 +344,66 @@ export function GatewayConnectionsPage({
                   </Badge>
                 ) : null}
                 {inCooldown ? (
-                  <Badge variant="destructive" className="h-4 px-1 text-[9px]">
-                    Cooldown
+                  <Badge
+                    variant="destructive"
+                    title={`${ws.cooldown_reason || "Çalışma alanı geçici cooldown içinde"} (Açılış: ${formatShortDate(cdIso)})`}
+                    className="h-4 px-1 text-[9px]"
+                  >
+                    Cooldown · {cdRel || `${Math.max(1, Math.ceil(((ws.cooldown_until ?? 0) - nowUnix) / 60))}dk`} ({cdClock})
+                  </Badge>
+                ) : null}
+                {wsTestResults[ws.id] ? (
+                  <Badge
+                    variant={wsTestResults[ws.id].ok ? "success" : "destructive"}
+                    title={wsTestResults[ws.id].detail}
+                    className="h-4 px-1 text-[9px]"
+                  >
+                    {wsTestResults[ws.id].label}
                   </Badge>
                 ) : null}
               </div>
             )}
             <p className="truncate font-mono text-[10px] text-muted-foreground">
               {ws.id}
+              {fiveHourBucket?.reset_time || weeklyBucket?.reset_time ? (
+                <span className="ml-2 font-sans text-[10px] text-muted-foreground/90">
+                  {fiveHourBucket?.reset_time
+                    ? `· 5s dolum: ${formatShortDate(fiveHourBucket.reset_time)}${fiveHourRel ? ` (${fiveHourRel})` : ""}`
+                    : ""}
+                  {weeklyBucket?.reset_time
+                    ? ` · Hf: ${formatShortDate(weeklyBucket.reset_time)}${weeklyRel ? ` (${weeklyRel})` : ""}`
+                    : ""}
+                </span>
+              ) : null}
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-1">
-          {buckets.map((b) => (
-            <Badge
-              key={b.id}
-              variant={
-                b.remaining_pct >= 60
-                  ? "success"
-                  : b.remaining_pct >= 25
-                    ? "warning"
-                    : "destructive"
-              }
-              className="h-5 font-mono text-[10px]"
-            >
-              {b.window === "weekly" ? "Hf" : "5s"} %{b.remaining_pct}
-            </Badge>
-          ))}
+          {buckets.map((b) => {
+            const rel = formatRelativeReset(b.reset_time);
+            return (
+              <Badge
+                key={b.id}
+                title={
+                  b.reset_time
+                    ? `${b.window === "weekly" ? "Haftalık" : "5 Saatlik"} sıfırlama: ${formatShortDate(b.reset_time)}${rel ? ` (${rel})` : ""}`
+                    : undefined
+                }
+                variant={
+                  b.remaining_pct >= 60
+                    ? "success"
+                    : b.remaining_pct >= 25
+                      ? "warning"
+                      : "destructive"
+                }
+                className="h-5 font-mono text-[10px]"
+              >
+                {b.window === "weekly" ? "Hf" : "5s"} %{b.remaining_pct}
+                {rel ? ` · ${rel}` : ""}
+              </Badge>
+            );
+          })}
           {!isHiddenSection ? (
             !isDefault ? (
               <Button
@@ -362,6 +420,48 @@ export function GatewayConnectionsPage({
               <CheckCircle2 className="mx-1 h-3.5 w-3.5 text-primary" />
             )
           ) : null}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={busy || testingWsId === ws.id}
+            title="Bu çalışma alanına gerçek bir mini istek atarak çalışıp çalışmadığını test et"
+            onClick={() => {
+              setTestingWsId(ws.id);
+              void onTestWorkspace(selectedConn.id, ws.id)
+                .then((res) => {
+                  setWsTestResults((prev) => ({
+                    ...prev,
+                    [ws.id]: res.ok
+                      ? {
+                          ok: true,
+                          label: `Çalışıyor (${res.latency_ms ?? 0}ms)`,
+                          detail: res.model,
+                        }
+                      : {
+                          ok: false,
+                          label: "Hata",
+                          detail: res.error,
+                        },
+                  }));
+                })
+                .catch((err) => {
+                  setWsTestResults((prev) => ({
+                    ...prev,
+                    [ws.id]: {
+                      ok: false,
+                      label: "Hata",
+                      detail: err instanceof Error ? err.message : String(err),
+                    },
+                  }));
+                })
+                .finally(() => setTestingWsId(null));
+            }}
+            className="h-6 gap-1 px-2 text-[10.5px]"
+          >
+            <FlaskConical className="h-3 w-3" />
+            <span>{testingWsId === ws.id ? "Test…" : "Test Et"}</span>
+          </Button>
           <Button
             type="button"
             size="sm"
@@ -761,7 +861,10 @@ export function GatewayConnectionsPage({
                 >
                   {selectedConn.enabled ? "Duraklat" : "Etkinleştir"}
                 </Button>
-                {selectedConn.cooldown_until > nowUnix ? (
+                {selectedConn.cooldown_until > nowUnix ||
+                (selectedConn.workspaces ?? []).some(
+                  (ws) => (ws.cooldown_until ?? 0) > nowUnix,
+                ) ? (
                   <Button
                     size="sm"
                     variant="outline"

@@ -129,6 +129,23 @@ func TestGatewayStoreEncryptionAndMultiWorkspace(t *testing.T) {
 	if got.Workspaces[0].IsInCooldown() || !got.Workspaces[1].IsInCooldown() {
 		t.Fatalf("expected isolated cooldown only on ws-team: %#v", got.Workspaces)
 	}
+	if err := SetConnectionCooldown(ws1.ID, 0, ""); err != nil {
+		t.Fatalf("SetConnectionCooldown clear: %v", err)
+	}
+	cleared, _ := GetProviderConnection(ws1.ID)
+	if cleared.Workspaces[1].IsInCooldown() {
+		t.Fatalf("expected SetConnectionCooldown(0) to clear workspace cooldowns too: %#v", cleared.Workspaces)
+	}
+	if err := UpdateWorkspaceQuota(ws1.ID, "ws-personal", &Quota{Models: map[string]ModelQuota{"codex_5h": {Percentage: 88}}}, "plus"); err != nil {
+		t.Fatalf("UpdateWorkspaceQuota: %v", err)
+	}
+	if err := UpdateConnectionWorkspace(ws1.ID, "ws-personal", ""); err != nil {
+		t.Fatalf("UpdateConnectionWorkspace: %v", err)
+	}
+	switchedWS, _ := GetProviderConnection(ws1.ID)
+	if switchedWS.WorkspaceID != "ws-personal" || switchedWS.Quota == nil || switchedWS.Quota.Models["codex_5h"].Percentage != 88 {
+		t.Fatalf("expected UpdateConnectionWorkspace to sync quota from ws-personal, got %#v", switchedWS.Quota)
+	}
 
 	// Verify existing accounts table was unaffected.
 	accs, err := ListAccounts()

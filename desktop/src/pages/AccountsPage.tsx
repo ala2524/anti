@@ -2,6 +2,7 @@ import * as React from "react";
 import {
   Activity,
   AlertCircle,
+  Ban,
   Check,
   ChevronDown,
   ChevronUp,
@@ -131,8 +132,9 @@ function StatusBadge({ tag }: { tag: string }) {
       );
     case "blocked":
       return (
-        <Badge variant="destructive" className="h-5 whitespace-nowrap px-1.5 text-[10px] uppercase">
-          bloke
+        <Badge variant="destructive" className="h-5 gap-1 whitespace-nowrap px-1.5 text-[10px] uppercase">
+          <Ban className="h-2.5 w-2.5" />
+          Askıda / Bloke
         </Badge>
       );
     case "paid-off":
@@ -395,6 +397,26 @@ export function AccountsPage({
             : "Yine de Geçiş Yap",
           variant: "default",
           onConfirm: () => onVerifyAccount(targetAcc),
+          onSecondary: () => executeSwitch(target === "agy" && ideRunning),
+        });
+        return;
+      }
+
+      if (targetAcc && getAccountAuthState(targetAcc) === "blocked") {
+        const ideRunning = Boolean(appStatus?.running);
+        onConfirm({
+          title: "Bu Hesap Askıda / Bloke Edilmiş",
+          description: `${email} hesabı Antigravity tarafından askıya alınmış veya erişimi durdurulmuş görünüyor (${targetAcc.status_reason || "403 / erişim engeli"}). Yine de geçiş yapmak veya blok işaretini kaldırmak ister misiniz?`,
+          commandPreview: `anti unblock ${email}`,
+          confirmLabel: "Bloku Kaldır (Aktif Et)",
+          secondaryLabel: "Yine de Geçiş Yap",
+          variant: "destructive",
+          onConfirm: () => {
+            runAndRefresh({
+              command: "unblock",
+              args: [email],
+            });
+          },
           onSecondary: () => executeSwitch(target === "agy" && ideRunning),
         });
         return;
@@ -976,6 +998,20 @@ export function AccountsPage({
               showOutputDrawer: false,
             })
           }
+          onProbeAccount={(email) =>
+            runAndRefresh({
+              command: "probe",
+              args: [email],
+              showOutputDrawer: true,
+            })
+          }
+          onToggleBlocked={(email, currentlyBlocked) =>
+            runAndRefresh({
+              command: currentlyBlocked ? "unblock" : "block",
+              args: [email],
+              showOutputDrawer: false,
+            })
+          }
           onShowInfo={(email) =>
             void onRunCommand({
               command: "info",
@@ -1139,13 +1175,23 @@ export function AccountsPage({
                             onClick={() => onSelectEmail(acc.email)}
                             className={cn(
                               "cursor-pointer transition-colors hover:bg-accent/40",
+                              auth === "blocked" && "bg-destructive/[0.03] opacity-75",
                               isSelected && "bg-primary/5",
                             )}
                           >
                             <td
                               title={acc.email}
-                              className="max-w-[160px] truncate px-1.5 py-2 font-mono text-[10.5px] font-medium text-foreground"
+                              className="max-w-[190px] truncate px-1.5 py-2 font-mono text-[10.5px] font-medium text-foreground"
                             >
+                              {auth === "blocked" ? (
+                                <span
+                                  title={acc.status_reason || "Hesap Antigravity tarafından askıya alındı / bloke edildi"}
+                                  className="mr-1 inline-flex items-center gap-0.5 rounded border border-destructive/40 bg-destructive/15 px-1 py-0 text-[9px] font-semibold uppercase text-destructive"
+                                >
+                                  <Ban className="h-2.5 w-2.5" />
+                                  Askıda
+                                </span>
+                              ) : null}
                               {isSmartMode && idx === 0 && eff.band === 1 ? (
                                 <span
                                   title={eff.reason}
@@ -1263,6 +1309,39 @@ export function AccountsPage({
                                     CLI Geç
                                   </Button>
                                 )}
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  disabled={runningCommand}
+                                  title={
+                                    auth === "blocked"
+                                      ? "Bloku Kaldır (Aktif Et)"
+                                      : "Askıda / Bloke Olarak İşaretle"
+                                  }
+                                  onClick={() =>
+                                    runAndRefresh({
+                                      command: auth === "blocked" ? "unblock" : "block",
+                                      args: [acc.email],
+                                    })
+                                  }
+                                  aria-label={
+                                    auth === "blocked"
+                                      ? `${acc.email} blokunu kaldır`
+                                      : `${acc.email} bloke olarak işaretle`
+                                  }
+                                  className={cn(
+                                    "h-6 w-6",
+                                    auth === "blocked"
+                                      ? "text-success hover:text-success"
+                                      : "text-muted-foreground hover:text-destructive",
+                                  )}
+                                >
+                                  {auth === "blocked" ? (
+                                    <ShieldCheck className="h-3 w-3" />
+                                  ) : (
+                                    <Ban className="h-3 w-3" />
+                                  )}
+                                </Button>
                                 <Button
                                   variant="ghost"
                                   size="icon"

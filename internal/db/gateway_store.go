@@ -605,23 +605,45 @@ func MergeWorkspaces(existing, incoming []WorkspaceInfo) []WorkspaceInfo {
 	return out
 }
 
-// UpdateConnectionWorkspace updates the active workspace ID and name on a connection.
+// UpdateConnectionWorkspace updates the active workspace ID and name on a connection,
+// syncing the connection's displayed quota and plan type from that workspace if cached.
 func UpdateConnectionWorkspace(id, workspaceID, workspaceName string) error {
 	conn, _, err := openDB()
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
+	targetWS := strings.TrimSpace(workspaceID)
+	targetName := strings.TrimSpace(workspaceName)
+
+	var wsRaw string
+	_ = conn.QueryRow(`SELECT COALESCE(workspaces_json,'') FROM provider_connections WHERE id = ?`, id).Scan(&wsRaw)
+	var syncedQuota *Quota
+	var syncedPlan string
+	for _, ws := range unmarshalWorkspaces(wsRaw) {
+		if ws.ID == targetWS {
+			if targetName == "" && ws.Name != "" {
+				targetName = ws.Name
+			}
+			syncedPlan = strings.TrimSpace(ws.PlanType)
+			syncedQuota = ws.Quota
+			break
+		}
+	}
+
 	res, err := conn.Exec(
 		`UPDATE provider_connections SET workspace_id = ?, workspace_name = ? WHERE id = ?`,
-		strings.TrimSpace(workspaceID), strings.TrimSpace(workspaceName), id,
+		targetWS, targetName, id,
 	)
+	_ = conn.Close()
 	if err != nil {
 		return err
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
 		return fmt.Errorf("provider connection %q not found", id)
+	}
+	if syncedQuota != nil {
+		return UpdateConnectionQuota(id, syncedQuota, syncedPlan)
 	}
 	return nil
 }
@@ -886,7 +908,8 @@ func UpdateConnectionModels(id string, models []string) error {
 	return err
 }
 
-// SetConnectionCooldown sets a temporary cooldown until Unix timestamp `until` (or clears if <= 0).
+// SetConnectionCooldown sets a temporary cooldown until Unix timestamp `until` (or clears if <= 0,
+// including any per-workspace cooldowns inside workspaces_json).
 func SetConnectionCooldown(id string, until int64, reason string) error {
 	conn, _, err := openDB()
 	if err != nil {
@@ -896,6 +919,21 @@ func SetConnectionCooldown(id string, until int64, reason string) error {
 	status := "active"
 	if until > time.Now().Unix() {
 		status = "cooldown"
+	}
+	if until <= 0 {
+		var wsRaw string
+		_ = conn.QueryRow(`SELECT COALESCE(workspaces_json,'') FROM provider_connections WHERE id = ?`, id).Scan(&wsRaw)
+		if wss := unmarshalWorkspaces(wsRaw); len(wss) > 0 {
+			for i := range wss {
+				wss[i].CooldownUntil = 0
+				wss[i].CooldownReason = ""
+			}
+			_, err = conn.Exec(
+				`UPDATE provider_connections SET cooldown_until = ?, status = ?, status_reason = ?, workspaces_json = ? WHERE id = ?`,
+				until, status, strings.TrimSpace(reason), marshalWorkspaces(wss), id,
+			)
+			return err
+		}
 	}
 	_, err = conn.Exec(
 		`UPDATE provider_connections SET cooldown_until = ?, status = ?, status_reason = ? WHERE id = ?`,

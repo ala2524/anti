@@ -251,9 +251,13 @@ var providerAddCmd = &cobra.Command{
 		auth := &db.ConnectionAuth{}
 		auth.StaticAuth = strings.TrimSpace(provAddToken)
 
+		adapterID := "openai_compat"
+		if known && strings.TrimSpace(preset.Adapter) != "" {
+			adapterID = preset.Adapter
+		}
 		conn, err := db.UpsertProviderConnection(&db.ProviderConnection{
 			ProviderID: provID,
-			Adapter:    "openai_compat",
+			Adapter:    adapterID,
 			Label:      label,
 			BaseURL:    baseURL,
 			AuthType:   authType,

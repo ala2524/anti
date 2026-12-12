@@ -35,10 +35,29 @@ func GetAdapter(adapterID string) (Provider, error) {
 
 func init() {
 	RegisterAdapter(NewCodexAdapter())
+	RegisterAdapter(NewAntigravityACPAdapter())
 	RegisterAdapter(NewOpenAICompatAdapter())
 }
 
 var builtInPresets = []Preset{
+	{
+		ID:                 "antigravity",
+		Adapter:            "antigravity_acp",
+		DisplayName:        "Google Antigravity (agy acp)",
+		DefaultBaseURL:     "stdio://agy-acp",
+		AuthKind:           AuthNone,
+		SupportsWorkspaces: false,
+		SupportsLiveQuota:  true,
+		DefaultModels: []string{
+			"gemini-4-hydrogen",
+			"gemini-4-neon",
+			"gemini-4-carbon-low",
+			"claude-sonnet-4-6",
+			"claude-opus-4-6-thinking",
+		},
+		Description: "Resmi agy acp (Agent Client Protocol) üzerinden yerel OpenAI ve Anthropic API köprüsü; boş dizinde MCP'siz izole oturum havuzu.",
+		RiskNote:    "Aktif agy CLI oturumunu kullanır; sessiz model düşüşü yapmaz ve 403/askı durumlarını otomatik blocked olarak kaydeder.",
+	},
 	{
 		ID:                 "codex",
 		Adapter:            "codex_oauth",

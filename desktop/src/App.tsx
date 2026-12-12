@@ -516,6 +516,34 @@ export default function App() {
     [loadGatewayAll, toast],
   );
 
+  const handleTestGatewayWorkspace = React.useCallback(
+    async (connId: string, wsId: string) => {
+      const res = await bridge.gateway.testWorkspace(connId, wsId);
+      if (res.connection) {
+        setGwConnections((prev) =>
+          prev.map((c) => (c.id === connId ? res.connection! : c)),
+        );
+      } else {
+        await loadGatewayAll();
+      }
+      if (res.ok) {
+        toast({
+          title: "Çalışma alanı aktif ve çalışıyor",
+          description: `${res.model || "model"} · ${res.latency_ms ?? 0} ms`,
+          variant: "success",
+        });
+      } else {
+        toast({
+          title: "Çalışma alanı yanıt vermedi",
+          description: res.error || "Test başarısız",
+          variant: "destructive",
+        });
+      }
+      return res;
+    },
+    [loadGatewayAll, toast],
+  );
+
   const handleToggleGatewayConnection = React.useCallback(
     async (conn: GatewayConnection) => {
       setGwBusy(true);
@@ -1354,6 +1382,31 @@ export default function App() {
         return;
       }
 
+      if (targetAcc && getAccountAuthState(targetAcc) === "blocked") {
+        setConfirmState({
+          title: "Bu Hesap Askıda / Bloke Edilmiş",
+          description: `${email} hesabı Antigravity tarafından askıya alınmış veya erişimi durdurulmuş görünüyor (${targetAcc.status_reason || "403 / erişim engeli"}). Yine de geçiş yapmak veya blok işaretini kaldırmak ister misiniz?`,
+          commandPreview: `anti unblock ${email}`,
+          confirmLabel: "Bloku Kaldır (Aktif Et)",
+          secondaryLabel: ideRunning
+            ? "Yine de IDE Kapat & CLI Geç"
+            : "Yine de CLI'a Geç",
+          variant: "destructive",
+          onConfirm: () => {
+            void runCliCommand({
+              command: "unblock",
+              args: [email],
+              showOutputDrawer: false,
+              onDone: (code) => {
+                if (code === 0) void loadAccounts(false);
+              },
+            });
+          },
+          onSecondary: () => executeFastSwitch(ideRunning),
+        });
+        return;
+      }
+
       if (ideRunning) {
         const verifyNote = needsDeviceVerify
           ? ` Ayrıca bu cihazda ilk CLI cihaz onayı henüz yapılmadığı için önce tarayıcıda onay penceresi açılacaktır.`
@@ -2109,6 +2162,7 @@ export default function App() {
                     onSelectWorkspaces={handleSelectGatewayWorkspaces}
                     onRefreshConnection={handleRefreshGatewayConnection}
                     onTestConnection={handleTestGatewayConnection}
+                    onTestWorkspace={handleTestGatewayWorkspace}
                     onToggleConnection={handleToggleGatewayConnection}
                     onClearCooldown={handleClearGatewayCooldown}
                     onUpdatePriority={handleUpdateGatewayPriority}

@@ -787,7 +787,7 @@ function accountFiveHourScore(acc: AccountSummary): number {
 }
 
 export interface AccountEfficiencyResult {
-  band: 1 | 2 | 3 | 4 | 5 | 6;
+  band: 1 | 2 | 3 | 4 | 5 | 6 | 7;
   score: number;
   usableNow: number | null;
   weeklyPct: number | null;
@@ -919,15 +919,15 @@ export function computeAccountEfficiency(
 
   if (authState === "blocked") {
     return {
-      band: 6,
+      band: 7,
       score: -1000,
       usableNow: 0,
       weeklyPct,
       fiveHourPct,
       weeklyResetMs,
       fiveHourResetMs,
-      shortBadge: "Bloke",
-      reason: acc.status_reason || "Antigravity tarafından bloke edildi",
+      shortBadge: "Askıda / Bloke",
+      reason: acc.status_reason || "Antigravity tarafından askıya alındı / bloke edildi",
       tone: "destructive",
       groupHint,
     };
@@ -1157,6 +1157,10 @@ export function sortAccounts(
 ): AccountSummary[] {
   const copy = [...accounts];
   copy.sort((a, b) => {
+    const aBlocked = getAccountAuthState(a) === "blocked";
+    const bBlocked = getAccountAuthState(b) === "blocked";
+    if (aBlocked !== bBlocked) return aBlocked ? 1 : -1;
+
     const aExp = a.token_expired || parseAccountStatusTags(a.status).includes("token-exp");
     const bExp = b.token_expired || parseAccountStatusTags(b.status).includes("token-exp");
 

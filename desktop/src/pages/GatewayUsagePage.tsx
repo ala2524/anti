@@ -5,7 +5,11 @@ import {
   Coins,
   Cpu,
   RefreshCw,
+  Terminal,
+  X,
+  Zap,
 } from "lucide-react";
+import { bridge } from "@/lib/bridge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -15,7 +19,11 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import type { GatewayKeyRecord, GatewayUsageResponse } from "@/lib/types";
+import type {
+  GatewayACPSession,
+  GatewayKeyRecord,
+  GatewayUsageResponse,
+} from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 interface GatewayUsagePageProps {
@@ -56,6 +64,38 @@ export function GatewayUsagePage({
   const [hours, setHours] = React.useState(24);
   const [keyFilter, setKeyFilter] = React.useState("");
   const [chartMetric, setChartMetric] = React.useState<"tokens" | "requests">("tokens");
+  const [acpSessions, setAcpSessions] = React.useState<GatewayACPSession[]>([]);
+  const [fastLaneHits, setFastLaneHits] = React.useState(0);
+  const [sessionsLoading, setSessionsLoading] = React.useState(false);
+
+  const loadSessions = React.useCallback(async () => {
+    setSessionsLoading(true);
+    try {
+      const res = await bridge.gateway.getSessions();
+      setAcpSessions(res.sessions ?? []);
+      setFastLaneHits(res.fast_lane_hits ?? 0);
+    } catch {
+      // Gateway may not be running yet; ignore silently.
+    } finally {
+      setSessionsLoading(false);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    void loadSessions();
+  }, [loadSessions, usage]);
+
+  const handleCloseSession = React.useCallback(
+    async (id: string) => {
+      try {
+        await bridge.gateway.closeSession(id);
+        await loadSessions();
+      } catch {
+        // ignore
+      }
+    },
+    [loadSessions],
+  );
 
   const sum = usage?.summary;
   const logs = usage?.logs ?? [];
@@ -480,6 +520,77 @@ export function GatewayUsagePage({
                 ))}
               </tbody>
             </table>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Live ACP Sessions & Flash Fast-Lane Monitor */}
+      <Card>
+        <CardHeader className="pb-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle className="flex items-center gap-2 text-sm">
+                <Terminal className="h-4 w-4 text-primary" />
+                Canlı Antigravity (agy acp) Oturumları &amp; Flash Fast-Lane
+              </CardTitle>
+              <CardDescription className="text-xs">
+                İzole boş dizinde çalışan aktif ACP süreçleri ve yardımcı görev (başlık/özet) yönlendirme sayısı.
+              </CardDescription>
+            </div>
+            <div className="flex items-center gap-2">
+              <Badge variant="outline" className="gap-1 text-[11px]">
+                <Zap className="h-3 w-3 text-amber-500" />
+                Flash Fast-Lane: {fastLaneHits}
+              </Badge>
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-7 gap-1 px-2 text-xs"
+                disabled={sessionsLoading}
+                onClick={() => void loadSessions()}
+              >
+                <RefreshCw className={cn("h-3 w-3", sessionsLoading && "animate-spin")} />
+                Oturumları Yenile
+              </Button>
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent>
+          {acpSessions.length === 0 ? (
+            <p className="text-xs text-muted-foreground">
+              Şu an aktif ACP oturumu yok. Antigravity sağlayıcısı üzerinden istek geldiğinde izole oturumlar burada canlı görünür.
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {acpSessions.map((s) => (
+                <div
+                  key={s.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/80 bg-surface-sunken/50 px-3 py-2 text-xs"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-[11px] font-medium">{s.id}</span>
+                    <Badge variant="secondary" className="text-[10px]">
+                      {s.model || "default"}
+                    </Badge>
+                    <Badge variant={s.in_flight ? "warning" : "success"} className="text-[10px]">
+                      {s.in_flight ? "Çalışıyor" : "Hazır"}
+                    </Badge>
+                    <span className="text-[11px] text-muted-foreground">
+                      {s.turn_count} tur
+                    </span>
+                  </div>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-6 gap-1 px-2 text-[11px] text-destructive hover:text-destructive"
+                    onClick={() => void handleCloseSession(s.id)}
+                  >
+                    <X className="h-3 w-3" />
+                    Sonlandır
+                  </Button>
+                </div>
+              ))}
+            </div>
           )}
         </CardContent>
       </Card>

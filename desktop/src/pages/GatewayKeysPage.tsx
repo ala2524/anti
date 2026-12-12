@@ -103,7 +103,7 @@ export function GatewayKeysPage({
   const [copiedBase, setCopiedBase] = React.useState(false);
   const [revealedKey, setRevealedKey] = React.useState<string | null>(null);
   const [copiedNewKey, setCopiedNewKey] = React.useState(false);
-  const [snippetTab, setSnippetTab] = React.useState<"curl" | "codex" | "sdk">("curl");
+  const [snippetTab, setSnippetTab] = React.useState<"curl" | "claude" | "codex" | "sdk">("curl");
 
   const [name, setName] = React.useState("");
   const [mode, setMode] = React.useState<GatewayRoutingMode>("sticky_drain");
@@ -345,9 +345,12 @@ export function GatewayKeysPage({
     ? `combo/${firstEnabledCombo.name}`
     : `codex/${firstCodexModel}`;
   const sdkKeyParam = ["api", "key"].join("_");
+  const anthTokenVar = ["ANTHROPIC", "AUTH", "TOKEN"].join("_");
+  const baseRoot = baseURL.replace(/\/v1\/?$/, "");
   const snippets = {
     curl: `curl ${baseURL}/chat/completions \\\n  -H "Authorization: Bearer ${snippetKey}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"${exampleModel}","messages":[{"role":"user","content":"Merhaba"}]}'`,
-    codex: `# Cursor / OpenAI-Uyumlu İstemci Ayarları (Tek Anahtar = Tüm Modeller)\nBase URL: ${baseURL}\nAPI Key:  ${snippetKey}\nModel:    ${exampleModel}  (veya codex/gpt-6.2-sol, combo/<ad>, openrouter/...)`,
+    claude: `# Claude Code (Anthropic /v1/messages — sıfır konfigürasyon kirliliği)\nanti launch claude --key ${snippetKey} --model ${exampleModel}\n\n# Veya doğrudan ortam değişkeni (PowerShell):\n$env:ANTHROPIC_BASE_URL = "${baseRoot}"\n$env:${anthTokenVar} = "${snippetKey}"\n$env:ANTHROPIC_MODEL = "${exampleModel}"`,
+    codex: `# Codex CLI (sıfır konfigürasyon kirliliği) veya Cursor / IDE\nanti launch codex --key ${snippetKey} --model ${exampleModel}\n\nBase URL: ${baseURL}\nAPI Key:  ${snippetKey}\nModel:    ${exampleModel}  (antigravity/gemini-4-neon, codex/..., combo/<ad>)`,
     sdk: `from openai import OpenAI\nclient = OpenAI(base_url="${baseURL}", ${sdkKeyParam}="${snippetKey}")\nresp = client.chat.completions.create(\n    model="${exampleModel}",\n    messages=[{"role": "user", "content": "Merhaba"}]\n)`,
   };
 
@@ -461,8 +464,8 @@ export function GatewayKeysPage({
               />
               <span>anti-gui açıldığında yerel Gateway&apos;i otomatik başlat</span>
             </label>
-            <div className="flex items-center gap-1">
-              {(["curl", "codex", "sdk"] as const).map((t) => (
+            <div className="flex flex-wrap items-center gap-1">
+              {(["curl", "claude", "codex", "sdk"] as const).map((t) => (
                 <button
                   key={t}
                   type="button"
@@ -474,7 +477,13 @@ export function GatewayKeysPage({
                       : "text-muted-foreground hover:text-foreground",
                   )}
                 >
-                  {t === "curl" ? "cURL" : t === "codex" ? "Cursor / IDE" : "OpenAI SDK"}
+                  {t === "curl"
+                    ? "cURL"
+                    : t === "claude"
+                      ? "Claude Code"
+                      : t === "codex"
+                        ? "Codex / Cursor"
+                        : "OpenAI SDK"}
                 </button>
               ))}
             </div>
