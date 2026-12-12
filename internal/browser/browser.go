@@ -246,10 +246,18 @@ func ValidateHTTPURL(rawURL string) (string, error) {
 	return clean, nil
 }
 
+func sanitizeProfileDir(raw string) string {
+	clean := strings.TrimSpace(raw)
+	if clean == "" || strings.ContainsAny(clean, `/\`+"\x00") || strings.Contains(clean, "..") {
+		return ""
+	}
+	return clean
+}
+
 // BuildLaunchArgs computes the browser CLI arguments for launching rawURL with profile/incognito options.
 func BuildLaunchArgs(browserID, profileDir string, incognito bool, rawURL string) []string {
 	var args []string
-	cleanProfile := strings.TrimSpace(profileDir)
+	cleanProfile := sanitizeProfileDir(profileDir)
 	id := normalizeBrowserID(browserID)
 	switch id {
 	case "chrome", "edge", "brave":

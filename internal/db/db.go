@@ -151,6 +151,18 @@ func CloseDBPool() {
 	}
 }
 
+// SnapshotSQLiteFile creates a consistent, WAL-consolidated copy of srcPath at dstPath via VACUUM INTO.
+func SnapshotSQLiteFile(srcPath, dstPath string) error {
+	conn, err := openSQLite(srcPath, false)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	escaped := strings.ReplaceAll(dstPath, "'", "''")
+	_, err = conn.Exec(`VACUUM INTO '` + escaped + `'`)
+	return err
+}
+
 // EnsureStore creates the data dir, master key, and SQLite schema if missing.
 // Safe to call on every command; makes the CLI fully standalone.
 func EnsureStore() error {
@@ -384,7 +396,15 @@ func ensureSchema(dbPath string) error {
 	if err != nil {
 		return err
 	}
-	return migrateAccountsSchema(conn)
+	if err := migrateAccountsSchema(conn); err != nil {
+		return err
+	}
+	for _, p := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
+		if _, statErr := os.Stat(p); statErr == nil {
+			_ = crypto.RestrictOwnerOnly(p)
+		}
+	}
+	return nil
 }
 
 func migrateAccountsSchema(conn *sql.DB) error {
@@ -979,6 +999,15 @@ func ImportRawAccounts(inputPath string) (int, error) {
 		if tokenJSON == "" {
 			continue
 		}
+		// Re-encrypt plaintext JSON tokens on import so DB never stores unencrypted OAuth credentials.
+		trimmedTok := strings.TrimSpace(tokenJSON)
+		if strings.HasPrefix(trimmedTok, "{") || strings.HasPrefix(trimmedTok, "[") {
+			if key, kErr := crypto.EnsureMasterKey(); kErr == nil {
+				if enc, eErr := crypto.EncryptValue(key, trimmedTok); eErr == nil {
+					tokenJSON = enc
+				}
+			}
+		}
 		quotaJSON, _ := acc["quota_json"].(string)
 		name, _ := acc["name"].(string)
 		avatar, _ := acc["avatar_url"].(string)
@@ -1072,6 +1101,7 @@ func injectTokenAtPath(account *Account, dbPath string) error {
 		if err := copyFile(dbPath, backupPath); err != nil {
 			return fmt.Errorf("backup state db: %w", err)
 		}
+		_ = crypto.RestrictOwnerOnly(backupPath)
 	}
 
 	conn, err := openSQLite(dbPath, false)

@@ -7,10 +7,12 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ala2524/anti/internal/browser"
@@ -130,12 +132,21 @@ type urlInterceptWriter struct {
 	onURL  func(string)
 }
 
+func isAllowedDeviceAuthURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") {
+		return false
+	}
+	h := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	return h == "accounts.google.com" || h == "antigravity.google" || strings.HasSuffix(h, ".google.com")
+}
+
 func (w *urlInterceptWriter) Write(p []byte) (int, error) {
 	if !w.opened && w.onURL != nil {
 		w.buf += string(p)
 		for _, tok := range strings.Fields(w.buf) {
 			trimmed := strings.Trim(tok, ".,;:)\"]'<>")
-			if strings.HasPrefix(trimmed, "https://accounts.google.com/") || strings.HasPrefix(trimmed, "https://") {
+			if isAllowedDeviceAuthURL(trimmed) {
 				if _, err := browser.ValidateHTTPURL(trimmed); err == nil {
 					w.opened = true
 					w.onURL(trimmed)
@@ -242,17 +253,15 @@ func RunInteractiveVerificationWithOptions(ctx context.Context, opts VerifyOptio
 		strings.TrimSpace(opts.AutoMatchEmail) != "" ||
 		opts.Incognito
 	if wantCustomOpen {
-		triggered := false
+		var triggerOnce sync.Once
 		trigger := func(u string) {
-			if triggered {
-				return
-			}
-			triggered = true
-			_ = openVerifyURLFn(u, browser.OpenOptions{
-				Browser:        opts.Browser,
-				ProfileDir:     opts.ProfileDir,
-				AutoMatchEmail: opts.AutoMatchEmail,
-				Incognito:      opts.Incognito,
+			triggerOnce.Do(func() {
+				_ = openVerifyURLFn(u, browser.OpenOptions{
+					Browser:        opts.Browser,
+					ProfileDir:     opts.ProfileDir,
+					AutoMatchEmail: opts.AutoMatchEmail,
+					Incognito:      opts.Incognito,
+				})
 			})
 		}
 		outW = &urlInterceptWriter{dest: stdout, onURL: trigger}

@@ -228,6 +228,15 @@ func (a *App) handleGatewayConnectionsCreate(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusBadRequest, "base_url is required")
 		return
 	}
+	adapterID := "openai_compat"
+	if known && strings.TrimSpace(preset.Adapter) != "" {
+		adapterID = preset.Adapter
+	}
+	baseURL, urlErr := provider.ValidateProviderBaseURL(baseURL, adapterID)
+	if urlErr != nil {
+		writeError(w, http.StatusBadRequest, urlErr.Error())
+		return
+	}
 	models := req.Models
 	if len(models) == 0 && known {
 		models = preset.DefaultModels
@@ -245,13 +254,9 @@ func (a *App) handleGatewayConnectionsCreate(w http.ResponseWriter, r *http.Requ
 		}
 	}
 
-	auth := &db.ConnectionAuth{ExtraHeaders: req.ExtraHeaders}
+	auth := &db.ConnectionAuth{ExtraHeaders: provider.SanitizeExtraHeaders(req.ExtraHeaders)}
 	auth.StaticAuth = strings.TrimSpace(req.Token)
 
-	adapterID := "openai_compat"
-	if known && strings.TrimSpace(preset.Adapter) != "" {
-		adapterID = preset.Adapter
-	}
 	saved, err := db.UpsertProviderConnection(&db.ProviderConnection{
 		ID:         strings.TrimSpace(req.ID),
 		ProviderID: provID,
@@ -309,7 +314,12 @@ func (a *App) handleGatewayConnectionPatch(w http.ResponseWriter, r *http.Reques
 			conn.Label = strings.TrimSpace(*req.Label)
 		}
 		if req.BaseURL != nil && strings.TrimSpace(*req.BaseURL) != "" {
-			conn.BaseURL = strings.TrimRight(strings.TrimSpace(*req.BaseURL), "/")
+			validatedURL, urlErr := provider.ValidateProviderBaseURL(*req.BaseURL, conn.Adapter)
+			if urlErr != nil {
+				writeError(w, http.StatusBadRequest, urlErr.Error())
+				return
+			}
+			conn.BaseURL = validatedURL
 		}
 		if req.Token != nil && strings.TrimSpace(*req.Token) != "" {
 			if conn.Auth == nil {
@@ -833,6 +843,7 @@ func (a *App) handleGatewayKeyPatch(w http.ResponseWriter, r *http.Request) {
 		PinnedConnectionID *string  `json:"pinned_connection_id,omitempty"`
 		PinnedWorkspaceID  *string  `json:"pinned_workspace_id,omitempty"`
 		AllowedProviders   []string `json:"allowed_providers,omitempty"`
+		AllowedConnections []string `json:"allowed_connections,omitempty"`
 		AllowedModels      []string `json:"allowed_models,omitempty"`
 		RPMLimit           *int     `json:"rpm_limit,omitempty"`
 		DailyReqLimit      *int     `json:"daily_req_limit,omitempty"`
@@ -857,6 +868,9 @@ func (a *App) handleGatewayKeyPatch(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.AllowedProviders != nil {
 		rec.AllowedProviders = req.AllowedProviders
+	}
+	if req.AllowedConnections != nil {
+		rec.AllowedConnections = req.AllowedConnections
 	}
 	if req.AllowedModels != nil {
 		rec.AllowedModels = req.AllowedModels

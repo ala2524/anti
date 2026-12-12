@@ -35,10 +35,18 @@ import type {
   StopJobResponse,
 } from "@/lib/types";
 
+function getAntiToken(): string {
+  if (typeof document === "undefined") return "";
+  const el = document.querySelector('meta[name="anti-token"]');
+  return el?.getAttribute("content")?.trim() ?? "";
+}
+
 async function fetchJSON<T>(input: string, init?: RequestInit): Promise<T> {
+  const token = getAntiToken();
   const res = await fetch(input, {
     headers: {
       "Content-Type": "application/json",
+      ...(token ? { "X-Anti-Token": token } : {}),
       ...(init?.headers ?? {}),
     },
     ...init,
@@ -200,8 +208,28 @@ export const bridge = {
     });
   },
 
-  getPortableBackupZipUrl(): string {
-    return "/api/backup/portable-zip";
+  async downloadPortableBackupZip(): Promise<void> {
+    const token = getAntiToken();
+    const res = await fetch("/api/backup/portable-zip", {
+      method: "POST",
+      headers: token ? { "X-Anti-Token": token } : {},
+    });
+    if (!res.ok) {
+      const txt = await res.text();
+      throw new Error(txt || `HTTP ${res.status}`);
+    }
+    const blob = await res.blob();
+    const disp = res.headers.get("Content-Disposition") ?? "";
+    const match = disp.match(/filename="?([^";]+)"?/i);
+    const filename = match?.[1] || "anti-portable-backup.zip";
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
   },
 
   installPath(): Promise<PathActionResponse> {

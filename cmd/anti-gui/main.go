@@ -57,6 +57,16 @@ func main() {
 
 	addr := ln.Addr().String()
 	url := "http://" + addr
+	boundPort := 0
+	if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok {
+		boundPort = tcpAddr.Port
+	}
+
+	sessionToken, err := generateSessionToken()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: generate session token: %v\n", err)
+		os.Exit(1)
+	}
 
 	rootCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
@@ -67,6 +77,7 @@ func main() {
 		ForceDataDir:             dataDir,
 		ShutdownFn:               stopSignals,
 		AutoShutdownOnDisconnect: !noOpen,
+		SessionToken:             sessionToken,
 	})
 
 	uiSub, err := fs.Sub(embeddedUI, "ui")
@@ -77,10 +88,9 @@ func main() {
 
 	mux := http.NewServeMux()
 	app.registerRoutes(mux)
-	mux.Handle("/", http.FileServer(http.FS(uiSub)))
 
 	srv := &http.Server{
-		Handler:           mux,
+		Handler:           app.wrapSecurityHandler(mux, uiSub, boundPort),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 

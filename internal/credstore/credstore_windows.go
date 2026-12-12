@@ -70,9 +70,24 @@ func writeWindowsCredentialTarget(target, user, payload string) error {
 
 	r, _, callErr := procCredWriteW.Call(uintptr(unsafe.Pointer(&cred)), 0)
 	if r == 0 {
-		// Retry once after deleting an existing entry in case Persist attributes differ.
+		// Preserve previous credential in memory so we can restore it if the retry fails.
+		prevPayload, prevErr := readWindowsCredentialTarget(target)
 		_, _, _ = procCredDeleteW.Call(uintptr(unsafe.Pointer(targetPtr)), uintptr(credTypeGeneric), 0)
 		r, _, callErr = procCredWriteW.Call(uintptr(unsafe.Pointer(&cred)), 0)
+		if r == 0 && prevErr == nil && prevPayload != "" {
+			prevBlob := []byte(prevPayload)
+			prevCred := winCredential{
+				Type:               credTypeGeneric,
+				TargetName:         targetPtr,
+				UserName:           userPtr,
+				CredentialBlobSize: uint32(len(prevBlob)),
+				CredentialBlob:     &prevBlob[0],
+				Persist:            credPersistLocalMachine,
+			}
+			_, _, _ = procCredWriteW.Call(uintptr(unsafe.Pointer(&prevCred)), 0)
+			runtime.KeepAlive(prevBlob)
+			runtime.KeepAlive(&prevCred)
+		}
 	}
 	runtime.KeepAlive(targetPtr)
 	runtime.KeepAlive(userPtr)

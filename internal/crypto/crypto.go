@@ -56,6 +56,7 @@ func EnsureMasterKey() (MasterKey, error) {
 	if err := writeFileAtomic(path, []byte(hexKey+"\n"), 0o600); err != nil {
 		return nil, fmt.Errorf("write master key: %w", err)
 	}
+	_ = RestrictOwnerOnly(path)
 	return MasterKey(buf), nil
 }
 
@@ -111,9 +112,11 @@ func LoadMasterKey() (MasterKey, error) {
 		}
 	}
 
-	// 2. System keychain (optional legacy source)
-	if key, err := loadKeychainMasterKey(); err == nil && len(key) == 32 {
-		return key, nil
+	// 2. System keychain (optional legacy source, disabled in isolated/portable modes)
+	if !paths.ShouldIsolateDataDir() {
+		if key, err := loadKeychainMasterKey(); err == nil && len(key) == 32 {
+			return key, nil
+		}
 	}
 
 	return nil, errors.New("master key not found")

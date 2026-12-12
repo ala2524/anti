@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/mail"
 	"net/url"
 	"os"
 	"os/exec"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/ala2524/anti/internal/api"
 	"github.com/ala2524/anti/internal/browser"
+	"github.com/ala2524/anti/internal/db"
 	"github.com/ala2524/anti/internal/device"
 	"github.com/ala2524/anti/internal/process"
 	"github.com/ala2524/anti/internal/provider"
@@ -171,6 +173,7 @@ type AppConfig struct {
 	ShutdownFn               func()
 	AutoShutdownOnDisconnect bool
 	DisconnectGrace          time.Duration
+	SessionToken             string
 }
 
 // App coordinates CLI execution, portable state, help caching, and SSE jobs.
@@ -186,6 +189,7 @@ type App struct {
 	dataDir              string
 	config               PortableConfig
 	shutdownFn           func()
+	sessionToken         string
 
 	cmdMu      sync.RWMutex
 	commands   []CommandSpec
@@ -235,6 +239,7 @@ func NewApp(cfg AppConfig) *App {
 		forceDataDir:         strings.TrimSpace(cfg.ForceDataDir),
 		portableRootOverride: strings.TrimSpace(cfg.PortableRoot),
 		shutdownFn:           cfg.ShutdownFn,
+		sessionToken:         cfg.SessionToken,
 		autoShutdown:         cfg.AutoShutdownOnDisconnect,
 		disconnectGrace:      grace,
 		cmdMap:               make(map[string]CommandSpec),
@@ -699,7 +704,7 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/antigravity/usage", a.handleAntigravityUsage)
 	mux.HandleFunc("POST /api/accounts/register", a.handleRegisterAccounts)
 	mux.HandleFunc("POST /api/account-tier", a.handleSetAccountTier)
-	mux.HandleFunc("GET /api/backup/portable-zip", a.handlePortableZipBackup)
+	mux.HandleFunc("POST /api/backup/portable-zip", a.handlePortableZipBackup)
 	mux.HandleFunc("GET /api/doctor", a.handleDoctor)
 	mux.HandleFunc("GET /api/app-status", a.handleAppStatus)
 	mux.HandleFunc("POST /api/app-control", a.handleAppControl)
@@ -999,6 +1004,13 @@ func buildValidatedCommandArgs(det CommandDetail, req RunRequest) (args []string
 		flagMap[f.Name] = f
 	}
 
+	// Block dangerous flags/commands from GUI /api/run.
+	for k := range req.Flags {
+		if k == "data-dir" || k == "allow-non-loopback" {
+			return nil, "", fmt.Errorf("flag --%s is blocked from GUI API", k)
+		}
+	}
+
 	// Deterministic flag order.
 	flagKeys := make([]string, 0, len(req.Flags))
 	for k := range req.Flags {
@@ -1064,8 +1076,12 @@ func buildValidatedCommandArgs(det CommandDetail, req RunRequest) (args []string
 		if strings.ContainsRune(p, '\x00') {
 			return nil, "", fmt.Errorf("argument #%d contains invalid null byte", i+1)
 		}
-		if strings.TrimSpace(p) == "" {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" {
 			return nil, "", fmt.Errorf("argument #%d cannot be empty when later arguments are provided", i+1)
+		}
+		if strings.HasPrefix(trimmed, "-") {
+			return nil, "", fmt.Errorf("argument #%d cannot start with '-' (use structured flags instead)", i+1)
 		}
 		args = append(args, p)
 	}
@@ -1318,6 +1334,11 @@ func (a *App) handleOpenFolder(w http.ResponseWriter, r *http.Request) {
 			targetDir = portableRoot
 		}
 	}
+	if strings.HasPrefix(targetDir, `\\`) || strings.HasPrefix(targetDir, "//") {
+		writeError(w, http.StatusBadRequest, "UNC network paths are not permitted")
+		return
+	}
+	targetDir = filepath.Clean(targetDir)
 
 	if err := os.MkdirAll(targetDir, 0o700); err != nil {
 		writeError(w, http.StatusInternalServerError, "cannot prepare folder: "+err.Error())
@@ -1475,6 +1496,22 @@ func (a *App) handleConfig(w http.ResponseWriter, r *http.Request) {
 		if cleaned == "" {
 			cleaned = "data"
 		}
+		if strings.HasPrefix(cleaned, `\\`) || strings.HasPrefix(cleaned, "//") {
+			writeError(w, http.StatusBadRequest, "UNC paths are not allowed for data_dir")
+			return
+		}
+		isPortable := current.Portable == nil || *current.Portable
+		if isPortable && root != "" {
+			resolved := cleaned
+			if !filepath.IsAbs(resolved) {
+				resolved = filepath.Join(root, resolved)
+			}
+			rel, relErr := filepath.Rel(filepath.Clean(root), filepath.Clean(resolved))
+			if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+				writeError(w, http.StatusBadRequest, "portable data_dir must remain inside portable root")
+				return
+			}
+		}
 		current.DataDir = cleaned
 	} else if strings.TrimSpace(current.DataDir) == "" {
 		current.DataDir = "data"
@@ -1518,7 +1555,8 @@ func (a *App) handleConfig(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeJSONFileAtomic(path string, v any) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(v, "", "  ")
@@ -1526,14 +1564,32 @@ func writeJSONFileAtomic(path string, v any) error {
 		return err
 	}
 	data = append(data, '\n')
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	tmpFile, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
+	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
+	tmpPath := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmpFile.Chmod(0o600); err != nil {
+		_ = tmpFile.Close()
 		return err
 	}
+	if _, err := tmpFile.Write(data); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
 	return nil
 }
 
@@ -1740,8 +1796,12 @@ func (a *App) handleSetAccountTier(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	email := strings.TrimSpace(req.Email)
-	if email == "" {
-		writeError(w, http.StatusBadRequest, "email is required")
+	if email == "" || strings.HasPrefix(email, "-") || strings.ContainsAny(email, " \t\r\n") {
+		writeError(w, http.StatusBadRequest, "valid email is required")
+		return
+	}
+	if parsed, mErr := mail.ParseAddress(email); mErr != nil || parsed.Address != email {
+		writeError(w, http.StatusBadRequest, "invalid email address")
 		return
 	}
 	norm, err := normalizeGuiTier(req.Tier)
@@ -1812,7 +1872,8 @@ func (a *App) handleRegisterAccounts(w http.ResponseWriter, r *http.Request) {
 	var errs []string
 	for _, entry := range req.Entries {
 		email := strings.TrimSpace(entry.Email)
-		if email == "" || !strings.Contains(email, "@") || strings.ContainsAny(email, " \t\r\n") {
+		parsedMail, mErr := mail.ParseAddress(email)
+		if email == "" || strings.HasPrefix(email, "-") || mErr != nil || parsedMail.Address != email || strings.ContainsAny(email, " \t\r\n") {
 			errs = append(errs, fmt.Sprintf("geçersiz e-posta: %q", entry.Email))
 			continue
 		}
@@ -1871,8 +1932,18 @@ func (a *App) handlePortableZipBackup(w http.ResponseWriter, r *http.Request) {
 		archivePath string
 		diskPath    string
 	}
+	dbSrcPath := filepath.Join(dataDir, "cloud_accounts.db")
+	dbSnapPath := dbSrcPath
+	if snapDir, snapErr := os.MkdirTemp("", "anti-zip-snap-*"); snapErr == nil {
+		defer os.RemoveAll(snapDir)
+		candidateSnap := filepath.Join(snapDir, "cloud_accounts.db")
+		if db.SnapshotSQLiteFile(dbSrcPath, candidateSnap) == nil {
+			dbSnapPath = candidateSnap
+		}
+	}
+
 	candidates := []zipEntrySpec{
-		{"data/cloud_accounts.db", filepath.Join(dataDir, "cloud_accounts.db")},
+		{"data/cloud_accounts.db", dbSnapPath},
 		{"data/.mk", filepath.Join(dataDir, ".mk")},
 		{"data/aliases.json", filepath.Join(dataDir, "aliases.json")},
 	}
@@ -1932,6 +2003,8 @@ func (a *App) handlePortableZipBackup(w http.ResponseWriter, r *http.Request) {
 	}
 
 	filename := fmt.Sprintf("anti-portable-backup-%s.zip", time.Now().Format("20060102-150405"))
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
 	w.Header().Set("Content-Length", strconv.Itoa(buf.Len()))

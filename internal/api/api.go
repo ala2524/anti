@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
@@ -290,6 +291,11 @@ func AuthURLWithState(redirectURI, state string) string {
 
 // AuthURLWithOptions builds the Google OAuth authorization URL with optional CSRF state and login_hint email.
 func AuthURLWithOptions(redirectURI, state, loginHint string) string {
+	return AuthURLWithPKCE(redirectURI, state, loginHint, "")
+}
+
+// AuthURLWithPKCE builds the Google OAuth authorization URL with optional CSRF state, login_hint, and S256 PKCE challenge.
+func AuthURLWithPKCE(redirectURI, state, loginHint, codeChallenge string) string {
 	params := url.Values{}
 	params.Set("access_type", "offline")
 	params.Set("scope", getOAuthScopes())
@@ -304,7 +310,22 @@ func AuthURLWithOptions(redirectURI, state, loginHint string) string {
 	if hint := strings.TrimSpace(loginHint); hint != "" {
 		params.Set("login_hint", hint)
 	}
+	if ch := strings.TrimSpace(codeChallenge); ch != "" {
+		params.Set("code_challenge", ch)
+		params.Set("code_challenge_method", "S256")
+	}
 	return urlAuthFn() + "?" + params.Encode()
+}
+
+func generateGooglePKCE() (verifier, challenge string, err error) {
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return "", "", err
+	}
+	verifier = base64.RawURLEncoding.EncodeToString(raw)
+	sum := sha256.Sum256([]byte(verifier))
+	challenge = base64.RawURLEncoding.EncodeToString(sum[:])
+	return verifier, challenge, nil
 }
 
 func readResponseBody(r io.Reader) ([]byte, error) {
@@ -313,6 +334,11 @@ func readResponseBody(r io.Reader) ([]byte, error) {
 
 // ExchangeCode swaps an auth code for tokens.
 func ExchangeCode(code, redirectURI string) (*TokenResponse, error) {
+	return ExchangeCodeWithPKCE(code, redirectURI, "")
+}
+
+// ExchangeCodeWithPKCE swaps an auth code for tokens, sending code_verifier when PKCE is active.
+func ExchangeCodeWithPKCE(code, redirectURI, codeVerifier string) (*TokenResponse, error) {
 	if strings.TrimSpace(code) == "" {
 		return nil, fmt.Errorf("missing authorization code")
 	}
@@ -322,6 +348,9 @@ func ExchangeCode(code, redirectURI string) (*TokenResponse, error) {
 	form.Set("code", code)
 	form.Set("redirect_uri", redirectURI)
 	form.Set("grant_type", "authorization_code")
+	if v := strings.TrimSpace(codeVerifier); v != "" {
+		form.Set("code_verifier", v)
+	}
 
 	req, err := http.NewRequest(http.MethodPost, urlTokenFn(), strings.NewReader(form.Encode()))
 	if err != nil {
@@ -502,7 +531,11 @@ func LoginInteractiveWithOptions(opts LoginOptions, onURL func(authURL string)) 
 		}
 	}()
 
-	authURL := AuthURLWithOptions(redirectURI, state, loginHint)
+	pkceVerifier, pkceChallenge, pkceErr := generateGooglePKCE()
+	if pkceErr != nil {
+		return nil, nil, pkceErr
+	}
+	authURL := AuthURLWithPKCE(redirectURI, state, loginHint, pkceChallenge)
 	if onURL != nil {
 		onURL(authURL)
 	}
@@ -526,7 +559,7 @@ func LoginInteractiveWithOptions(opts LoginOptions, onURL func(authURL string)) 
 
 	select {
 	case code := <-codeCh:
-		tr, err := ExchangeCode(code, redirectURI)
+		tr, err := ExchangeCodeWithPKCE(code, redirectURI, pkceVerifier)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -617,18 +650,22 @@ func ImportToken(token *db.Token, preferredEmail, preferredName string) (*db.Acc
 	email := preferredEmail
 	name := preferredName
 	avatar := ""
+	verifiedUserInfoEmail := false
 	if ui, err := FetchUserInfo(token.AccessToken); err == nil && ui != nil {
 		if ui.Email != "" {
 			email = ui.Email
+			verifiedUserInfoEmail = true
 		}
 		if ui.Name != "" {
 			name = ui.Name
 		}
 		avatar = ui.Picture
 	}
-	// Prefer identity from the token itself when IDE auth-status email disagrees
-	if jwtEmail := emailFromIDToken(token.IDToken); jwtEmail != "" {
-		email = jwtEmail
+	// Only fall back to unverified id_token JWT claim when FetchUserInfo did not supply an email.
+	if !verifiedUserInfoEmail {
+		if jwtEmail := emailFromIDToken(token.IDToken); jwtEmail != "" {
+			email = jwtEmail
+		}
 	}
 	if email == "" {
 		return nil, fmt.Errorf("could not determine account email (userinfo failed and no hint)")

@@ -215,20 +215,16 @@ func readRawPayload() (string, error) {
 
 func writeMacOSKeychain(payload string) error {
 	value := macPrefix + base64.StdEncoding.EncodeToString([]byte(payload))
-	// Delete all matching items (there can be more than one)
+	// Pipe commands to `security -i` over stdin so OAuth tokens never appear in process argv (`ps aux`).
+	var script strings.Builder
 	for i := 0; i < 10; i++ {
 		if err := exec.Command("security", "delete-generic-password", "-s", serviceName, "-a", accountName).Run(); err != nil {
 			break
 		}
 	}
-	// -U updates if present; -A allows any application to access (agy must read it)
-	cmd := exec.Command("security", "add-generic-password",
-		"-U",
-		"-s", serviceName,
-		"-a", accountName,
-		"-w", value,
-		"-A",
-	)
+	fmt.Fprintf(&script, "add-generic-password -U -s %q -a %q -w %q -A\n", serviceName, accountName, value)
+	cmd := exec.Command("security", "-i")
+	cmd.Stdin = strings.NewReader(script.String())
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("keychain write: %w (%s)", err, strings.TrimSpace(string(out)))
 	}

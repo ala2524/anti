@@ -559,12 +559,12 @@ func TestAccountsTTLCacheAndPortableZipBackup(t *testing.T) {
 		t.Fatalf("expected Cached=false and LiveSyncedAt populated, got %+v", respLive)
 	}
 
-	// 3. GET /api/backup/portable-zip returns valid zip archive containing .db, .mk, and BACKUP_README.txt.
-	reqZip := httptest.NewRequest(http.MethodGet, "/api/backup/portable-zip", nil)
+	// 3. POST /api/backup/portable-zip returns valid zip archive containing .db, .mk, and BACKUP_README.txt.
+	reqZip := httptest.NewRequest(http.MethodPost, "/api/backup/portable-zip", nil)
 	recZip := httptest.NewRecorder()
 	mux.ServeHTTP(recZip, reqZip)
 	if recZip.Code != http.StatusOK {
-		t.Fatalf("GET /api/backup/portable-zip status=%d body=%s", recZip.Code, recZip.Body.String())
+		t.Fatalf("POST /api/backup/portable-zip status=%d body=%s", recZip.Code, recZip.Body.String())
 	}
 	if ct := recZip.Header().Get("Content-Type"); ct != "application/zip" {
 		t.Fatalf("unexpected Content-Type: %q", ct)

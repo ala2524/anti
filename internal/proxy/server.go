@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -234,11 +235,17 @@ func (m *Manager) Handler() http.Handler {
 
 func withLocalCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		origin := r.Header.Get("Origin")
-		if origin == "" || strings.HasPrefix(origin, "http://127.0.0.1") || strings.HasPrefix(origin, "http://localhost") {
-			w.Header().Set("Access-Control-Allow-Origin", "*")
-			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-API-Key, Anthropic-Version, Anthropic-Beta, X-Anti-Fast-Lane")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		if origin != "" {
+			if u, err := url.Parse(origin); err == nil && strings.EqualFold(u.Scheme, "http") {
+				h := strings.ToLower(strings.Trim(u.Hostname(), "[]"))
+				if h == "127.0.0.1" || h == "localhost" || h == "::1" {
+					w.Header().Set("Access-Control-Allow-Origin", origin)
+					w.Header().Set("Vary", "Origin")
+					w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-API-Key, Anthropic-Version, Anthropic-Beta, X-Anti-Fast-Lane")
+					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+				}
+			}
 		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
@@ -290,6 +297,17 @@ func (m *Manager) handleModels(w http.ResponseWriter, r *http.Request) {
 	if combos, cErr := db.ListCombos(); cErr == nil {
 		for _, combo := range combos {
 			if !combo.Enabled || len(combo.Steps) == 0 {
+				continue
+			}
+			comboAllowed := false
+			for _, st := range combo.Steps {
+				if (len(key.AllowedProviders) == 0 || containsStrFold(key.AllowedProviders, st.ProviderID)) &&
+					apikey.ModelMatchesAllowlist(key.AllowedModels, st.ProviderID, st.Model) {
+					comboAllowed = true
+					break
+				}
+			}
+			if !comboAllowed {
 				continue
 			}
 			cid := "combo/" + combo.Name
@@ -447,10 +465,17 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 		}
 		for _, step := range orderedSteps {
 			if len(key.AllowedProviders) > 0 && !containsStrFold(key.AllowedProviders, step.ProviderID) {
+				skipReasons = append(skipReasons, step.ProviderID+"/"+step.Model+": sağlayıcı izni yok")
+				continue
+			}
+			if len(key.AllowedModels) > 0 && !apikey.ModelMatchesAllowlist(key.AllowedModels, step.ProviderID, step.Model) {
+				skipReasons = append(skipReasons, step.ProviderID+"/"+step.Model+": model izni yok")
 				continue
 			}
 			stepKey := *key
-			if strings.EqualFold(stepKey.RoutingMode, "pinned") || stepKey.RoutingMode == "" {
+			if strings.EqualFold(stepKey.RoutingMode, "pinned") && strings.TrimSpace(stepKey.PinnedConnectionID) != "" {
+				// Preserve pinned connection/workspace restrictions for pinned keys.
+			} else if strings.EqualFold(stepKey.RoutingMode, "pinned") || stepKey.RoutingMode == "" {
 				stepKey.RoutingMode = "sticky_drain"
 				stepKey.PinnedConnectionID = ""
 				stepKey.PinnedWorkspaceID = ""
@@ -538,7 +563,8 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 		for _, cand := range candidates {
 			effModel := EffectiveModelForConnection(key, reqProvider, bareModel, cand)
 			if fastLaneReason != "" {
-				if fastModel, redirected := SelectFastLaneModel(cand.ProviderID, effModel, cand.Models); redirected {
+				if fastModel, redirected := SelectFastLaneModel(cand.ProviderID, effModel, cand.Models); redirected &&
+					apikey.ModelMatchesAllowlist(key.AllowedModels, cand.ProviderID, fastModel) {
 					effModel = fastModel
 					fastLaneHitCount.Add(1)
 					w.Header().Set("X-Anti-Fast-Lane", fastLaneReason)

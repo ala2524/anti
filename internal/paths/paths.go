@@ -171,6 +171,9 @@ func resolveAgentDir() (dir string, portable bool, isolated bool) {
 				if cfg.Portable == nil || *cfg.Portable {
 					return resolvePortableDataDir(root, cfg.DataDir), true, true
 				}
+			} else {
+				// Never fall back to global ~/.antigravity-agent if anti-config.json exists but is malformed.
+				return filepath.Join(root, DefaultPortableDataDir), true, true
 			}
 		} else if fileExists(filepath.Join(root, PortableMarkerFile)) ||
 			fileExists(filepath.Join(root, DefaultPortableDataDir, DBName)) ||
@@ -187,9 +190,14 @@ func resolveAgentDir() (dir string, portable bool, isolated bool) {
 	return filepath.Join(os.TempDir(), ".antigravity-agent"), false, false
 }
 
-func shouldIsolateDataDir() bool {
+// ShouldIsolateDataDir reports whether explicit flags, env vars, or portable markers isolate the data directory.
+func ShouldIsolateDataDir() bool {
 	_, _, isolated := resolveAgentDir()
 	return isolated
+}
+
+func shouldIsolateDataDir() bool {
+	return ShouldIsolateDataDir()
 }
 
 // IsPortable reports whether anti is currently running in portable mode.
@@ -224,8 +232,15 @@ func EnsureAgentDir() (string, error) {
 	return dir, nil
 }
 
-// CloudAccountsDBPath is the DB path used by this CLI (always under AgentDir unless ANTI_DB_PATH, AGYRED_DB_PATH, or AGM_DB_PATH).
+// CloudAccountsDBPath is the DB path used by this CLI (explicit --data-dir/--portable override env DB overrides).
 func CloudAccountsDBPath() string {
+	overrideMu.RLock()
+	cliDir := dataDirOverride
+	cliPortable := portableOverride
+	overrideMu.RUnlock()
+	if cliDir != "" || cliPortable {
+		return filepath.Join(AgentDir(), DBName)
+	}
 	for _, key := range dbPathEnvKeys {
 		if db := envPath(key); db != "" {
 			return db

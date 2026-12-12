@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/ala2524/anti/internal/db"
@@ -21,11 +24,92 @@ type OpenAICompatAdapter struct {
 	Client *http.Client
 }
 
-// NewOpenAICompatAdapter creates an OpenAICompatAdapter with sensible timeouts for both fast calls and streams.
+// NewOpenAICompatAdapter creates an OpenAICompatAdapter with SSRF-guarded transport and timeouts.
 func NewOpenAICompatAdapter() *OpenAICompatAdapter {
-	return &OpenAICompatAdapter{
-		Client: &http.Client{Timeout: 10 * time.Minute},
+	dialer := &net.Dialer{
+		Timeout:   15 * time.Second,
+		KeepAlive: 30 * time.Second,
+		Control: func(network, address string, c syscall.RawConn) error {
+			host, _, err := net.SplitHostPort(address)
+			if err != nil {
+				host = address
+			}
+			ip := net.ParseIP(strings.Trim(host, "[]"))
+			if ip != nil && (ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()) {
+				return fmt.Errorf("bağlantı engellendi: link-local/metadata adresi (%s)", ip.String())
+			}
+			return nil
+		},
 	}
+	return &OpenAICompatAdapter{
+		Client: &http.Client{
+			Timeout: 10 * time.Minute,
+			Transport: &http.Transport{
+				DialContext:         dialer.DialContext,
+				MaxIdleConnsPerHost: 32,
+				IdleConnTimeout:     90 * time.Second,
+			},
+		},
+	}
+}
+
+// ValidateProviderBaseURL validates an OpenAI-compatible or ACP provider base URL against SSRF/scheme abuse.
+func ValidateProviderBaseURL(rawURL, adapterID string) (string, error) {
+	clean := strings.TrimRight(strings.TrimSpace(rawURL), "/")
+	if clean == "" {
+		return "", fmt.Errorf("base_url is required")
+	}
+	if adapterID == "antigravity_acp" && strings.EqualFold(clean, "stdio://agy-acp") {
+		return clean, nil
+	}
+	u, err := url.Parse(clean)
+	if err != nil || u.Host == "" {
+		return "", fmt.Errorf("geçersiz base_url: %q", rawURL)
+	}
+	host := strings.ToLower(strings.Trim(u.Hostname(), "[]"))
+	isLoopback := host == "127.0.0.1" || host == "localhost" || host == "::1"
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+			return "", fmt.Errorf("link-local/metadata adresi yasak: %s", host)
+		}
+		if ip.IsLoopback() {
+			isLoopback = true
+		}
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return clean, nil
+	case "http":
+		if isLoopback {
+			return clean, nil
+		}
+		return "", fmt.Errorf("uzak sağlayıcılar için yalnızca https:// veya yerel sunucu için http://127.0.0.1|localhost desteklenir")
+	default:
+		return "", fmt.Errorf("desteklenmeyen URL şeması %q", u.Scheme)
+	}
+}
+
+// SanitizeExtraHeaders strips protected headers (Host, Authorization) from custom provider headers.
+func SanitizeExtraHeaders(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		kt := strings.TrimSpace(k)
+		vt := strings.TrimSpace(v)
+		if kt == "" || vt == "" {
+			continue
+		}
+		if strings.EqualFold(kt, "Host") || strings.EqualFold(kt, "Authorization") {
+			continue
+		}
+		out[kt] = vt
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func (a *OpenAICompatAdapter) AdapterID() string {
@@ -76,9 +160,15 @@ func applyCompatHeaders(req *http.Request, conn *db.ProviderConnection) {
 			req.Header.Set("Authorization", "Bearer "+tok)
 		}
 		for k, v := range conn.Auth.ExtraHeaders {
-			if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
-				req.Header.Set(k, v)
+			kt := strings.TrimSpace(k)
+			vt := strings.TrimSpace(v)
+			if kt == "" || vt == "" {
+				continue
 			}
+			if strings.EqualFold(kt, "Host") || strings.EqualFold(kt, "Authorization") {
+				continue
+			}
+			req.Header.Set(kt, vt)
 		}
 	}
 }
