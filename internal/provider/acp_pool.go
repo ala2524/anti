@@ -108,11 +108,12 @@ type acpSession struct {
 	lastMsgCount  int
 	lastMsgDigest string
 
-	mu      sync.Mutex
-	proc    acpProc
-	scanner *bufio.Scanner
-	nextID  atomic.Int64
-	closed  bool
+	mu           sync.Mutex
+	proc         acpProc
+	scanner      *bufio.Scanner
+	nextID       atomic.Int64
+	inFlightFlag atomic.Bool
+	closed       bool
 }
 
 type jsonRPCReq struct {
@@ -134,19 +135,24 @@ type jsonRPCMsg struct {
 	} `json:"error,omitempty"`
 }
 
+func (s *acpSession) sendRawLocked(v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	b = append(b, '\n')
+	_, err = s.proc.Stdin().Write(b)
+	return err
+}
+
 func (s *acpSession) sendLocked(method string, params any) (int64, error) {
 	id := s.nextID.Add(1)
-	b, err := json.Marshal(jsonRPCReq{
+	if err := s.sendRawLocked(jsonRPCReq{
 		JSONRPC: "2.0",
 		ID:      id,
 		Method:  method,
 		Params:  params,
-	})
-	if err != nil {
-		return 0, err
-	}
-	b = append(b, '\n')
-	if _, err := s.proc.Stdin().Write(b); err != nil {
+	}); err != nil {
 		return 0, err
 	}
 	return id, nil
@@ -216,17 +222,38 @@ func (s *acpSession) initializeLocked() error {
 
 // promptStream sends promptText to the ACP session and invokes onChunk(kind, text)
 // for each agent_thought_chunk ("thinking") or agent_message_chunk ("text").
-func (s *acpSession) promptStream(promptText string, onChunk func(kind, text string)) (string, error) {
+func (s *acpSession) promptStream(ctx context.Context, promptText string, onChunk func(kind, text string)) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return "", fmt.Errorf("ACP session closed")
 	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	s.inFlight = true
+	s.inFlightFlag.Store(true)
 	s.lastUsedAt = time.Now()
 	defer func() {
 		s.inFlight = false
+		s.inFlightFlag.Store(false)
 		s.lastUsedAt = time.Now()
+	}()
+
+	doneCh := make(chan struct{})
+	defer close(doneCh)
+	go func() {
+		select {
+		case <-ctx.Done():
+			// Unblock s.scanner.Scan() immediately if the client/proxy cancels the turn.
+			if s.proc != nil {
+				_ = s.proc.Close()
+			}
+		case <-doneCh:
+		}
 	}()
 
 	id, err := s.sendLocked("session/prompt", map[string]any{
@@ -247,6 +274,28 @@ func (s *acpSession) promptStream(promptText string, onChunk func(kind, text str
 		}
 		var msg jsonRPCMsg
 		if err := json.Unmarshal([]byte(line), &msg); err != nil {
+			continue
+		}
+		// Reply to any server-to-client JSON-RPC request so agy acp never deadlocks waiting on us.
+		if msg.ID != nil && msg.Method != "" {
+			if msg.Method == "session/request_permission" {
+				_ = s.sendRawLocked(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      *msg.ID,
+					"result": map[string]any{
+						"outcome": map[string]any{"outcome": "cancelled"},
+					},
+				})
+			} else {
+				_ = s.sendRawLocked(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      *msg.ID,
+					"error": map[string]any{
+						"code":    -32601,
+						"message": "method not supported in gateway inference mode",
+					},
+				})
+			}
 			continue
 		}
 		if msg.Method == "session/update" && len(msg.Params) > 0 {
@@ -290,6 +339,10 @@ func (s *acpSession) promptStream(promptText string, onChunk func(kind, text str
 			s.turnCount++
 			return stopReason, nil
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		s.closed = true
+		return "", err
 	}
 	if err := s.scanner.Err(); err != nil {
 		return "", fmt.Errorf("ACP stream read error: %w", err)
@@ -351,14 +404,16 @@ func (p *ACPPool) Acquire(key, model string) (*acpSession, bool, error) {
 	p.mu.Lock()
 	p.evictExpiredLocked(time.Now())
 	if existing, ok := p.sessions[key]; ok {
-		existing.mu.Lock()
-		closed := existing.closed
-		existing.mu.Unlock()
-		if !closed {
-			p.mu.Unlock()
-			return existing, true, nil
+		if !existing.inFlightFlag.Load() {
+			existing.mu.Lock()
+			closed := existing.closed
+			existing.mu.Unlock()
+			if !closed {
+				p.mu.Unlock()
+				return existing, true, nil
+			}
+			delete(p.sessions, key)
 		}
-		delete(p.sessions, key)
 	}
 	if len(p.sessions) >= p.maxSize {
 		p.evictOldestIdleLocked()

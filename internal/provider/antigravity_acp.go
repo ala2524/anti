@@ -245,7 +245,7 @@ func (a *AntigravityACPAdapter) ExecuteResponses(ctx context.Context, conn *db.P
 	return a.execute(ctx, conn, rawBody, model, stream, true)
 }
 
-func (a *AntigravityACPAdapter) execute(_ context.Context, _ *db.ProviderConnection, rawBody []byte, model string, stream bool, isResponses bool) (*StreamOrJSON, error) {
+func (a *AntigravityACPAdapter) execute(ctx context.Context, _ *db.ProviderConnection, rawBody []byte, model string, stream bool, isResponses bool) (*StreamOrJSON, error) {
 	msgs, err := extractMessagesForACP(rawBody, isResponses)
 	if err != nil {
 		return nil, &UpstreamError{ProviderID: "antigravity", StatusCode: http.StatusBadRequest, Code: "invalid_request", Message: err.Error()}
@@ -320,8 +320,8 @@ func (a *AntigravityACPAdapter) execute(_ context.Context, _ *db.ProviderConnect
 					_, _ = fmt.Fprintf(pw, "data: %s\n\n", string(b))
 				}
 			}
-			stopReason, pErr := sess.promptStream(promptText, emitChunk)
-			if pErr != nil && reused && outChars == 0 {
+			stopReason, pErr := sess.promptStream(ctx, promptText, emitChunk)
+			if pErr != nil && reused && outChars == 0 && ctx.Err() == nil {
 				pool.Drop(sessionKey)
 				if freshSess, _, acqErr := pool.Acquire(sessionKey, model); acqErr == nil {
 					sess = freshSess
@@ -330,7 +330,7 @@ func (a *AntigravityACPAdapter) execute(_ context.Context, _ *db.ProviderConnect
 					if estPromptTokens < 1 {
 						estPromptTokens = 1
 					}
-					stopReason, pErr = sess.promptStream(promptText, emitChunk)
+					stopReason, pErr = sess.promptStream(ctx, promptText, emitChunk)
 				}
 			}
 			if pErr != nil {
@@ -388,8 +388,8 @@ func (a *AntigravityACPAdapter) execute(_ context.Context, _ *db.ProviderConnect
 			textBuf.WriteString(text)
 		}
 	}
-	stopReason, pErr := sess.promptStream(promptText, collectChunk)
-	if pErr != nil && reused && textBuf.Len() == 0 && thinkBuf.Len() == 0 {
+	stopReason, pErr := sess.promptStream(ctx, promptText, collectChunk)
+	if pErr != nil && reused && textBuf.Len() == 0 && thinkBuf.Len() == 0 && ctx.Err() == nil {
 		pool.Drop(sessionKey)
 		if freshSess, _, acqErr := pool.Acquire(sessionKey, model); acqErr == nil {
 			sess = freshSess
@@ -398,7 +398,7 @@ func (a *AntigravityACPAdapter) execute(_ context.Context, _ *db.ProviderConnect
 			if estPromptTokens < 1 {
 				estPromptTokens = 1
 			}
-			stopReason, pErr = sess.promptStream(promptText, collectChunk)
+			stopReason, pErr = sess.promptStream(ctx, promptText, collectChunk)
 		}
 	}
 	if pErr != nil {
