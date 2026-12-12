@@ -454,7 +454,7 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 				skipReasons = append(skipReasons, step.ProviderID+"/"+step.Model+": bağlantı yok")
 				continue
 			}
-			stepCands, sErr := SelectCandidates(&stepKey, step.ProviderID, step.Model, stepConns)
+			stepCands, sErr := selectCandidatesNoRecord(&stepKey, step.ProviderID, step.Model, stepConns)
 			if sErr != nil {
 				skipReasons = append(skipReasons, step.ProviderID+"/"+step.Model+": "+sErr.Error())
 				continue

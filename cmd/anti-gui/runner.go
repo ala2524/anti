@@ -25,6 +25,7 @@ import (
 	"github.com/ala2524/anti/internal/browser"
 	"github.com/ala2524/anti/internal/device"
 	"github.com/ala2524/anti/internal/process"
+	"github.com/ala2524/anti/internal/provider"
 	"github.com/ala2524/anti/internal/proxy"
 	"github.com/ala2524/anti/internal/target"
 )
@@ -1146,6 +1147,12 @@ func (a *App) executeJob(ctx context.Context, job *Job, antiPath string, fullArg
 		}
 	}
 	job.finish(exitCode, errMsg)
+	if exitCode == 0 && (strings.HasPrefix(job.CommandLine, "anti switch ") ||
+		strings.HasPrefix(job.CommandLine, "anti auto-switch ") ||
+		strings.HasPrefix(job.CommandLine, "anti login") ||
+		strings.HasPrefix(job.CommandLine, "anti import-token")) {
+		provider.DefaultACPPool().CloseAll()
+	}
 	go a.recordAntigravityCommandActivity(job.CommandLine, exitCode)
 	a.invalidateLiveSyncCache()
 }

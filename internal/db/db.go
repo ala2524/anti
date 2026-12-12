@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"testing"
 	"time"
 
 	"github.com/ala2524/anti/internal/crypto"
@@ -122,6 +124,33 @@ func NormalizeTier(raw string) (string, error) {
 	}
 }
 
+// pooledDB wraps a cached *sql.DB so existing `defer conn.Close()` callers
+// reuse the process-wide pool instead of tearing down SQLite and WAL state on every call.
+type pooledDB struct {
+	*sql.DB
+}
+
+func (p *pooledDB) Close() error { return nil }
+
+var (
+	dbPoolMu    sync.Mutex
+	dbPool      = map[string]*sql.DB{}
+	schemaReady = map[string]bool{}
+)
+
+// CloseDBPool closes and clears all cached SQLite connection pools (used on shutdown or data-dir change).
+func CloseDBPool() {
+	dbPoolMu.Lock()
+	defer dbPoolMu.Unlock()
+	for k, conn := range dbPool {
+		if conn != nil {
+			_ = conn.Close()
+		}
+		delete(dbPool, k)
+		delete(schemaReady, k)
+	}
+}
+
 // EnsureStore creates the data dir, master key, and SQLite schema if missing.
 // Safe to call on every command; makes the CLI fully standalone.
 func EnsureStore() error {
@@ -131,7 +160,7 @@ func EnsureStore() error {
 	if _, err := crypto.EnsureMasterKey(); err != nil {
 		return err
 	}
-	return ensureSchema(resolveDBPath())
+	return ensureSchemaOnce(resolveDBPath())
 }
 
 func resolveDBPath() string {
@@ -142,17 +171,32 @@ func resolveDBPath() string {
 			dbPath = found
 		}
 	}
-	return dbPath
+	return filepath.Clean(dbPath)
 }
 
 func openSQLite(dbPath string, wal bool) (*sql.DB, error) {
-	conn, err := sql.Open("sqlite", dbPath)
+	dsn := dbPath
+	sep := "?"
+	if strings.Contains(dsn, "?") {
+		sep = "&"
+	}
+	dsn += sep + "_pragma=busy_timeout(5000)"
+	if wal {
+		dsn += "&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
+	}
+	conn, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
-	// SQLite handles concurrent writers best with a single connection per pool in CLI tools
+	// SQLite handles concurrent writers best with a single connection per pool
 	// and ensures connection-scoped PRAGMAs (like busy_timeout) apply consistently.
 	conn.SetMaxOpenConns(1)
+	if testing.Testing() {
+		// Release file handles between operations so Windows t.TempDir() cleanup never fails.
+		conn.SetMaxIdleConns(0)
+	} else {
+		conn.SetMaxIdleConns(1)
+	}
 	if _, err := conn.Exec(`PRAGMA busy_timeout = 5000;`); err != nil {
 		_ = conn.Close()
 		return nil, fmt.Errorf("set sqlite busy_timeout: %w", err)
@@ -163,15 +207,55 @@ func openSQLite(dbPath string, wal bool) (*sql.DB, error) {
 	return conn, nil
 }
 
-func ensureSchema(dbPath string) error {
-	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
+func getOrOpenPooledDB(dbPath string) (*sql.DB, error) {
+	clean := filepath.Clean(dbPath)
+	dbPoolMu.Lock()
+	defer dbPoolMu.Unlock()
+
+	if existing := dbPool[clean]; existing != nil {
+		if _, err := os.Stat(clean); err == nil && existing.Ping() == nil {
+			return existing, nil
+		}
+		_ = existing.Close()
+		delete(dbPool, clean)
+		delete(schemaReady, clean)
+	}
+
+	if err := os.MkdirAll(filepath.Dir(clean), 0o700); err != nil {
+		return nil, err
+	}
+	conn, err := openSQLite(clean, true)
+	if err != nil {
+		return nil, err
+	}
+	dbPool[clean] = conn
+	return conn, nil
+}
+
+func ensureSchemaOnce(dbPath string) error {
+	clean := filepath.Clean(dbPath)
+	dbPoolMu.Lock()
+	ready := schemaReady[clean]
+	dbPoolMu.Unlock()
+	if ready {
+		if _, err := os.Stat(clean); err == nil {
+			return nil
+		}
+	}
+	if err := ensureSchema(clean); err != nil {
 		return err
 	}
-	conn, err := openSQLite(dbPath, true)
+	dbPoolMu.Lock()
+	schemaReady[clean] = true
+	dbPoolMu.Unlock()
+	return nil
+}
+
+func ensureSchema(dbPath string) error {
+	conn, err := getOrOpenPooledDB(dbPath)
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
 
 	_, err = conn.Exec(`
 		CREATE TABLE IF NOT EXISTS accounts (
@@ -358,16 +442,16 @@ func migrateAccountsSchema(conn *sql.DB) error {
 	return nil
 }
 
-func openDB() (*sql.DB, string, error) {
+func openDB() (*pooledDB, string, error) {
 	if err := EnsureStore(); err != nil {
 		return nil, "", err
 	}
 	dbPath := resolveDBPath()
-	conn, err := openSQLite(dbPath, true)
+	conn, err := getOrOpenPooledDB(dbPath)
 	if err != nil {
 		return nil, "", err
 	}
-	return conn, dbPath, nil
+	return &pooledDB{DB: conn}, dbPath, nil
 }
 
 // ListAccounts reads and decrypts accounts.

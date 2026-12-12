@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -45,7 +46,7 @@ func (a *AntigravityACPAdapter) FetchQuota(ctx context.Context, _ *db.ProviderCo
 	}, nil
 }
 
-func (a *AntigravityACPAdapter) DiscoverModels(_ context.Context, _ *db.ProviderConnection) ([]ModelInfo, error) {
+func (a *AntigravityACPAdapter) DiscoverModels(ctx context.Context, _ *db.ProviderConnection) ([]ModelInfo, error) {
 	now := time.Now().Unix()
 	seen := map[string]bool{}
 	var models []ModelInfo
@@ -62,6 +63,13 @@ func (a *AntigravityACPAdapter) DiscoverModels(_ context.Context, _ *db.Provider
 			OwnedBy:    "antigravity",
 			ProviderID: "antigravity",
 		})
+	}
+	pool := a.pool
+	if pool == nil {
+		pool = DefaultACPPool()
+	}
+	for _, m := range pool.ProbeModels(ctx) {
+		add(m)
 	}
 	// Surface live models discovered from Antigravity accounts DB when present.
 	if accounts, err := db.ListAccounts(); err == nil {
@@ -192,6 +200,24 @@ func mapACPErrorToUpstream(err error) error {
 	if err == nil {
 		return nil
 	}
+	var invalidModelErr *ACPInvalidModelError
+	if errors.As(err, &invalidModelErr) {
+		return &UpstreamError{
+			ProviderID: "antigravity",
+			StatusCode: http.StatusBadRequest,
+			Code:       "invalid_model",
+			Message:    invalidModelErr.Error(),
+		}
+	}
+	if strings.Contains(strings.ToLower(err.Error()), "authentication required") {
+		return &UpstreamError{
+			ProviderID:  "antigravity",
+			StatusCode:  http.StatusUnauthorized,
+			Code:        "reauth_required",
+			Message:     err.Error(),
+			AuthRevoked: true,
+		}
+	}
 	st, reason, _ := api.ClassifyCLIError(err.Error())
 	switch st {
 	case "cooldown":
@@ -260,17 +286,17 @@ func (a *AntigravityACPAdapter) execute(ctx context.Context, _ *db.ProviderConne
 		pool = DefaultACPPool()
 	}
 
-	sess, reused, err := pool.Acquire(sessionKey, model)
+	sess, reused, err := pool.Acquire(ctx, sessionKey, model)
 	if err != nil {
 		return nil, mapACPErrorToUpstream(err)
 	}
 
 	promptText := fullPrompt
 	if reused {
-		sess.mu.Lock()
+		sess.metaMu.Lock()
 		prevCount := sess.lastMsgCount
 		prevDigest := sess.lastMsgDigest
-		sess.mu.Unlock()
+		sess.metaMu.Unlock()
 		if prevCount > 0 && prevCount < len(msgs) {
 			_, curPrefixDigest, _ := buildACPSessionKeyAndDelta(msgs[:prevCount], model)
 			if curPrefixDigest == prevDigest {
@@ -280,7 +306,7 @@ func (a *AntigravityACPAdapter) execute(ctx context.Context, _ *db.ProviderConne
 			} else {
 				// Conversation history branched/edited; reset into a clean ACP session.
 				pool.Drop(sessionKey)
-				sess, _, err = pool.Acquire(sessionKey, model)
+				sess, _, err = pool.Acquire(ctx, sessionKey, model)
 				if err != nil {
 					return nil, mapACPErrorToUpstream(err)
 				}
@@ -323,7 +349,7 @@ func (a *AntigravityACPAdapter) execute(ctx context.Context, _ *db.ProviderConne
 			stopReason, pErr := sess.promptStream(ctx, promptText, emitChunk)
 			if pErr != nil && reused && outChars == 0 && ctx.Err() == nil {
 				pool.Drop(sessionKey)
-				if freshSess, _, acqErr := pool.Acquire(sessionKey, model); acqErr == nil {
+				if freshSess, _, acqErr := pool.Acquire(ctx, sessionKey, model); acqErr == nil {
 					sess = freshSess
 					promptText = fullPrompt
 					estPromptTokens = len(promptText) / 4
@@ -343,10 +369,10 @@ func (a *AntigravityACPAdapter) execute(ctx context.Context, _ *db.ProviderConne
 				_, _ = io.WriteString(pw, "data: [DONE]\n\n")
 				return
 			}
-			sess.mu.Lock()
+			sess.metaMu.Lock()
 			sess.lastMsgCount = len(msgs)
 			sess.lastMsgDigest = fullDigest
-			sess.mu.Unlock()
+			sess.metaMu.Unlock()
 
 			estCompTokens := outChars / 4
 			if estCompTokens < 1 && outChars > 0 {
@@ -391,7 +417,7 @@ func (a *AntigravityACPAdapter) execute(ctx context.Context, _ *db.ProviderConne
 	stopReason, pErr := sess.promptStream(ctx, promptText, collectChunk)
 	if pErr != nil && reused && textBuf.Len() == 0 && thinkBuf.Len() == 0 && ctx.Err() == nil {
 		pool.Drop(sessionKey)
-		if freshSess, _, acqErr := pool.Acquire(sessionKey, model); acqErr == nil {
+		if freshSess, _, acqErr := pool.Acquire(ctx, sessionKey, model); acqErr == nil {
 			sess = freshSess
 			promptText = fullPrompt
 			estPromptTokens = len(promptText) / 4
@@ -405,10 +431,10 @@ func (a *AntigravityACPAdapter) execute(ctx context.Context, _ *db.ProviderConne
 		pool.Drop(sessionKey)
 		return nil, mapACPErrorToUpstream(pErr)
 	}
-	sess.mu.Lock()
+	sess.metaMu.Lock()
 	sess.lastMsgCount = len(msgs)
 	sess.lastMsgDigest = fullDigest
-	sess.mu.Unlock()
+	sess.metaMu.Unlock()
 
 	estCompTokens := (textBuf.Len() + thinkBuf.Len()) / 4
 	if estCompTokens < 1 && (textBuf.Len()+thinkBuf.Len()) > 0 {

@@ -20,6 +20,7 @@ import (
 	"github.com/ala2524/anti/internal/db"
 	"github.com/ala2524/anti/internal/paths"
 	"github.com/ala2524/anti/internal/process"
+	"github.com/ala2524/anti/internal/provider"
 	"github.com/ala2524/anti/internal/target"
 )
 
@@ -999,6 +1000,7 @@ func switchOne(acc *db.Account, t target.Target) error {
 				if err := credstore.WriteToken(acc.Token); err != nil {
 					return fmt.Errorf("credential store: %w", err)
 				}
+				provider.DefaultACPPool().CloseAll()
 			}
 			if target.UsesSQLiteInject(t) {
 				if paths.FindIDEStateDB() == "" && process.FindExecutable(target.IDE) != "" {

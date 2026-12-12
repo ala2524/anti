@@ -3,6 +3,7 @@ package db
 import (
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -346,5 +347,58 @@ func TestGatewayCombosCRUD(t *testing.T) {
 	list2, _ := ListCombos()
 	if len(list2) != 0 {
 		t.Fatalf("expected 0 combos after delete, got %d", len(list2))
+	}
+}
+
+func TestConcurrentWorkspaceCooldownAndQuotaTx(t *testing.T) {
+	setupGatewayTestDB(t)
+
+	conn, err := UpsertProviderConnection(&ProviderConnection{
+		ProviderID:  "codex",
+		Adapter:     "codex_oauth",
+		Label:       "concurrent@example.com",
+		AuthType:    "oauth_pkce",
+		WorkspaceID: "ws-1",
+		Workspaces: []WorkspaceInfo{
+			{ID: "ws-1", Name: "WS1", Enabled: true},
+			{ID: "ws-2", Name: "WS2", Enabled: true},
+		},
+		Enabled: true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertProviderConnection: %v", err)
+	}
+
+	coolUntil := time.Now().Add(10 * time.Minute).Unix()
+	var wg sync.WaitGroup
+	wg.Add(2)
+	var err1, err2 error
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 5; i++ {
+			if e := SetWorkspaceCooldown(conn.ID, "ws-1", coolUntil, "429 rate limit"); e != nil {
+				err1 = e
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 5; i++ {
+			if e := UpdateWorkspaceQuota(conn.ID, "ws-2", &Quota{UsageGroups: []QuotaGroup{{Name: "5h", Buckets: []QuotaBucket{{ID: "b1", Window: "5h", RemainingPct: 80}}}}}, "team"); e != nil {
+				err2 = e
+			}
+		}
+	}()
+	wg.Wait()
+	if err1 != nil || err2 != nil {
+		t.Fatalf("concurrent workspace updates failed: err1=%v err2=%v", err1, err2)
+	}
+
+	got, err := GetProviderConnection(conn.ID)
+	if err != nil {
+		t.Fatalf("GetProviderConnection: %v", err)
+	}
+	if got.Workspaces[0].CooldownUntil != coolUntil || got.Workspaces[1].Quota == nil || len(got.Workspaces[1].Quota.UsageGroups) == 0 || got.Workspaces[1].Quota.UsageGroups[0].Buckets[0].RemainingPct != 80 {
+		t.Fatalf("lost-update detected across concurrent workspace tx: %#v", got.Workspaces)
 	}
 }

@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -464,20 +465,29 @@ func ListProviderConnections(providerFilter string) ([]ProviderConnection, error
 	return out, rows.Err()
 }
 
-// GetProviderConnection matches by exact ID, exact label/email (case-insensitive), or prefix/substring.
+// GetProviderConnection matches by exact ID (direct indexed lookup), exact label/email (case-insensitive), or prefix/substring.
 func GetProviderConnection(query string) (*ProviderConnection, error) {
 	q := strings.TrimSpace(query)
 	if q == "" {
 		return nil, fmt.Errorf("empty connection identifier")
 	}
-	all, err := ListProviderConnections("")
+	conn, _, err := openDB()
 	if err != nil {
 		return nil, err
 	}
-	for i := range all {
-		if all[i].ID == q {
-			return &all[i], nil
-		}
+	defer conn.Close()
+
+	key, keyErr := crypto.LoadMasterKey()
+	row := conn.QueryRow(`SELECT `+providerSelectCols+` FROM provider_connections WHERE id = ? LIMIT 1`, q)
+	if c, scanErr := scanProviderConnection(row, key, keyErr); scanErr == nil {
+		return &c, nil
+	} else if scanErr != sql.ErrNoRows {
+		return nil, scanErr
+	}
+
+	all, err := ListProviderConnections("")
+	if err != nil {
+		return nil, err
 	}
 	for i := range all {
 		if strings.EqualFold(all[i].Label, q) || (all[i].Email != "" && strings.EqualFold(all[i].Email, q)) {
@@ -669,206 +679,274 @@ func UpdateConnectionWorkspaces(id string, workspaces []WorkspaceInfo, activeWSI
 	return err
 }
 
-// SetWorkspacesEnabled toggles which workspaces on a connection are enabled (or selects all),
-// optionally updating the default active workspace_id.
-func SetWorkspacesEnabled(connID string, enabledIDs []string, selectAll bool, defaultWSID string) (*ProviderConnection, error) {
-	c, err := GetProviderConnection(connID)
+// mutateConnectionWorkspacesTx performs an atomic BEGIN IMMEDIATE read-modify-write on workspaces_json
+// so concurrent workspace quota updates and 429 cooldown writes never overwrite each other.
+func mutateConnectionWorkspacesTx(
+	connID string,
+	fn func(c *ProviderConnection) (updated []WorkspaceInfo, activeID, activeName string, updateActive bool, err error),
+) (*ProviderConnection, error) {
+	target, err := GetProviderConnection(connID)
 	if err != nil {
 		return nil, err
 	}
+	conn, _, err := openDB()
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+
+	ctx := context.Background()
+	var freshID string
+	err = func() error {
+		sqlConn, err := conn.Conn(ctx)
+		if err != nil {
+			return err
+		}
+		defer sqlConn.Close()
+
+		if _, err := sqlConn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+			return fmt.Errorf("begin immediate workspaces tx: %w", err)
+		}
+		committed := false
+		defer func() {
+			if !committed {
+				_, _ = sqlConn.ExecContext(ctx, `ROLLBACK`)
+			}
+		}()
+
+		key, keyErr := crypto.LoadMasterKey()
+		row := sqlConn.QueryRowContext(ctx, `SELECT `+providerSelectCols+` FROM provider_connections WHERE id = ? LIMIT 1`, target.ID)
+		fresh, scanErr := scanProviderConnection(row, key, keyErr)
+		if scanErr != nil {
+			return scanErr
+		}
+
+		updated, activeID, activeName, updateActive, fnErr := fn(&fresh)
+		if fnErr != nil {
+			return fnErr
+		}
+		if updated == nil {
+			updated = fresh.Workspaces
+		}
+		wsRaw := marshalWorkspaces(updated)
+		if updateActive {
+			_, err = sqlConn.ExecContext(
+				ctx,
+				`UPDATE provider_connections SET workspaces_json = ?, workspace_id = ?, workspace_name = ? WHERE id = ?`,
+				wsRaw, activeID, activeName, fresh.ID,
+			)
+		} else {
+			_, err = sqlConn.ExecContext(
+				ctx,
+				`UPDATE provider_connections SET workspaces_json = ? WHERE id = ?`,
+				wsRaw, fresh.ID,
+			)
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := sqlConn.ExecContext(ctx, `COMMIT`); err != nil {
+			return err
+		}
+		committed = true
+		freshID = fresh.ID
+		return nil
+	}()
+	if err != nil {
+		return nil, err
+	}
+	return GetProviderConnection(freshID)
+}
+
+// SetWorkspacesEnabled toggles which workspaces on a connection are enabled (or selects all),
+// optionally updating the default active workspace_id.
+func SetWorkspacesEnabled(connID string, enabledIDs []string, selectAll bool, defaultWSID string) (*ProviderConnection, error) {
 	allow := map[string]bool{}
 	for _, id := range enabledIDs {
 		if t := strings.TrimSpace(id); t != "" {
 			allow[t] = true
 		}
 	}
-	for i := range c.Workspaces {
-		if c.Workspaces[i].Hidden {
-			c.Workspaces[i].Enabled = false
-			continue
-		}
-		if selectAll {
-			c.Workspaces[i].Enabled = true
-		} else {
-			c.Workspaces[i].Enabled = allow[c.Workspaces[i].ID]
-		}
-	}
-	activeID := c.WorkspaceID
-	activeName := c.WorkspaceName
-	if strings.TrimSpace(defaultWSID) != "" {
-		activeID = strings.TrimSpace(defaultWSID)
-		for _, ws := range c.Workspaces {
-			if ws.ID == activeID {
-				if ws.Name != "" {
-					activeName = ws.Name
-				}
-				break
+	return mutateConnectionWorkspacesTx(connID, func(c *ProviderConnection) ([]WorkspaceInfo, string, string, bool, error) {
+		for i := range c.Workspaces {
+			if c.Workspaces[i].Hidden {
+				c.Workspaces[i].Enabled = false
+				continue
+			}
+			if selectAll {
+				c.Workspaces[i].Enabled = true
+			} else {
+				c.Workspaces[i].Enabled = allow[c.Workspaces[i].ID]
 			}
 		}
-	}
-	if err := UpdateConnectionWorkspaces(c.ID, c.Workspaces, activeID, activeName); err != nil {
-		return nil, err
-	}
-	return GetProviderConnection(c.ID)
+		activeID := c.WorkspaceID
+		activeName := c.WorkspaceName
+		if strings.TrimSpace(defaultWSID) != "" {
+			activeID = strings.TrimSpace(defaultWSID)
+			for _, ws := range c.Workspaces {
+				if ws.ID == activeID {
+					if ws.Name != "" {
+						activeName = ws.Name
+					}
+					break
+				}
+			}
+		}
+		return c.Workspaces, activeID, activeName, activeID != "" || activeName != "", nil
+	})
 }
 
 // UpdateWorkspaceMeta updates custom name and/or hidden state on a single workspace in a connection.
 func UpdateWorkspaceMeta(connID, workspaceID string, name *string, hidden *bool) (*ProviderConnection, error) {
-	c, err := GetProviderConnection(connID)
-	if err != nil {
-		return nil, err
-	}
 	wsID := strings.TrimSpace(workspaceID)
 	if wsID == "" {
 		return nil, fmt.Errorf("workspace_id is required")
 	}
-	found := false
-	activeID := ""
-	activeName := ""
-	for i := range c.Workspaces {
-		if c.Workspaces[i].ID != wsID {
-			continue
-		}
-		found = true
-		if name != nil {
-			trimmed := strings.TrimSpace(*name)
-			if trimmed == "" {
-				return nil, fmt.Errorf("workspace name cannot be empty")
+	return mutateConnectionWorkspacesTx(connID, func(c *ProviderConnection) ([]WorkspaceInfo, string, string, bool, error) {
+		found := false
+		activeID := ""
+		activeName := ""
+		updateActive := false
+		for i := range c.Workspaces {
+			if c.Workspaces[i].ID != wsID {
+				continue
 			}
-			c.Workspaces[i].Name = trimmed
-			c.Workspaces[i].CustomName = true
-			if c.Workspaces[i].ID == c.WorkspaceID {
-				activeID = c.WorkspaceID
-				activeName = trimmed
+			found = true
+			if name != nil {
+				trimmed := strings.TrimSpace(*name)
+				if trimmed == "" {
+					return nil, "", "", false, fmt.Errorf("workspace name cannot be empty")
+				}
+				c.Workspaces[i].Name = trimmed
+				c.Workspaces[i].CustomName = true
+				if c.Workspaces[i].ID == c.WorkspaceID {
+					activeID = c.WorkspaceID
+					activeName = trimmed
+					updateActive = true
+				}
 			}
-		}
-		if hidden != nil {
-			c.Workspaces[i].Hidden = *hidden
-			if *hidden {
-				c.Workspaces[i].Enabled = false
+			if hidden != nil {
+				c.Workspaces[i].Hidden = *hidden
+				if *hidden {
+					c.Workspaces[i].Enabled = false
+				}
 			}
+			break
 		}
-		break
-	}
-	if !found {
-		return nil, fmt.Errorf("workspace %q not found on connection %q", wsID, c.ID)
-	}
-	if err := UpdateConnectionWorkspaces(c.ID, c.Workspaces, activeID, activeName); err != nil {
-		return nil, err
-	}
-	return GetProviderConnection(c.ID)
+		if !found {
+			return nil, "", "", false, fmt.Errorf("workspace %q not found on connection %q", wsID, c.ID)
+		}
+		return c.Workspaces, activeID, activeName, updateActive, nil
+	})
 }
 
 // DeleteWorkspace removes a workspace from a connection's stored workspaces list.
 // If the deleted workspace was active, it falls back to the first remaining non-hidden enabled
 // or non-hidden workspace, or clears workspace_id if none remain.
 func DeleteWorkspace(connID, workspaceID string) (*ProviderConnection, error) {
-	c, err := GetProviderConnection(connID)
-	if err != nil {
-		return nil, err
-	}
 	wsID := strings.TrimSpace(workspaceID)
 	if wsID == "" {
 		return nil, fmt.Errorf("workspace_id is required")
 	}
-	remaining := make([]WorkspaceInfo, 0, len(c.Workspaces))
-	removed := false
-	for _, ws := range c.Workspaces {
-		if ws.ID == wsID {
-			removed = true
-			continue
-		}
-		remaining = append(remaining, ws)
-	}
-	if !removed {
-		return nil, fmt.Errorf("workspace %q not found on connection %q", wsID, c.ID)
-	}
-
-	activeID := c.WorkspaceID
-	activeName := c.WorkspaceName
-	if c.WorkspaceID == wsID {
-		activeID = ""
-		activeName = ""
-		for _, ws := range remaining {
-			if !ws.Hidden && ws.Enabled {
-				activeID = ws.ID
-				activeName = ws.Name
-				break
+	return mutateConnectionWorkspacesTx(connID, func(c *ProviderConnection) ([]WorkspaceInfo, string, string, bool, error) {
+		remaining := make([]WorkspaceInfo, 0, len(c.Workspaces))
+		removed := false
+		for _, ws := range c.Workspaces {
+			if ws.ID == wsID {
+				removed = true
+				continue
 			}
+			remaining = append(remaining, ws)
 		}
-		if activeID == "" {
+		if !removed {
+			return nil, "", "", false, fmt.Errorf("workspace %q not found on connection %q", wsID, c.ID)
+		}
+
+		activeID := c.WorkspaceID
+		activeName := c.WorkspaceName
+		if c.WorkspaceID == wsID {
+			activeID = ""
+			activeName = ""
 			for _, ws := range remaining {
-				if !ws.Hidden {
+				if !ws.Hidden && ws.Enabled {
 					activeID = ws.ID
 					activeName = ws.Name
 					break
 				}
 			}
+			if activeID == "" {
+				for _, ws := range remaining {
+					if !ws.Hidden {
+						activeID = ws.ID
+						activeName = ws.Name
+						break
+					}
+				}
+			}
 		}
-	}
-
-	conn, _, err := openDB()
-	if err != nil {
-		return nil, err
-	}
-	defer conn.Close()
-	if _, err := conn.Exec(
-		`UPDATE provider_connections SET workspaces_json = ?, workspace_id = ?, workspace_name = ? WHERE id = ?`,
-		marshalWorkspaces(remaining), activeID, activeName, c.ID,
-	); err != nil {
-		return nil, err
-	}
-	return GetProviderConnection(c.ID)
+		return remaining, activeID, activeName, true, nil
+	})
 }
 
 // SetWorkspaceCooldown applies or clears a cooldown on a single workspace inside a connection.
 func SetWorkspaceCooldown(connID, workspaceID string, until int64, reason string) error {
-	c, err := GetProviderConnection(connID)
+	wsID := strings.TrimSpace(workspaceID)
+	if wsID == "" {
+		return SetConnectionCooldown(connID, until, reason)
+	}
+	fallbackToConn := false
+	_, err := mutateConnectionWorkspacesTx(connID, func(c *ProviderConnection) ([]WorkspaceInfo, string, string, bool, error) {
+		if len(c.Workspaces) == 0 {
+			fallbackToConn = true
+			return c.Workspaces, "", "", false, nil
+		}
+		found := false
+		for i := range c.Workspaces {
+			if c.Workspaces[i].ID == wsID {
+				c.Workspaces[i].CooldownUntil = until
+				c.Workspaces[i].CooldownReason = strings.TrimSpace(reason)
+				found = true
+				break
+			}
+		}
+		if !found {
+			fallbackToConn = true
+		}
+		return c.Workspaces, "", "", false, nil
+	})
 	if err != nil {
 		return err
 	}
-	wsID := strings.TrimSpace(workspaceID)
-	if wsID == "" || len(c.Workspaces) == 0 {
+	if fallbackToConn {
 		return SetConnectionCooldown(connID, until, reason)
 	}
-	found := false
-	for i := range c.Workspaces {
-		if c.Workspaces[i].ID == wsID {
-			c.Workspaces[i].CooldownUntil = until
-			c.Workspaces[i].CooldownReason = strings.TrimSpace(reason)
-			found = true
-			break
-		}
-	}
-	if !found {
-		return SetConnectionCooldown(connID, until, reason)
-	}
-	return UpdateConnectionWorkspaces(c.ID, c.Workspaces, "", "")
+	return nil
 }
 
 // UpdateWorkspaceQuota persists an individual workspace's quota snapshot and syncs connection quota when applicable.
 func UpdateWorkspaceQuota(connID, workspaceID string, quota *Quota, planType string) error {
-	c, err := GetProviderConnection(connID)
+	wsID := strings.TrimSpace(workspaceID)
+	var activeWSID string
+	var wsCount int
+	_, err := mutateConnectionWorkspacesTx(connID, func(c *ProviderConnection) ([]WorkspaceInfo, string, string, bool, error) {
+		activeWSID = c.WorkspaceID
+		wsCount = len(c.Workspaces)
+		for i := range c.Workspaces {
+			if c.Workspaces[i].ID == wsID {
+				c.Workspaces[i].Quota = quota
+				if strings.TrimSpace(planType) != "" {
+					c.Workspaces[i].PlanType = strings.TrimSpace(planType)
+				}
+				break
+			}
+		}
+		return c.Workspaces, "", "", false, nil
+	})
 	if err != nil {
 		return err
 	}
-	wsID := strings.TrimSpace(workspaceID)
-	updatedWS := false
-	for i := range c.Workspaces {
-		if c.Workspaces[i].ID == wsID {
-			c.Workspaces[i].Quota = quota
-			if strings.TrimSpace(planType) != "" {
-				c.Workspaces[i].PlanType = strings.TrimSpace(planType)
-			}
-			updatedWS = true
-			break
-		}
-	}
-	if updatedWS {
-		_ = UpdateConnectionWorkspaces(c.ID, c.Workspaces, "", "")
-	}
-	if wsID == "" || wsID == c.WorkspaceID || len(c.Workspaces) <= 1 {
-		return UpdateConnectionQuota(c.ID, quota, planType)
+	if wsID == "" || wsID == activeWSID || wsCount <= 1 {
+		return UpdateConnectionQuota(connID, quota, planType)
 	}
 	return nil
 }
@@ -1598,23 +1676,36 @@ func ListCombos() ([]ComboRecord, error) {
 	return out, rows.Err()
 }
 
-// GetComboByIDOrName looks up a combo by ID, exact name, or `combo/<name>`.
+// GetComboByIDOrName looks up a combo by ID, exact name, or `combo/<name>` directly in SQLite.
 func GetComboByIDOrName(query string) (*ComboRecord, error) {
 	q := strings.TrimSpace(query)
 	if q == "" {
 		return nil, fmt.Errorf("combo query is empty")
 	}
 	norm := normalizeComboName(q)
-	list, err := ListCombos()
+	conn, _, err := openDB()
 	if err != nil {
 		return nil, err
 	}
-	for i := range list {
-		if list[i].ID == q || strings.EqualFold(list[i].Name, norm) {
-			return &list[i], nil
+	defer conn.Close()
+
+	var rec ComboRecord
+	var stepsRaw string
+	var enabledInt int
+	err = conn.QueryRow(
+		`SELECT id, name, COALESCE(description,''), strategy, COALESCE(steps_json,'[]'), enabled, created_at, updated_at
+		 FROM proxy_combos WHERE id = ? OR LOWER(name) = LOWER(?) LIMIT 1`,
+		q, norm,
+	).Scan(&rec.ID, &rec.Name, &rec.Description, &rec.Strategy, &stepsRaw, &enabledInt, &rec.CreatedAt, &rec.UpdatedAt)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, fmt.Errorf("combo %q not found", query)
 		}
+		return nil, err
 	}
-	return nil, fmt.Errorf("combo %q not found", query)
+	rec.Enabled = enabledInt != 0
+	_ = json.Unmarshal([]byte(stepsRaw), &rec.Steps)
+	return &rec, nil
 }
 
 // DeleteCombo removes a combo by ID or name.

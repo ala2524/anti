@@ -36,7 +36,10 @@ func newMockACPProc(failMsg string) *mockACPProc {
 			if err := json.Unmarshal(sc.Bytes(), &req); err != nil || req.ID == nil {
 				continue
 			}
-			id := *req.ID
+			id, ok := req.intID()
+			if !ok {
+				continue
+			}
 			switch req.Method {
 			case "initialize":
 				_, _ = io.WriteString(outW, `{"jsonrpc":"2.0","id":`+itoa(id)+`,"result":{"protocolVersion":1}}`+"\n")
@@ -72,6 +75,8 @@ func newMockACPProc(failMsg string) *mockACPProc {
 				_, _ = io.WriteString(outW, `{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"plan"}}}}`+"\n")
 				_, _ = io.WriteString(outW, `{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Echo: `+escapeJSON(txt)+`"}}}}`+"\n")
 				_, _ = io.WriteString(outW, `{"jsonrpc":"2.0","id":`+itoa(id)+`,"result":{"stopReason":"end_turn"}}`+"\n")
+			default:
+				_, _ = io.WriteString(outW, `{"jsonrpc":"2.0","id":`+itoa(id)+`,"error":{"code":-32601,"message":"method not found"}}`+"\n")
 			}
 		}
 	}()
@@ -163,5 +168,108 @@ func TestAntigravityACPDeltaForwardingAndErrors(t *testing.T) {
 	upErr, ok := err.(*UpstreamError)
 	if !ok || upErr.StatusCode != http.StatusForbidden || upErr.Code != "account_suspended" {
 		t.Fatalf("expected 403 account_suspended UpstreamError, got %#v", err)
+	}
+}
+
+func TestACPConfigOptionModelVerificationAndConcurrency(t *testing.T) {
+	origSpawn := acpSpawnFunc
+	t.Cleanup(func() { acpSpawnFunc = origSpawn })
+
+	slowGate := make(chan struct{})
+	acpSpawnFunc = func(context.Context) (acpProc, string, error) {
+		inR, inW := io.Pipe()
+		outR, outW := io.Pipe()
+		mp := &mockACPProc{stdinW: inW, stdoutR: outR}
+		go func() {
+			defer outW.Close()
+			sc := bufio.NewScanner(inR)
+			for sc.Scan() {
+				var req jsonRPCMsg
+				if err := json.Unmarshal(sc.Bytes(), &req); err != nil {
+					continue
+				}
+				id, ok := req.intID()
+				if !ok {
+					continue
+				}
+				switch req.Method {
+				case "initialize":
+					_, _ = io.WriteString(outW, `{"jsonrpc":"2.0","id":`+itoa(id)+`,"result":{"protocolVersion":1}}`+"\n")
+				case "session/new":
+					_, _ = io.WriteString(outW, `{"jsonrpc":"2.0","id":`+itoa(id)+`,"result":{"sessionId":"sess-cfg","configOptions":[{"id":"model","currentValue":"gemini-4-hydrogen-high","options":[{"value":"gemini-4-hydrogen-high"},{"value":"gemini-4-neon-high"},{"value":"claude-sonnet-5-5-medium"}]}]}}`+"\n")
+				case "session/set_config_option":
+					var p struct {
+						ConfigID string `json:"configId"`
+						Value    string `json:"value"`
+					}
+					_ = json.Unmarshal(req.Params, &p)
+					if p.Value == "claude-sonnet-5-5-medium" {
+						// Simulate a server that ignores the request and stays on hydrogen -> MUST fail loud!
+						_, _ = io.WriteString(outW, `{"jsonrpc":"2.0","id":`+itoa(id)+`,"result":{"configOptions":[{"id":"model","currentValue":"gemini-4-hydrogen-high"}]}}`+"\n")
+					} else {
+						_, _ = io.WriteString(outW, `{"jsonrpc":"2.0","id":`+itoa(id)+`,"result":{"configOptions":[{"id":"model","currentValue":"`+escapeJSON(p.Value)+`"}]}}`+"\n")
+					}
+				case "session/prompt":
+					<-slowGate
+					_, _ = io.WriteString(outW, `{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}`+"\n")
+					_, _ = io.WriteString(outW, `{"jsonrpc":"2.0","id":`+itoa(id)+`,"result":{"stopReason":"end_turn"}}`+"\n")
+				}
+			}
+		}()
+		return mp, "", nil
+	}
+
+	pool := NewACPPool(time.Minute, 4)
+	defer pool.Shutdown()
+	adapter := &AntigravityACPAdapter{pool: pool}
+	conn := &db.ProviderConnection{ID: "agy-cfg", ProviderID: "antigravity", Adapter: "antigravity_acp"}
+
+	// 1. Unknown model must fail with 400 invalid_model (no silent downgrade).
+	_, err := adapter.ExecuteChat(context.Background(), conn, []byte(`{"messages":[{"role":"user","content":"hi"}]}`), "nonexistent-model", false)
+	if upErr, ok := err.(*UpstreamError); !ok || upErr.StatusCode != http.StatusBadRequest || upErr.Code != "invalid_model" {
+		t.Fatalf("expected 400 invalid_model for unknown model, got %#v", err)
+	}
+
+	// 2. Mismatch returned by set_config_option must fail loudly.
+	_, err = adapter.ExecuteChat(context.Background(), conn, []byte(`{"messages":[{"role":"user","content":"hi"}]}`), "claude-sonnet-5-5-medium", false)
+	if upErr, ok := err.(*UpstreamError); !ok || upErr.StatusCode != http.StatusBadRequest || upErr.Code != "invalid_model" {
+		t.Fatalf("expected 400 invalid_model on model mismatch, got %#v", err)
+	}
+
+	// 3. While one session is mid-stream, ListSessions() and parallel Acquire() must NOT block!
+	doneCh := make(chan error, 1)
+	go func() {
+		_, e := adapter.ExecuteChat(context.Background(), conn, []byte(`{"messages":[{"role":"user","content":"slow one"}]}`), "gemini-4-neon-high", false)
+		doneCh <- e
+	}()
+
+	// Wait briefly until session enters pool.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case e := <-doneCh:
+			t.Fatalf("ExecuteChat exited before session entered in-flight state: %v", e)
+		default:
+		}
+		if snaps := pool.ListSessions(); len(snaps) == 1 && snaps[0].InFlight {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	listDone := make(chan []ACPSessionSnapshot, 1)
+	go func() { listDone <- pool.ListSessions() }()
+	select {
+	case snaps := <-listDone:
+		if len(snaps) != 1 || snaps[0].ActiveModel != "gemini-4-neon-high" {
+			t.Fatalf("unexpected concurrent snapshot: %+v", snaps)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("ListSessions blocked while another ACP session was in-flight")
+	}
+
+	close(slowGate)
+	if err := <-doneCh; err != nil {
+		t.Fatalf("concurrent ExecuteChat failed: %v", err)
 	}
 }

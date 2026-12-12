@@ -785,7 +785,7 @@ func (a *App) handleGatewayKeysCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	mode := strings.ToLower(strings.TrimSpace(req.RoutingMode))
 	if mode == "" {
-		mode = "pinned"
+		mode = "sticky_drain"
 	}
 	plain, prefix, hash, err := apikey.GenerateKey()
 	if err != nil {

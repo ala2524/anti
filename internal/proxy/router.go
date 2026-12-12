@@ -174,6 +174,14 @@ func isKnownProvider(id string, conns []db.ProviderConnection) bool {
 
 // SelectCandidates returns eligible provider connections ordered according to key.RoutingMode.
 func SelectCandidates(key *db.APIKeyRecord, providerID, bareModel string, conns []db.ProviderConnection) ([]db.ProviderConnection, error) {
+	return selectCandidatesInternal(key, providerID, bareModel, conns, true)
+}
+
+func selectCandidatesNoRecord(key *db.APIKeyRecord, providerID, bareModel string, conns []db.ProviderConnection) ([]db.ProviderConnection, error) {
+	return selectCandidatesInternal(key, providerID, bareModel, conns, false)
+}
+
+func selectCandidatesInternal(key *db.APIKeyRecord, providerID, bareModel string, conns []db.ProviderConnection, recordSticky bool) ([]db.ProviderConnection, error) {
 	if key == nil {
 		return nil, &RouterError{StatusCode: http.StatusUnauthorized, Code: "invalid_api_key", Message: "API anahtarı bulunamadı"}
 	}
@@ -191,6 +199,10 @@ func SelectCandidates(key *db.APIKeyRecord, providerID, bareModel string, conns 
 		}
 		if strings.EqualFold(c.Status, "reauth_required") {
 			skipReasons = append(skipReasons, c.Label+": tekrar giriş gerekli")
+			continue
+		}
+		if strings.EqualFold(c.Status, "blocked") || strings.EqualFold(c.Status, "validation_required") {
+			skipReasons = append(skipReasons, c.Label+": "+c.Status)
 			continue
 		}
 		if mode == "pinned" {
@@ -300,7 +312,7 @@ func SelectCandidates(key *db.APIKeyRecord, providerID, bareModel string, conns 
 				}
 			}
 		}
-		if len(candidates) > 0 {
+		if recordSticky && len(candidates) > 0 {
 			RecordStickyChoice(key.ID, lockProv, candidates[0].ID, candidates[0].WorkspaceID)
 		}
 	case "quota_aware":
@@ -354,11 +366,13 @@ func expandCodexWorkspaceCandidates(c db.ProviderConnection, pinnedWS string, mi
 	}
 
 	var out []db.ProviderConnection
+	matchedPinned := false
 	for _, ws := range c.Workspaces {
 		if pinnedWS != "" {
 			if ws.ID != pinnedWS {
 				continue
 			}
+			matchedPinned = true
 		} else if ws.Hidden {
 			continue
 		} else if hasAnyEnabled && !ws.Enabled {
@@ -394,8 +408,9 @@ func expandCodexWorkspaceCandidates(c db.ProviderConnection, pinnedWS string, mi
 		out = append(out, copyConn)
 	}
 
-	// If a specific pinnedWS wasn't in c.Workspaces list yet, allow explicit override on the base connection.
-	if len(out) == 0 && pinnedWS != "" {
+	// If a specific pinnedWS wasn't in c.Workspaces list yet, allow explicit override on the base connection,
+	// but NEVER re-add a known pinned workspace that was rejected for cooldown or low quota.
+	if len(out) == 0 && pinnedWS != "" && !matchedPinned {
 		copyConn := c
 		copyConn.WorkspaceID = pinnedWS
 		out = append(out, copyConn)

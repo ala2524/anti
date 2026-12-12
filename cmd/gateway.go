@@ -503,9 +503,9 @@ var keyCreateCmd = &cobra.Command{
 		}
 		mode := strings.ToLower(strings.TrimSpace(keyCreateMode))
 		switch mode {
-		case "pinned", "quota_aware", "round_robin", "fallback":
+		case "pinned", "sticky_drain", "quota_aware", "round_robin", "fallback":
 		default:
-			return fmt.Errorf("geçersiz --mode %q (pinned|quota_aware|round_robin|fallback)", keyCreateMode)
+			return fmt.Errorf("geçersiz --mode %q (pinned|sticky_drain|quota_aware|round_robin|fallback)", keyCreateMode)
 		}
 
 		pinnedConnID := ""

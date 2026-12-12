@@ -812,3 +812,35 @@ func TestExtractSSELineUsage(t *testing.T) {
 		t.Fatalf("expected responses SSE usage 800/210, got %#v", u2)
 	}
 }
+
+func TestPinnedWorkspaceCooldownNeverBypassed(t *testing.T) {
+	conns := []db.ProviderConnection{
+		{
+			ID:          "conn-codex",
+			ProviderID:  "codex",
+			Adapter:     "codex_oauth",
+			Label:       "team",
+			Enabled:     true,
+			Status:      "active",
+			WorkspaceID: "ws-1",
+			Workspaces: []db.WorkspaceInfo{
+				{
+					ID:            "ws-1",
+					Name:          "WS1",
+					Enabled:       true,
+					CooldownUntil: time.Now().Add(5 * time.Minute).Unix(),
+				},
+			},
+		},
+	}
+	pinnedKey := &db.APIKeyRecord{
+		ID:                 "key-pinned-ws1",
+		RoutingMode:        "pinned",
+		PinnedConnectionID: "conn-codex",
+		PinnedWorkspaceID:  "ws-1",
+	}
+	cands, err := SelectCandidates(pinnedKey, "codex", "gpt-6.2-sol", conns)
+	if err == nil || len(cands) > 0 {
+		t.Fatalf("expected pinned cooled-down workspace to be rejected, got cands=%#v err=%v", cands, err)
+	}
+}

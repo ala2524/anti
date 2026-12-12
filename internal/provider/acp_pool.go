@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -22,16 +23,37 @@ const (
 	defaultACPIdleTTL    = 10 * time.Minute
 	defaultACPMaxPool    = 8
 	acpInitTimeout       = 15 * time.Second
+	acpMaxLineBytes      = 16 * 1024 * 1024
+	acpStderrRingBytes   = 16 * 1024
+	acpGracefulWaitLimit = 1500 * time.Millisecond
 )
+
+// ACPInvalidModelError indicates the ACP server rejected or did not honor the requested model.
+type ACPInvalidModelError struct {
+	Requested string
+	Actual    string
+	Message   string
+}
+
+func (e *ACPInvalidModelError) Error() string {
+	if e.Actual != "" && e.Actual != e.Requested {
+		return fmt.Sprintf("ACP model doğrulama hatası: istenen %q yerine %q aktif", e.Requested, e.Actual)
+	}
+	if e.Message != "" {
+		return fmt.Sprintf("ACP geçersiz model %q: %s", e.Requested, e.Message)
+	}
+	return fmt.Sprintf("ACP geçersiz model: %q", e.Requested)
+}
 
 // ACPSessionSnapshot describes a live agy acp session for monitoring in CLI and GUI.
 type ACPSessionSnapshot struct {
-	ID         string `json:"id"`
-	Model      string `json:"model"`
-	CreatedAt  string `json:"created_at"`
-	LastUsedAt string `json:"last_used_at"`
-	TurnCount  int    `json:"turn_count"`
-	InFlight   bool   `json:"in_flight"`
+	ID          string `json:"id"`
+	Model       string `json:"model"`
+	ActiveModel string `json:"active_model,omitempty"`
+	CreatedAt   string `json:"created_at"`
+	LastUsedAt  string `json:"last_used_at"`
+	TurnCount   int    `json:"turn_count"`
+	InFlight    bool   `json:"in_flight"`
 }
 
 type acpProc interface {
@@ -40,31 +62,96 @@ type acpProc interface {
 	Close() error
 }
 
+// acpStderrProc is an optional extension allowing error diagnostics to inspect stderr tail.
+type acpStderrProc interface {
+	StderrTail() string
+}
+
+type boundedRingBuffer struct {
+	mu   sync.Mutex
+	max  int
+	data []byte
+}
+
+func newBoundedRingBuffer(max int) *boundedRingBuffer {
+	if max <= 0 {
+		max = acpStderrRingBytes
+	}
+	return &boundedRingBuffer{max: max}
+}
+
+func (b *boundedRingBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(p) >= b.max {
+		b.data = append(b.data[:0], p[len(p)-b.max:]...)
+		return len(p), nil
+	}
+	if len(b.data)+len(p) > b.max {
+		overflow := len(b.data) + len(p) - b.max
+		copy(b.data, b.data[overflow:])
+		b.data = b.data[:len(b.data)-overflow]
+	}
+	b.data = append(b.data, p...)
+	return len(p), nil
+}
+
+func (b *boundedRingBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return strings.TrimSpace(string(b.data))
+}
+
 type execACPProc struct {
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	stdout io.ReadCloser
-	dir    string
+	cmd       *exec.Cmd
+	stdin     io.WriteCloser
+	stdout    io.ReadCloser
+	stderr    *boundedRingBuffer
+	dir       string
+	waitDone  chan struct{}
+	closeOnce sync.Once
 }
 
 func (p *execACPProc) Stdin() io.WriteCloser { return p.stdin }
 func (p *execACPProc) Stdout() io.ReadCloser { return p.stdout }
+func (p *execACPProc) StderrTail() string {
+	if p.stderr == nil {
+		return ""
+	}
+	return p.stderr.String()
+}
+
 func (p *execACPProc) Close() error {
-	_ = p.stdin.Close()
-	if p.cmd != nil && p.cmd.Process != nil {
-		_ = p.cmd.Process.Kill()
-		_, _ = p.cmd.Process.Wait()
-	}
-	if p.dir != "" {
-		_ = os.RemoveAll(p.dir)
-	}
+	p.closeOnce.Do(func() {
+		if p.stdin != nil {
+			_ = p.stdin.Close()
+		}
+		if p.cmd != nil && p.cmd.Process != nil {
+			if p.waitDone != nil {
+				select {
+				case <-p.waitDone:
+				case <-time.After(acpGracefulWaitLimit):
+					terminateACPProcess(p.cmd)
+					select {
+					case <-p.waitDone:
+					case <-time.After(500 * time.Millisecond):
+					}
+				}
+			} else {
+				terminateACPProcess(p.cmd)
+			}
+		}
+		if p.dir != "" {
+			_ = os.RemoveAll(p.dir)
+		}
+	})
 	return nil
 }
 
 // acpSpawnFunc allows tests to inject an in-memory mock ACP process without spawning agy.exe.
 var acpSpawnFunc = defaultSpawnACP
 
-func defaultSpawnACP(ctx context.Context) (acpProc, string, error) {
+func defaultSpawnACP(_ context.Context) (acpProc, string, error) {
 	bin := process.FindAgyExecutable()
 	if bin == "" {
 		return nil, "", fmt.Errorf("agy CLI bulunamadı (Antigravity CLI kurulu ve PATH içinde olmalı)")
@@ -73,9 +160,10 @@ func defaultSpawnACP(ctx context.Context) (acpProc, string, error) {
 	if err != nil {
 		return nil, "", fmt.Errorf("create ACP scratch dir: %w", err)
 	}
-	cmd := exec.CommandContext(ctx, bin, "acp", "--stdio", "--disable-telemetry", "--include-default-customizations=false")
+	cmd := exec.Command(bin, "acp", "--stdio", "--disable-telemetry", "--include-default-customizations=false")
 	cmd.Dir = scratchDir
-	hideACPProcessWindow(cmd)
+	configureACPProcessAttr(cmd)
+
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		_ = os.RemoveAll(scratchDir)
@@ -86,12 +174,28 @@ func defaultSpawnACP(ctx context.Context) (acpProc, string, error) {
 		_ = os.RemoveAll(scratchDir)
 		return nil, "", err
 	}
-	cmd.Stderr = io.Discard
+	stderrBuf := newBoundedRingBuffer(acpStderrRingBytes)
+	cmd.Stderr = stderrBuf
 	if err := cmd.Start(); err != nil {
 		_ = os.RemoveAll(scratchDir)
 		return nil, "", fmt.Errorf("start agy acp: %w", err)
 	}
-	return &execACPProc{cmd: cmd, stdin: stdin, stdout: stdout, dir: scratchDir}, scratchDir, nil
+	attachACPProcessTree(cmd)
+
+	waitDone := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(waitDone)
+	}()
+
+	return &execACPProc{
+		cmd:      cmd,
+		stdin:    stdin,
+		stdout:   stdout,
+		stderr:   stderrBuf,
+		dir:      scratchDir,
+		waitDone: waitDone,
+	}, scratchDir, nil
 }
 
 type acpSession struct {
@@ -101,19 +205,22 @@ type acpSession struct {
 	sessionID  string
 	scratchDir string
 	createdAt  time.Time
-	lastUsedAt time.Time
-	turnCount  int
-	inFlight   bool
 
-	lastMsgCount  int
-	lastMsgDigest string
+	lastUsedAtUnix atomic.Int64
+	turnCount      atomic.Int64
+	inFlightFlag   atomic.Bool
+	closedFlag     atomic.Bool
+	nextID         atomic.Int64
 
-	mu           sync.Mutex
-	proc         acpProc
-	scanner      *bufio.Scanner
-	nextID       atomic.Int64
-	inFlightFlag atomic.Bool
-	closed       bool
+	metaMu          sync.Mutex
+	activeModel     string
+	availableModels []string
+	lastMsgCount    int
+	lastMsgDigest   string
+
+	ioMu   sync.Mutex
+	proc   acpProc
+	reader *bufio.Reader
 }
 
 type jsonRPCReq struct {
@@ -125,7 +232,7 @@ type jsonRPCReq struct {
 
 type jsonRPCMsg struct {
 	JSONRPC string          `json:"jsonrpc"`
-	ID      *int64          `json:"id,omitempty"`
+	ID      json.RawMessage `json:"id,omitempty"`
 	Method  string          `json:"method,omitempty"`
 	Params  json.RawMessage `json:"params,omitempty"`
 	Result  json.RawMessage `json:"result,omitempty"`
@@ -133,6 +240,84 @@ type jsonRPCMsg struct {
 		Code    int    `json:"code"`
 		Message string `json:"message"`
 	} `json:"error,omitempty"`
+}
+
+func (m jsonRPCMsg) hasID() bool {
+	s := strings.TrimSpace(string(m.ID))
+	return s != "" && s != "null"
+}
+
+func (m jsonRPCMsg) intID() (int64, bool) {
+	if !m.hasID() {
+		return 0, false
+	}
+	var id int64
+	if err := json.Unmarshal(m.ID, &id); err != nil {
+		return 0, false
+	}
+	return id, true
+}
+
+type jsonRPCError struct {
+	Method  string
+	Code    int
+	Message string
+}
+
+func (e *jsonRPCError) Error() string {
+	return fmt.Sprintf("ACP %s error (%d): %s", e.Method, e.Code, e.Message)
+}
+
+func (s *acpSession) touchUsed(now time.Time) {
+	s.lastUsedAtUnix.Store(now.UnixNano())
+}
+
+func (s *acpSession) lastUsedAt() time.Time {
+	ns := s.lastUsedAtUnix.Load()
+	if ns <= 0 {
+		return s.createdAt
+	}
+	return time.Unix(0, ns)
+}
+
+func (s *acpSession) stderrSuffix() string {
+	if sp, ok := s.proc.(acpStderrProc); ok {
+		if tail := sp.StderrTail(); tail != "" {
+			if len(tail) > 512 {
+				tail = tail[len(tail)-512:]
+			}
+			return " (stderr: " + tail + ")"
+		}
+	}
+	return ""
+}
+
+func (s *acpSession) readLineLocked() (string, error) {
+	if s.reader == nil {
+		return "", io.EOF
+	}
+	var buf []byte
+	for {
+		frag, err := s.reader.ReadSlice('\n')
+		if len(buf)+len(frag) > acpMaxLineBytes {
+			return "", fmt.Errorf("ACP response line exceeded %d bytes", acpMaxLineBytes)
+		}
+		buf = append(buf, frag...)
+		if err == nil {
+			return strings.TrimSpace(string(buf)), nil
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		if errors.Is(err, io.EOF) {
+			trimmed := strings.TrimSpace(string(buf))
+			if trimmed != "" {
+				return trimmed, nil
+			}
+			return "", io.EOF
+		}
+		return "", fmt.Errorf("ACP read error: %w%s", err, s.stderrSuffix())
+	}
 }
 
 func (s *acpSession) sendRawLocked(v any) error {
@@ -158,13 +343,44 @@ func (s *acpSession) sendLocked(method string, params any) (int64, error) {
 	return id, nil
 }
 
+func (s *acpSession) handleServerRequestLocked(msg jsonRPCMsg) bool {
+	if !msg.hasID() || strings.TrimSpace(msg.Method) == "" {
+		return false
+	}
+	if msg.Method == "session/request_permission" {
+		_ = s.sendRawLocked(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      msg.ID,
+			"result": map[string]any{
+				"outcome": map[string]any{"outcome": "cancelled"},
+			},
+		})
+		return true
+	}
+	_ = s.sendRawLocked(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      msg.ID,
+		"error": map[string]any{
+			"code":    -32601,
+			"message": "method not supported in gateway inference mode",
+		},
+	})
+	return true
+}
+
 func (s *acpSession) callLocked(method string, params any) (json.RawMessage, error) {
 	id, err := s.sendLocked(method, params)
 	if err != nil {
 		return nil, err
 	}
-	for s.scanner.Scan() {
-		line := strings.TrimSpace(s.scanner.Text())
+	for {
+		line, err := s.readLineLocked()
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil, fmt.Errorf("ACP %s unexpected EOF%s", method, s.stderrSuffix())
+			}
+			return nil, err
+		}
 		if line == "" {
 			continue
 		}
@@ -172,20 +388,96 @@ func (s *acpSession) callLocked(method string, params any) (json.RawMessage, err
 		if err := json.Unmarshal([]byte(line), &msg); err != nil {
 			continue
 		}
-		if msg.ID != nil && *msg.ID == id {
+		if s.handleServerRequestLocked(msg) {
+			continue
+		}
+		if respID, ok := msg.intID(); ok && respID == id {
 			if msg.Error != nil {
-				return nil, fmt.Errorf("ACP %s error (%d): %s", method, msg.Error.Code, msg.Error.Message)
+				return nil, &jsonRPCError{Method: method, Code: msg.Error.Code, Message: msg.Error.Message}
 			}
 			return msg.Result, nil
 		}
 	}
-	if err := s.scanner.Err(); err != nil {
-		return nil, fmt.Errorf("ACP read error: %w", err)
-	}
-	return nil, io.EOF
 }
 
-func (s *acpSession) initializeLocked() error {
+type acpConfigOption struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	CurrentValue string `json:"currentValue"`
+	Options      []struct {
+		Value string `json:"value"`
+		Name  string `json:"name"`
+	} `json:"options"`
+}
+
+type acpSessionNewResult struct {
+	SessionID string `json:"sessionId"`
+	Models    *struct {
+		CurrentModelID  string `json:"currentModelId"`
+		AvailableModels []struct {
+			ModelID string `json:"modelId"`
+			Name    string `json:"name"`
+		} `json:"availableModels"`
+	} `json:"models"`
+	ConfigOptions []acpConfigOption `json:"configOptions"`
+}
+
+func extractModelConfigOption(opts []acpConfigOption) (hasModelOpt bool, currentVal string, choices []string) {
+	for _, opt := range opts {
+		if strings.EqualFold(strings.TrimSpace(opt.ID), "model") {
+			hasModelOpt = true
+			currentVal = strings.TrimSpace(opt.CurrentValue)
+			for _, ch := range opt.Options {
+				if v := strings.TrimSpace(ch.Value); v != "" {
+					choices = append(choices, v)
+				}
+			}
+			return
+		}
+	}
+	return false, "", nil
+}
+
+func resolveRequestedACPModel(requested string, available []string) string {
+	req := strings.TrimSpace(requested)
+	if req == "" || len(available) == 0 {
+		return req
+	}
+	for _, avail := range available {
+		if strings.EqualFold(avail, req) {
+			return avail
+		}
+	}
+	// Support un-tiered aliases (e.g. "gemini-4-neon" -> "gemini-4-neon-medium" / "-high")
+	// only when the exact base name isn't present in availableModels.
+	lowerReq := strings.ToLower(req)
+	for _, suffix := range []string{"-medium", "-high", "-low", "-xhigh"} {
+		candidate := lowerReq + suffix
+		for _, avail := range available {
+			if strings.EqualFold(avail, candidate) {
+				return avail
+			}
+		}
+	}
+	return req
+}
+
+func (s *acpSession) initializeLocked(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-ctx.Done():
+			if s.proc != nil {
+				_ = s.proc.Close()
+			}
+		case <-done:
+		}
+	}()
+
 	if _, err := s.callLocked("initialize", map[string]any{
 		"protocolVersion":    1,
 		"clientCapabilities": map[string]any{},
@@ -203,21 +495,133 @@ func (s *acpSession) initializeLocked() error {
 	if err != nil {
 		return err
 	}
-	var parsed struct {
-		SessionID string `json:"sessionId"`
-	}
+	var parsed acpSessionNewResult
 	if err := json.Unmarshal(res, &parsed); err != nil || strings.TrimSpace(parsed.SessionID) == "" {
 		return fmt.Errorf("ACP session/new missing sessionId")
 	}
 	s.sessionID = parsed.SessionID
-	if s.model != "" {
-		// Best-effort model selection; older ACP builds may omit session/set_model.
-		_, _ = s.callLocked("session/set_model", map[string]any{
-			"sessionId": s.sessionID,
-			"modelId":   s.model,
-		})
+
+	var available []string
+	seen := map[string]bool{}
+	addAvail := func(id string) {
+		id = strings.TrimSpace(id)
+		if id != "" && !seen[id] {
+			seen[id] = true
+			available = append(available, id)
+		}
 	}
+	hasModelConfig, currentModel, optChoices := extractModelConfigOption(parsed.ConfigOptions)
+	for _, ch := range optChoices {
+		addAvail(ch)
+	}
+	if parsed.Models != nil {
+		if currentModel == "" {
+			currentModel = strings.TrimSpace(parsed.Models.CurrentModelID)
+		}
+		for _, m := range parsed.Models.AvailableModels {
+			addAvail(m.ModelID)
+		}
+	}
+
+	s.metaMu.Lock()
+	s.availableModels = available
+	s.activeModel = currentModel
+	s.metaMu.Unlock()
+
+	if s.model == "" {
+		return nil
+	}
+
+	targetModel := resolveRequestedACPModel(s.model, available)
+	if len(available) > 0 {
+		found := false
+		for _, m := range available {
+			if strings.EqualFold(m, targetModel) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return &ACPInvalidModelError{
+				Requested: s.model,
+				Message:   fmt.Sprintf("desteklenen modeller: %s", strings.Join(available, ", ")),
+			}
+		}
+	}
+
+	setViaConfigOption := func() (string, error) {
+		optRes, optErr := s.callLocked("session/set_config_option", map[string]any{
+			"sessionId": s.sessionID,
+			"configId":  "model",
+			"value":     targetModel,
+		})
+		if optErr != nil {
+			return "", optErr
+		}
+		var updated struct {
+			ConfigOptions []acpConfigOption `json:"configOptions"`
+		}
+		if json.Unmarshal(optRes, &updated) == nil {
+			if _, val, _ := extractModelConfigOption(updated.ConfigOptions); val != "" {
+				return val, nil
+			}
+		}
+		return targetModel, nil
+	}
+
+	var activeAfterSet string
+	if hasModelConfig {
+		val, setErr := setViaConfigOption()
+		if setErr != nil {
+			return &ACPInvalidModelError{Requested: s.model, Message: setErr.Error()}
+		}
+		activeAfterSet = val
+	} else {
+		// Try stable ACP session/set_config_option first; fall back to legacy session/set_model
+		// ONLY when the server reports method not found (-32601).
+		val, setErr := setViaConfigOption()
+		if setErr == nil {
+			activeAfterSet = val
+		} else {
+			var rpcErr *jsonRPCError
+			if errors.As(setErr, &rpcErr) && rpcErr.Code == -32601 {
+				if _, legErr := s.callLocked("session/set_model", map[string]any{
+					"sessionId": s.sessionID,
+					"modelId":   targetModel,
+				}); legErr != nil {
+					return &ACPInvalidModelError{Requested: s.model, Message: legErr.Error()}
+				}
+				activeAfterSet = targetModel
+			} else {
+				return &ACPInvalidModelError{Requested: s.model, Message: setErr.Error()}
+			}
+		}
+	}
+
+	if activeAfterSet != "" && !strings.EqualFold(activeAfterSet, targetModel) {
+		return &ACPInvalidModelError{
+			Requested: targetModel,
+			Actual:    activeAfterSet,
+		}
+	}
+	if activeAfterSet == "" {
+		activeAfterSet = targetModel
+	}
+
+	s.metaMu.Lock()
+	s.activeModel = activeAfterSet
+	s.metaMu.Unlock()
 	return nil
+}
+
+func (s *acpSession) currentActiveModel() string {
+	s.metaMu.Lock()
+	m := s.activeModel
+	s.metaMu.Unlock()
+	if m != "" {
+		return m
+	}
+	return s.model
 }
 
 // promptStream sends promptText to the ACP session and invokes onChunk(kind, text)
@@ -226,21 +630,19 @@ func (s *acpSession) promptStream(ctx context.Context, promptText string, onChun
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
+	s.ioMu.Lock()
+	defer s.ioMu.Unlock()
+	if s.closedFlag.Load() {
 		return "", fmt.Errorf("ACP session closed")
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	s.inFlight = true
 	s.inFlightFlag.Store(true)
-	s.lastUsedAt = time.Now()
+	s.touchUsed(time.Now())
 	defer func() {
-		s.inFlight = false
 		s.inFlightFlag.Store(false)
-		s.lastUsedAt = time.Now()
+		s.touchUsed(time.Now())
 	}()
 
 	doneCh := make(chan struct{})
@@ -248,8 +650,16 @@ func (s *acpSession) promptStream(ctx context.Context, promptText string, onChun
 	go func() {
 		select {
 		case <-ctx.Done():
-			// Unblock s.scanner.Scan() immediately if the client/proxy cancels the turn.
+			// Best-effort JSON-RPC cancel notification before tearing down proc to unblock readLineLocked.
 			if s.proc != nil {
+				if b, mErr := json.Marshal(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/cancel",
+					"params":  map[string]any{"sessionId": s.sessionID},
+				}); mErr == nil {
+					_, _ = s.proc.Stdin().Write(append(b, '\n'))
+				}
+				s.closedFlag.Store(true)
 				_ = s.proc.Close()
 			}
 		case <-doneCh:
@@ -267,8 +677,18 @@ func (s *acpSession) promptStream(ctx context.Context, promptText string, onChun
 	}
 
 	stopReason := "stop"
-	for s.scanner.Scan() {
-		line := strings.TrimSpace(s.scanner.Text())
+	for {
+		line, rErr := s.readLineLocked()
+		if rErr != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				s.closedFlag.Store(true)
+				return "", ctxErr
+			}
+			if errors.Is(rErr, io.EOF) {
+				return "", fmt.Errorf("%w%s", io.EOF, s.stderrSuffix())
+			}
+			return "", rErr
+		}
 		if line == "" {
 			continue
 		}
@@ -276,26 +696,7 @@ func (s *acpSession) promptStream(ctx context.Context, promptText string, onChun
 		if err := json.Unmarshal([]byte(line), &msg); err != nil {
 			continue
 		}
-		// Reply to any server-to-client JSON-RPC request so agy acp never deadlocks waiting on us.
-		if msg.ID != nil && msg.Method != "" {
-			if msg.Method == "session/request_permission" {
-				_ = s.sendRawLocked(map[string]any{
-					"jsonrpc": "2.0",
-					"id":      *msg.ID,
-					"result": map[string]any{
-						"outcome": map[string]any{"outcome": "cancelled"},
-					},
-				})
-			} else {
-				_ = s.sendRawLocked(map[string]any{
-					"jsonrpc": "2.0",
-					"id":      *msg.ID,
-					"error": map[string]any{
-						"code":    -32601,
-						"message": "method not supported in gateway inference mode",
-					},
-				})
-			}
+		if s.handleServerRequestLocked(msg) {
 			continue
 		}
 		if msg.Method == "session/update" && len(msg.Params) > 0 {
@@ -322,7 +723,7 @@ func (s *acpSession) promptStream(ctx context.Context, promptText string, onChun
 			}
 			continue
 		}
-		if msg.ID != nil && *msg.ID == id {
+		if respID, ok := msg.intID(); ok && respID == id {
 			if msg.Error != nil {
 				return "", fmt.Errorf("ACP prompt error (%d): %s", msg.Error.Code, msg.Error.Message)
 			}
@@ -336,27 +737,16 @@ func (s *acpSession) promptStream(ctx context.Context, promptText string, onChun
 					stopReason = "stop"
 				}
 			}
-			s.turnCount++
+			s.turnCount.Add(1)
 			return stopReason, nil
 		}
 	}
-	if err := ctx.Err(); err != nil {
-		s.closed = true
-		return "", err
-	}
-	if err := s.scanner.Err(); err != nil {
-		return "", fmt.Errorf("ACP stream read error: %w", err)
-	}
-	return "", io.EOF
 }
 
 func (s *acpSession) close() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
+	if s.closedFlag.Swap(true) {
 		return
 	}
-	s.closed = true
 	if s.proc != nil {
 		_ = s.proc.Close()
 	}
@@ -366,9 +756,17 @@ func (s *acpSession) close() {
 type ACPPool struct {
 	mu       sync.Mutex
 	sessions map[string]*acpSession
+	spawning int
 	idleTTL  time.Duration
 	maxSize  int
 	seq      atomic.Int64
+
+	stopOnce sync.Once
+	stopCh   chan struct{}
+
+	modelCacheMu   sync.Mutex
+	cachedModels   []string
+	cachedModelsAt time.Time
 }
 
 var (
@@ -392,40 +790,101 @@ func NewACPPool(idleTTL time.Duration, maxSize int) *ACPPool {
 	if maxSize <= 0 {
 		maxSize = defaultACPMaxPool
 	}
-	return &ACPPool{
+	p := &ACPPool{
 		sessions: map[string]*acpSession{},
 		idleTTL:  idleTTL,
 		maxSize:  maxSize,
+		stopCh:   make(chan struct{}),
+	}
+	go p.reapLoop()
+	return p
+}
+
+func (p *ACPPool) reapLoop() {
+	interval := time.Minute
+	if p.idleTTL < interval {
+		interval = p.idleTTL / 2
+		if interval < 250*time.Millisecond {
+			interval = 250 * time.Millisecond
+		}
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-p.stopCh:
+			return
+		case now := <-ticker.C:
+			p.mu.Lock()
+			expired := p.evictExpiredLocked(now)
+			p.mu.Unlock()
+			for _, s := range expired {
+				s.close()
+			}
+		}
 	}
 }
 
 // Acquire returns an existing matching ACP session or spawns a new isolated agy acp process.
-func (p *ACPPool) Acquire(key, model string) (*acpSession, bool, error) {
+func (p *ACPPool) Acquire(ctx context.Context, key, model string) (*acpSession, bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
+
+	var toClose []*acpSession
 	p.mu.Lock()
-	p.evictExpiredLocked(time.Now())
+	toClose = append(toClose, p.evictExpiredLocked(time.Now())...)
 	if existing, ok := p.sessions[key]; ok {
-		if !existing.inFlightFlag.Load() {
-			existing.mu.Lock()
-			closed := existing.closed
-			existing.mu.Unlock()
-			if !closed {
-				p.mu.Unlock()
-				return existing, true, nil
-			}
+		if existing.closedFlag.Load() {
 			delete(p.sessions, key)
+			toClose = append(toClose, existing)
+		} else if existing.inFlightFlag.CompareAndSwap(false, true) {
+			// Reserve this idle session until the caller runs promptStream (or releases if unused).
+			existing.inFlightFlag.Store(false)
+			p.mu.Unlock()
+			for _, s := range toClose {
+				s.close()
+			}
+			return existing, true, nil
 		}
+		// Existing session for key is currently inFlight; fall through to spawn a parallel one.
 	}
-	if len(p.sessions) >= p.maxSize {
-		p.evictOldestIdleLocked()
+
+	for len(p.sessions)+p.spawning >= p.maxSize {
+		evicted := p.evictOldestIdleLocked()
+		if evicted == nil {
+			p.mu.Unlock()
+			for _, s := range toClose {
+				s.close()
+			}
+			return nil, false, fmt.Errorf("ACP havuzu dolu (maksimum %d eşzamanlı oturum)", p.maxSize)
+		}
+		toClose = append(toClose, evicted)
 	}
+	p.spawning++
 	p.mu.Unlock()
+
+	for _, s := range toClose {
+		s.close()
+	}
+
+	releaseSpawnSlot := func() {
+		p.mu.Lock()
+		if p.spawning > 0 {
+			p.spawning--
+		}
+		p.mu.Unlock()
+	}
 
 	proc, scratchDir, err := acpSpawnFunc(context.Background())
 	if err != nil {
+		releaseSpawnSlot()
 		return nil, false, err
 	}
-	sc := bufio.NewScanner(proc.Stdout())
-	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	reader := bufio.NewReaderSize(proc.Stdout(), 64*1024)
 
 	now := time.Now()
 	sess := &acpSession{
@@ -434,25 +893,78 @@ func (p *ACPPool) Acquire(key, model string) (*acpSession, bool, error) {
 		model:      model,
 		scratchDir: scratchDir,
 		createdAt:  now,
-		lastUsedAt: now,
 		proc:       proc,
-		scanner:    sc,
+		reader:     reader,
 	}
-	sess.mu.Lock()
-	initErr := sess.initializeLocked()
-	sess.mu.Unlock()
+	sess.touchUsed(now)
+
+	initCtx, cancel := context.WithTimeout(ctx, acpInitTimeout)
+	sess.ioMu.Lock()
+	initErr := sess.initializeLocked(initCtx)
+	sess.ioMu.Unlock()
+	cancel()
+
 	if initErr != nil {
+		releaseSpawnSlot()
 		sess.close()
 		return nil, false, initErr
 	}
 
-	p.mu.Lock()
-	if old, exists := p.sessions[key]; exists {
-		old.close()
+	sess.metaMu.Lock()
+	avail := append([]string(nil), sess.availableModels...)
+	sess.metaMu.Unlock()
+	if len(avail) > 0 {
+		p.modelCacheMu.Lock()
+		p.cachedModels = avail
+		p.cachedModelsAt = time.Now()
+		p.modelCacheMu.Unlock()
 	}
-	p.sessions[key] = sess
+
+	var replaced *acpSession
+	p.mu.Lock()
+	if p.spawning > 0 {
+		p.spawning--
+	}
+	if old, exists := p.sessions[key]; exists && !old.inFlightFlag.Load() {
+		replaced = old
+	}
+	if _, exists := p.sessions[key]; !exists || replaced != nil {
+		p.sessions[key] = sess
+	} else {
+		// Parallel session while key is busy; store under unique runtime ID so TTL/CloseAll still tracks it.
+		p.sessions[key+"#"+sess.id] = sess
+	}
 	p.mu.Unlock()
+	if replaced != nil {
+		replaced.close()
+	}
 	return sess, false, nil
+}
+
+// ProbeModels returns cached live availableModels from recent ACP sessions (or probes once with short timeout).
+func (p *ACPPool) ProbeModels(ctx context.Context) []string {
+	p.modelCacheMu.Lock()
+	if len(p.cachedModels) > 0 && time.Since(p.cachedModelsAt) < 10*time.Minute {
+		out := append([]string(nil), p.cachedModels...)
+		p.modelCacheMu.Unlock()
+		return out
+	}
+	p.modelCacheMu.Unlock()
+
+	if process.FindAgyExecutable() == "" {
+		return nil
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	sess, _, err := p.Acquire(probeCtx, "__probe_models__", "")
+	if err != nil {
+		return nil
+	}
+	sess.metaMu.Lock()
+	out := append([]string(nil), sess.availableModels...)
+	sess.metaMu.Unlock()
+	p.Drop("__probe_models__")
+	return out
 }
 
 // Drop closes and removes a session by key (e.g. after a broken pipe or diverged history).
@@ -501,57 +1013,67 @@ func (p *ACPPool) CloseAll() {
 	}
 }
 
-// ListSessions returns snapshots of all currently pooled ACP sessions.
+// Shutdown stops the background TTL reaper and terminates all ACP worker processes.
+func (p *ACPPool) Shutdown() {
+	p.stopOnce.Do(func() {
+		close(p.stopCh)
+	})
+	p.CloseAll()
+}
+
+// ListSessions returns snapshots of all currently pooled ACP sessions without blocking on I/O turns.
 func (p *ACPPool) ListSessions() []ACPSessionSnapshot {
 	p.mu.Lock()
-	p.evictExpiredLocked(time.Now())
+	expired := p.evictExpiredLocked(time.Now())
 	out := make([]ACPSessionSnapshot, 0, len(p.sessions))
 	for _, s := range p.sessions {
-		s.mu.Lock()
 		out = append(out, ACPSessionSnapshot{
-			ID:         s.id,
-			Model:      s.model,
-			CreatedAt:  s.createdAt.UTC().Format(time.RFC3339),
-			LastUsedAt: s.lastUsedAt.UTC().Format(time.RFC3339),
-			TurnCount:  s.turnCount,
-			InFlight:   s.inFlight,
+			ID:          s.id,
+			Model:       s.model,
+			ActiveModel: s.currentActiveModel(),
+			CreatedAt:   s.createdAt.UTC().Format(time.RFC3339),
+			LastUsedAt:  s.lastUsedAt().UTC().Format(time.RFC3339),
+			TurnCount:   int(s.turnCount.Load()),
+			InFlight:    s.inFlightFlag.Load(),
 		})
-		s.mu.Unlock()
 	}
 	p.mu.Unlock()
+	for _, s := range expired {
+		s.close()
+	}
 	return out
 }
 
-func (p *ACPPool) evictExpiredLocked(now time.Time) {
+func (p *ACPPool) evictExpiredLocked(now time.Time) []*acpSession {
+	var expired []*acpSession
 	for k, s := range p.sessions {
-		s.mu.Lock()
-		expired := !s.inFlight && now.Sub(s.lastUsedAt) > p.idleTTL
-		s.mu.Unlock()
-		if expired {
+		if !s.inFlightFlag.Load() && now.Sub(s.lastUsedAt()) > p.idleTTL {
 			delete(p.sessions, k)
-			go s.close()
+			expired = append(expired, s)
 		}
 	}
+	return expired
 }
 
-func (p *ACPPool) evictOldestIdleLocked() {
+func (p *ACPPool) evictOldestIdleLocked() *acpSession {
 	var oldestKey string
 	var oldestTime time.Time
 	for k, s := range p.sessions {
-		s.mu.Lock()
-		idle := !s.inFlight
-		lu := s.lastUsedAt
-		s.mu.Unlock()
-		if idle && (oldestKey == "" || lu.Before(oldestTime)) {
+		if s.inFlightFlag.Load() {
+			continue
+		}
+		lu := s.lastUsedAt()
+		if oldestKey == "" || lu.Before(oldestTime) {
 			oldestKey = k
 			oldestTime = lu
 		}
 	}
-	if oldestKey != "" {
-		s := p.sessions[oldestKey]
-		delete(p.sessions, oldestKey)
-		go s.close()
+	if oldestKey == "" {
+		return nil
 	}
+	s := p.sessions[oldestKey]
+	delete(p.sessions, oldestKey)
+	return s
 }
 
 func hashStrings(parts ...string) string {
