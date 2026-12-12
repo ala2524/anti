@@ -97,6 +97,9 @@ type chatMsgLite struct {
 }
 
 func flattenMsgContent(v any) string {
+	if v == nil {
+		return ""
+	}
 	switch c := v.(type) {
 	case string:
 		return c
@@ -181,6 +184,11 @@ func buildACPSessionKeyAndDelta(msgs []chatMsgLite, model string) (sessionKey st
 }
 
 func formatDeltaPrompt(msgs []chatMsgLite, startIdx int) string {
+	// Skip leading assistant replies right after prevCount because the ACP session
+	// already retains its own generated assistant turns in conversation memory.
+	for startIdx < len(msgs) && strings.EqualFold(strings.TrimSpace(msgs[startIdx].Role), "assistant") {
+		startIdx++
+	}
 	var parts []string
 	for i := startIdx; i < len(msgs); i++ {
 		txt := strings.TrimSpace(flattenMsgContent(msgs[i].Content))
@@ -337,6 +345,13 @@ func (a *AntigravityACPAdapter) execute(ctx context.Context, _ *db.ProviderConne
 					return nil, mapACPErrorToUpstream(err)
 				}
 			}
+		} else if prevCount > 0 && len(msgs) <= prevCount {
+			// Conversation rewound/retried; reset into a clean ACP session.
+			pool.Drop(sessionKey)
+			sess, _, err = pool.Acquire(ctx, sessionKey, model)
+			if err != nil {
+				return nil, mapACPErrorToUpstream(err)
+			}
 		}
 	}
 
@@ -348,6 +363,9 @@ func (a *AntigravityACPAdapter) execute(ctx context.Context, _ *db.ProviderConne
 	if stream {
 		pr, pw := io.Pipe()
 		reqID := fmt.Sprintf("chatcmpl-acp-%d", time.Now().UnixNano())
+		if isResponses {
+			reqID = fmt.Sprintf("resp_acp_%d", time.Now().UnixNano())
+		}
 		firstEventCh := make(chan error, 1)
 		var firstOnce sync.Once
 		signalReady := func(err error) {
@@ -358,9 +376,41 @@ func (a *AntigravityACPAdapter) execute(ctx context.Context, _ *db.ProviderConne
 		go func() {
 			defer pw.Close()
 			var outChars int
+			var respCreatedSent bool
+			var respTextBuf strings.Builder
 			emitChunk := func(kind, text string) {
 				outChars += len(text)
 				signalReady(nil)
+				if isResponses {
+					if !respCreatedSent {
+						respCreatedSent = true
+						createdEv := map[string]any{
+							"type": "response.created",
+							"response": map[string]any{
+								"id":     reqID,
+								"object": "response",
+								"model":  model,
+								"status": "in_progress",
+							},
+						}
+						if b, mErr := json.Marshal(createdEv); mErr == nil {
+							_, _ = fmt.Fprintf(pw, "event: response.created\ndata: %s\n\n", string(b))
+						}
+					}
+					if kind == "thinking" {
+						ev := map[string]any{"type": "response.reasoning_summary_text.delta", "delta": text}
+						if b, mErr := json.Marshal(ev); mErr == nil {
+							_, _ = fmt.Fprintf(pw, "event: response.reasoning_summary_text.delta\ndata: %s\n\n", string(b))
+						}
+					} else {
+						respTextBuf.WriteString(text)
+						ev := map[string]any{"type": "response.output_text.delta", "delta": text}
+						if b, mErr := json.Marshal(ev); mErr == nil {
+							_, _ = fmt.Fprintf(pw, "event: response.output_text.delta\ndata: %s\n\n", string(b))
+						}
+					}
+					return
+				}
 				delta := map[string]any{}
 				if kind == "thinking" {
 					delta["reasoning_content"] = text
@@ -416,6 +466,50 @@ func (a *AntigravityACPAdapter) execute(ctx context.Context, _ *db.ProviderConne
 			estCompTokens := outChars / 4
 			if estCompTokens < 1 && outChars > 0 {
 				estCompTokens = 1
+			}
+			if isResponses {
+				if !respCreatedSent {
+					createdEv := map[string]any{
+						"type": "response.created",
+						"response": map[string]any{
+							"id":     reqID,
+							"object": "response",
+							"model":  model,
+							"status": "in_progress",
+						},
+					}
+					if b, mErr := json.Marshal(createdEv); mErr == nil {
+						_, _ = fmt.Fprintf(pw, "event: response.created\ndata: %s\n\n", string(b))
+					}
+				}
+				compEv := map[string]any{
+					"type": "response.completed",
+					"response": map[string]any{
+						"id":     reqID,
+						"object": "response",
+						"model":  model,
+						"status": "completed",
+						"output": []map[string]any{
+							{
+								"type": "message",
+								"role": "assistant",
+								"content": []map[string]any{
+									{"type": "output_text", "text": respTextBuf.String()},
+								},
+							},
+						},
+						"usage": map[string]any{
+							"input_tokens":  estPromptTokens,
+							"output_tokens": estCompTokens,
+							"total_tokens":  estPromptTokens + estCompTokens,
+						},
+					},
+				}
+				if b, mErr := json.Marshal(compEv); mErr == nil {
+					_, _ = fmt.Fprintf(pw, "event: response.completed\ndata: %s\n\n", string(b))
+				}
+				_, _ = io.WriteString(pw, "data: [DONE]\n\n")
+				return
 			}
 			finalChunk := map[string]any{
 				"id":      reqID,

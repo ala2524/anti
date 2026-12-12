@@ -119,7 +119,7 @@ func DetectRequestIntent(rawBody []byte) string {
 	if effort == "" && payload.Reasoning != nil {
 		effort = strings.ToLower(strings.TrimSpace(payload.Reasoning.Effort))
 	}
-	if effort == "high" || effort == "max" || effort == "ultra" {
+	if effort == "high" || effort == "xhigh" || effort == "max" || effort == "ultra" {
 		planScore += 2
 	} else if effort == "low" || effort == "minimal" {
 		fastScore += 2
@@ -128,7 +128,11 @@ func DetectRequestIntent(rawBody []byte) string {
 	if hasTools || hasCodeBlocks {
 		codeScore += 2
 	}
-	if len(fullStr) < 300 && !hasTools && !hasCodeBlocks && planScore == 0 && debugScore == 0 && codeScore == 0 {
+	userLen := len(strings.TrimSpace(lastUserText))
+	if userLen == 0 {
+		userLen = len(strings.TrimSpace(fullStr))
+	}
+	if userLen < 300 && !hasTools && !hasCodeBlocks && planScore == 0 && debugScore == 0 && codeScore == 0 {
 		fastScore += 3
 	}
 
@@ -287,93 +291,106 @@ func extractTextAny(v any) string {
 // 1. Ranks primary-provider steps automatically by official model price tier (light -> balanced -> flagship).
 // 2. Scores incoming request complexity and applies quota-aware downshift when active workspace quota is low (<40% / <25%).
 // 3. Places the ideal tier step first, followed by remaining primary-provider steps and cross-provider fallbacks.
+type scoredComboStep struct {
+	step  db.ComboStep
+	price float64
+	orig  int
+}
+
 func OrderComboStepsForSmartOrchestration(steps []db.ComboStep, rawBody []byte, conns []db.ProviderConnection, key *db.APIKeyRecord) []db.ComboStep {
 	if len(steps) <= 1 {
 		return steps
 	}
 
 	primaryProv := strings.ToLower(strings.TrimSpace(steps[0].ProviderID))
-	type scoredStep struct {
-		step  db.ComboStep
-		price float64
-		orig  int
-	}
 
-	var primary []scoredStep
+	var all []scoredComboStep
+	var primary []scoredComboStep
 	var fallbacks []db.ComboStep
 	for idx, st := range steps {
+		p := provider.LookupModelPricing(st.ProviderID, st.Model)
+		sc := scoredComboStep{
+			step:  st,
+			price: p.OutputPerMillion*1000 + p.InputPerMillion,
+			orig:  idx,
+		}
+		all = append(all, sc)
 		if strings.EqualFold(st.ProviderID, primaryProv) {
-			p := provider.LookupModelPricing(st.ProviderID, st.Model)
-			primary = append(primary, scoredStep{
-				step:  st,
-				price: p.OutputPerMillion*1000 + p.InputPerMillion,
-				orig:  idx,
-			})
+			primary = append(primary, sc)
 		} else {
 			fallbacks = append(fallbacks, st)
 		}
 	}
 
-	if len(primary) <= 1 {
-		return steps
+	// Single-primary-step combos represent multi-provider pools (e.g. antigravity + codex):
+	// orchestrate across the full pool rather than pinning blindly to steps[0].
+	multiProviderPool := len(primary) <= 1
+	pool := primary
+	if multiProviderPool {
+		pool = all
 	}
 
-	// Sort primary-provider steps ascending by cost tier: index 0 = lightest, index len-1 = flagship.
-	sort.SliceStable(primary, func(i, j int) bool {
-		if primary[i].price != primary[j].price {
-			return primary[i].price < primary[j].price
+	// Sort candidate pool ascending by cost tier: index 0 = lightest, index len-1 = flagship.
+	sort.SliceStable(pool, func(i, j int) bool {
+		if pool[i].price != pool[j].price {
+			return pool[i].price < pool[j].price
 		}
-		return primary[i].orig < primary[j].orig
+		return pool[i].orig < pool[j].orig
 	})
 
-	// 1. Check for explicit user-configured step roles (plan / code / debug / fast).
 	detectedRole := DetectRequestIntent(rawBody)
 	remQuota, hasQuota := bestRemainingQuotaForProvider(primaryProv, conns, key)
-	// If quota is critically low (<25%), gently prefer "fast" role if configured.
+	if !hasQuota && multiProviderPool {
+		for _, st := range steps {
+			if q, ok := bestRemainingQuotaForProvider(st.ProviderID, conns, key); ok {
+				if !hasQuota || q > remQuota {
+					remQuota = q
+					hasQuota = true
+				}
+			}
+		}
+	}
+
+	// 1. Check explicit user-configured step roles (prefer primary provider pool first, then cross-provider steps).
 	effectiveRole := detectedRole
 	if hasQuota && remQuota < 25 {
 		effectiveRole = "fast"
 	}
 
-	chosenIdx := -1
-	for i, ps := range primary {
-		if strings.EqualFold(ps.step.Role, effectiveRole) {
-			chosenIdx = i
-			break
-		}
+	if chosenStep, ok := matchRoleInSteps(pool, effectiveRole, detectedRole); ok {
+		return reorderWithChosen(steps, chosenStep)
 	}
-	if chosenIdx < 0 && effectiveRole != detectedRole {
-		for i, ps := range primary {
-			if strings.EqualFold(ps.step.Role, detectedRole) {
-				chosenIdx = i
-				break
-			}
+	if !multiProviderPool {
+		if chosenStep, ok := matchRoleInAllSteps(steps, effectiveRole, detectedRole); ok {
+			return reorderWithChosen(steps, chosenStep)
 		}
 	}
 
 	// 2. Fallback to automatic complexity + quota-aware tiering when no explicit role matched.
-	if chosenIdx < 0 {
-		targetTier := ScoreRequestComplexity(rawBody)
-		if hasQuota {
-			if remQuota < 25 {
-				targetTier = tierLight
-			} else if remQuota < 40 && targetTier == tierHeavy {
-				targetTier = tierBalanced
-			}
+	targetTier := ScoreRequestComplexity(rawBody)
+	if hasQuota {
+		if remQuota < 25 {
+			targetTier = tierLight
+		} else if remQuota < 40 && targetTier == tierHeavy {
+			targetTier = tierBalanced
 		}
-		switch targetTier {
-		case tierLight:
-			chosenIdx = 0
-		case tierHeavy:
-			chosenIdx = len(primary) - 1
-		default:
-			chosenIdx = len(primary) / 2
-		}
+	}
+	var chosenIdx int
+	switch targetTier {
+	case tierLight:
+		chosenIdx = 0
+	case tierHeavy:
+		chosenIdx = len(pool) - 1
+	default:
+		chosenIdx = len(pool) / 2
+	}
+
+	if multiProviderPool {
+		return reorderWithChosen(steps, pool[chosenIdx].step)
 	}
 
 	out := make([]db.ComboStep, 0, len(steps))
 	out = append(out, primary[chosenIdx].step)
-	// Add remaining primary steps ordered by proximity to chosenIdx, then cross-provider fallbacks.
 	for offset := 1; offset < len(primary); offset++ {
 		if chosenIdx-offset >= 0 {
 			out = append(out, primary[chosenIdx-offset].step)
@@ -383,6 +400,52 @@ func OrderComboStepsForSmartOrchestration(steps []db.ComboStep, rawBody []byte, 
 		}
 	}
 	out = append(out, fallbacks...)
+	return out
+}
+
+func matchRoleInSteps(pool []scoredComboStep, effectiveRole, detectedRole string) (db.ComboStep, bool) {
+	for _, ps := range pool {
+		if strings.EqualFold(ps.step.Role, effectiveRole) {
+			return ps.step, true
+		}
+	}
+	if effectiveRole != detectedRole {
+		for _, ps := range pool {
+			if strings.EqualFold(ps.step.Role, detectedRole) {
+				return ps.step, true
+			}
+		}
+	}
+	return db.ComboStep{}, false
+}
+
+func matchRoleInAllSteps(steps []db.ComboStep, effectiveRole, detectedRole string) (db.ComboStep, bool) {
+	for _, st := range steps {
+		if strings.EqualFold(st.Role, effectiveRole) {
+			return st, true
+		}
+	}
+	if effectiveRole != detectedRole {
+		for _, st := range steps {
+			if strings.EqualFold(st.Role, detectedRole) {
+				return st, true
+			}
+		}
+	}
+	return db.ComboStep{}, false
+}
+
+func reorderWithChosen(origSteps []db.ComboStep, chosen db.ComboStep) []db.ComboStep {
+	out := make([]db.ComboStep, 0, len(origSteps))
+	out = append(out, chosen)
+	for _, st := range origSteps {
+		if st.ProviderID == chosen.ProviderID && st.Model == chosen.Model && st.ConnectionID == chosen.ConnectionID && st.Role == chosen.Role {
+			// Skip only the first matching occurrence of chosen.
+			chosen.Model = "\x00__used__"
+			continue
+		}
+		out = append(out, st)
+	}
 	return out
 }
 

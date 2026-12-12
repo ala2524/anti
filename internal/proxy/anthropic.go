@@ -3,12 +3,14 @@ package proxy
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/ala2524/anti/internal/apikey"
 	"github.com/ala2524/anti/internal/provider"
 )
 
@@ -71,8 +73,13 @@ func (m *Manager) handleAnthropicCountTokens(w http.ResponseWriter, r *http.Requ
 		writeAnthropicPolicyOrRouterError(w, err)
 		return
 	}
-	rawBody, err := io.ReadAll(io.LimitReader(r.Body, maxProxyReqBytes))
+	rawBody, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxProxyReqBytes))
 	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeAnthropicError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "request body exceeds 16 MiB limit")
+			return
+		}
 		writeAnthropicError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
 	}
@@ -132,8 +139,19 @@ func extractToolResultText(raw json.RawMessage) string {
 	if json.Unmarshal(raw, &blocks) == nil {
 		var parts []string
 		for _, b := range blocks {
-			if b.Text != "" {
+			switch {
+			case b.Text != "":
 				parts = append(parts, b.Text)
+			case b.Type == "image" && b.Source != nil:
+				if b.Source.URL != "" {
+					parts = append(parts, "[image: "+b.Source.URL+"]")
+				} else {
+					parts = append(parts, "[image]")
+				}
+			case len(b.Content) > 0:
+				if nested := extractToolResultText(b.Content); nested != "" {
+					parts = append(parts, nested)
+				}
 			}
 		}
 		return strings.Join(parts, "\n")
@@ -323,12 +341,26 @@ func translateAnthropicToOpenAIChat(raw []byte) ([]byte, string, bool, error) {
 		}
 		payload["tools"] = tools
 	}
+	if req.Thinking != nil && strings.EqualFold(strings.TrimSpace(req.Thinking.Type), "enabled") {
+		effort := "medium"
+		switch {
+		case req.Thinking.BudgetTokens >= 16000:
+			effort = "high"
+		case req.Thinking.BudgetTokens > 0 && req.Thinking.BudgetTokens < 4000:
+			effort = "low"
+		}
+		payload["reasoning_effort"] = effort
+	}
 	if len(req.ToolChoice) > 0 && strings.TrimSpace(string(req.ToolChoice)) != "null" {
 		var tc struct {
-			Type string `json:"type"`
-			Name string `json:"name"`
+			Type                   string `json:"type"`
+			Name                   string `json:"name"`
+			DisableParallelToolUse bool   `json:"disable_parallel_tool_use"`
 		}
 		if json.Unmarshal(req.ToolChoice, &tc) == nil {
+			if tc.DisableParallelToolUse {
+				payload["parallel_tool_calls"] = false
+			}
 			switch tc.Type {
 			case "auto":
 				payload["tool_choice"] = "auto"
@@ -434,11 +466,15 @@ func translateOpenAIJSONToAnthropicJSON(w http.ResponseWriter, out *provider.Str
 			})
 		}
 		for _, tc := range ch.Message.ToolCalls {
-			var inputObj any = map[string]any{}
+			inputObj := map[string]any{}
 			if strings.TrimSpace(tc.Function.Arguments) != "" {
 				var p any
 				if json.Unmarshal([]byte(tc.Function.Arguments), &p) == nil {
-					inputObj = p
+					if m, ok := p.(map[string]any); ok {
+						inputObj = m
+					} else if p != nil {
+						inputObj = map[string]any{"value": p}
+					}
 				}
 			}
 			id := tc.ID
@@ -516,11 +552,17 @@ func translateOpenAISSEToAnthropicSSE(w http.ResponseWriter, body io.Reader, sta
 	var observed provider.TokenUsage
 
 	type toolBlockState struct {
-		blockIdx int
-		id       string
-		name     string
+		index       int
+		blockIdx    int
+		id          string
+		name        string
+		pendingArgs strings.Builder
+		started     bool
+		closed      bool
 	}
 	toolBlocks := map[int]*toolBlockState{}
+	var toolOrder []int
+	activeToolIdx := -1
 
 	ensureStarted := func(model string) {
 		if started {
@@ -554,11 +596,82 @@ func translateOpenAISSEToAnthropicSSE(w http.ResponseWriter, body io.Reader, sta
 				"type":  "content_block_stop",
 				"index": activeBlockIdx,
 			})
+			if activeBlockType == "tool_use" && activeToolIdx >= 0 {
+				if tb := toolBlocks[activeToolIdx]; tb != nil {
+					tb.closed = true
+				}
+				activeToolIdx = -1
+			}
 			activeBlockIdx = -1
 			activeBlockType = ""
 		}
 	}
 
+	startToolBlock := func(tb *toolBlockState) {
+		if tb.started {
+			return
+		}
+		closeActiveBlock()
+		tb.blockIdx = nextBlockIdx
+		nextBlockIdx++
+		tb.started = true
+		activeBlockIdx = tb.blockIdx
+		activeBlockType = "tool_use"
+		activeToolIdx = tb.index
+		id := tb.id
+		if id == "" {
+			id = fmt.Sprintf("toolu_%d_%d", time.Now().UnixNano(), tb.index)
+			tb.id = id
+		}
+		writeAnthropicSSEEvent(w, flusher, "content_block_start", map[string]any{
+			"type":  "content_block_start",
+			"index": tb.blockIdx,
+			"content_block": map[string]any{
+				"type":  "tool_use",
+				"id":    tb.id,
+				"name":  tb.name,
+				"input": map[string]any{},
+			},
+		})
+		if tb.pendingArgs.Len() > 0 {
+			writeAnthropicSSEEvent(w, flusher, "content_block_delta", map[string]any{
+				"type":  "content_block_delta",
+				"index": tb.blockIdx,
+				"delta": map[string]any{
+					"type":         "input_json_delta",
+					"partial_json": tb.pendingArgs.String(),
+				},
+			})
+			tb.pendingArgs.Reset()
+		}
+	}
+
+	flushPendingTools := func() {
+		for _, tcIdx := range toolOrder {
+			tb := toolBlocks[tcIdx]
+			if tb == nil || tb.closed {
+				continue
+			}
+			if !tb.started {
+				startToolBlock(tb)
+			} else if tb.pendingArgs.Len() > 0 && activeToolIdx == tcIdx {
+				writeAnthropicSSEEvent(w, flusher, "content_block_delta", map[string]any{
+					"type":  "content_block_delta",
+					"index": tb.blockIdx,
+					"delta": map[string]any{
+						"type":         "input_json_delta",
+						"partial_json": tb.pendingArgs.String(),
+					},
+				})
+				tb.pendingArgs.Reset()
+			}
+			if activeToolIdx == tcIdx {
+				closeActiveBlock()
+			}
+		}
+	}
+
+	var streamErrMsg string
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for scanner.Scan() {
@@ -571,8 +684,12 @@ func translateOpenAISSEToAnthropicSSE(w http.ResponseWriter, body io.Reader, sta
 			continue
 		}
 		var chunk struct {
-			ID      string `json:"id"`
-			Model   string `json:"model"`
+			ID    string `json:"id"`
+			Model string `json:"model"`
+			Error *struct {
+				Message string `json:"message"`
+				Type    string `json:"type"`
+			} `json:"error"`
 			Choices []struct {
 				FinishReason string `json:"finish_reason"`
 				Delta        struct {
@@ -595,6 +712,10 @@ func translateOpenAISSEToAnthropicSSE(w http.ResponseWriter, body io.Reader, sta
 		}
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			continue
+		}
+		if chunk.Error != nil && strings.TrimSpace(chunk.Error.Message) != "" {
+			streamErrMsg = chunk.Error.Message
+			break
 		}
 		if chunk.Usage != nil {
 			if chunk.Usage.PromptTokens > 0 {
@@ -674,56 +795,89 @@ func translateOpenAISSEToAnthropicSSE(w http.ResponseWriter, body io.Reader, sta
 		for _, tc := range ch.Delta.ToolCalls {
 			tb, ok := toolBlocks[tc.Index]
 			if !ok {
-				closeActiveBlock()
-				id := tc.ID
-				if id == "" {
-					id = fmt.Sprintf("toolu_%d_%d", time.Now().UnixNano(), tc.Index)
-				}
 				tb = &toolBlockState{
-					blockIdx: nextBlockIdx,
-					id:       id,
-					name:     tc.Function.Name,
+					index: tc.Index,
+					id:    tc.ID,
+					name:  tc.Function.Name,
 				}
-				nextBlockIdx++
 				toolBlocks[tc.Index] = tb
-				activeBlockIdx = tb.blockIdx
-				activeBlockType = "tool_use"
-				writeAnthropicSSEEvent(w, flusher, "content_block_start", map[string]any{
-					"type":  "content_block_start",
-					"index": tb.blockIdx,
-					"content_block": map[string]any{
-						"type":  "tool_use",
-						"id":    tb.id,
-						"name":  tb.name,
-						"input": map[string]any{},
-					},
-				})
+				toolOrder = append(toolOrder, tc.Index)
+			} else {
+				if tb.id == "" && tc.ID != "" {
+					tb.id = tc.ID
+				}
+				if tb.name == "" && tc.Function.Name != "" {
+					tb.name = tc.Function.Name
+				}
 			}
-			if tc.Function.Arguments != "" {
-				writeAnthropicSSEEvent(w, flusher, "content_block_delta", map[string]any{
-					"type":  "content_block_delta",
-					"index": tb.blockIdx,
-					"delta": map[string]any{
-						"type":         "input_json_delta",
-						"partial_json": tc.Function.Arguments,
-					},
-				})
+			if tb.closed {
+				continue
+			}
+			// Stream the first/active tool block live once its name is known; buffer concurrent/interleaved indices cleanly.
+			if !tb.started {
+				if tc.Function.Arguments != "" {
+					tb.pendingArgs.WriteString(tc.Function.Arguments)
+				}
+				if tb.name != "" && (activeBlockType != "tool_use" || activeToolIdx == tc.Index) {
+					startToolBlock(tb)
+				}
+				continue
+			}
+			if activeToolIdx == tc.Index {
+				if tc.Function.Arguments != "" {
+					writeAnthropicSSEEvent(w, flusher, "content_block_delta", map[string]any{
+						"type":  "content_block_delta",
+						"index": tb.blockIdx,
+						"delta": map[string]any{
+							"type":         "input_json_delta",
+							"partial_json": tc.Function.Arguments,
+						},
+					})
+				}
+			} else if tc.Function.Arguments != "" {
+				tb.pendingArgs.WriteString(tc.Function.Arguments)
 			}
 		}
+	}
+	if streamErrMsg == "" {
+		if scErr := scanner.Err(); scErr != nil {
+			streamErrMsg = scErr.Error()
+		}
+	}
+
+	if streamErrMsg != "" {
+		ensureStarted(requestedModel)
+		closeActiveBlock()
+		writeAnthropicSSEEvent(w, flusher, "error", map[string]any{
+			"type": "error",
+			"error": map[string]any{
+				"type":    "api_error",
+				"message": streamErrMsg,
+			},
+		})
+		if observed.PromptTokens == 0 && observed.CompletionTokens == 0 {
+			return nil
+		}
+		return &observed
 	}
 
 	ensureStarted(requestedModel)
 	closeActiveBlock()
+	flushPendingTools()
 
+	usageMap := map[string]any{
+		"output_tokens": observed.CompletionTokens,
+	}
+	if observed.PromptTokens > 0 {
+		usageMap["input_tokens"] = observed.PromptTokens
+	}
 	writeAnthropicSSEEvent(w, flusher, "message_delta", map[string]any{
 		"type": "message_delta",
 		"delta": map[string]any{
 			"stop_reason":   stopReason,
 			"stop_sequence": nil,
 		},
-		"usage": map[string]any{
-			"output_tokens": observed.CompletionTokens,
-		},
+		"usage": usageMap,
 	})
 	writeAnthropicSSEEvent(w, flusher, "message_stop", map[string]any{
 		"type": "message_stop",
@@ -752,6 +906,12 @@ func writeAnthropicError(w http.ResponseWriter, status int, errType, msg string)
 }
 
 func writeAnthropicPolicyOrRouterError(w http.ResponseWriter, err error) {
+	if pe, ok := err.(*apikey.PolicyError); ok && pe.RetryAfter > 0 {
+		w.Header().Set("Retry-After", fmt.Sprintf("%d", int(pe.RetryAfter.Seconds())+1))
+	}
+	if upErr, ok := err.(*provider.UpstreamError); ok && upErr.RetryAfter > 0 {
+		w.Header().Set("Retry-After", fmt.Sprintf("%d", int(upErr.RetryAfter.Seconds())+1))
+	}
 	status := policyStatusCode(err)
 	errType := "api_error"
 	switch status {

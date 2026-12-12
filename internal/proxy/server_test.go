@@ -844,3 +844,127 @@ func TestPinnedWorkspaceCooldownNeverBypassed(t *testing.T) {
 		t.Fatalf("expected pinned cooled-down workspace to be rejected, got cands=%#v err=%v", cands, err)
 	}
 }
+
+func TestMultiProviderSmartOrchestrationAndGemini4Pricing(t *testing.T) {
+	ClearStickyChoices()
+	t.Cleanup(ClearStickyChoices)
+
+	// Multi-provider pool (1 step per provider/model mix: heavy antigravity vs lighter codex)
+	steps := []db.ComboStep{
+		{ProviderID: "antigravity", Model: "gemini-4-hydrogen-high"},
+		{ProviderID: "codex", Model: "gpt-5-mini"},
+	}
+	conns := []db.ProviderConnection{
+		{ID: "c-anti", ProviderID: "antigravity", Enabled: true, Status: "active"},
+		{ID: "c-codex", ProviderID: "codex", Enabled: true, Status: "active"},
+	}
+	key := &db.APIKeyRecord{ID: "k-multi", RoutingMode: "sticky_drain"}
+
+	lightReq := []byte(`{"model":"combo/multi","messages":[{"role":"user","content":"Merhaba, şu kelimeyi çevir"}]}`)
+	lightOut := OrderComboStepsForSmartOrchestration(steps, lightReq, conns, key)
+	if lightOut[0].Model != "gpt-5-mini" {
+		t.Fatalf("expected multi-provider light request to pick gpt-5-mini, got %+v", lightOut)
+	}
+
+	heavyReq := []byte(`{"model":"combo/multi","reasoning_effort":"xhigh","messages":[{"role":"user","content":"Design a distributed transaction security architecture and migration roadmap."}]}`)
+	heavyOut := OrderComboStepsForSmartOrchestration(steps, heavyReq, conns, key)
+	if heavyOut[0].Model != "gemini-4-hydrogen-high" {
+		t.Fatalf("expected multi-provider heavy/xhigh request to pick gemini-4-hydrogen-high, got %+v", heavyOut)
+	}
+
+	// Verify explicit cross-provider roles also route accurately even with large system prompts.
+	bigSys := strings.Repeat("Rule line for workspace context.\n", 40)
+	roleSteps := []db.ComboStep{
+		{ProviderID: "antigravity", Model: "gemini-4-hydrogen-high", Role: "plan"},
+		{ProviderID: "codex", Model: "gpt-5.4", Role: "code"},
+		{ProviderID: "antigravity", Model: "gemini-4-carbon-low", Role: "fast"},
+	}
+	fastWithBigSys := []byte(`{"model":"combo/multi","messages":[{"role":"system","content":"` + strings.ReplaceAll(bigSys, "\n", `\n`) + `"},{"role":"user","content":"Merhaba kısaca çevir"}]}`)
+	fastRoleOut := OrderComboStepsForSmartOrchestration(roleSteps, fastWithBigSys, conns, key)
+	if fastRoleOut[0].Model != "gemini-4-carbon-low" {
+		t.Fatalf("expected user-short prompt with large system prompt to pick fast role gemini-4-carbon-low, got %+v", fastRoleOut)
+	}
+}
+
+func TestProxyMaxBytesReaderAndRoutingHeaders(t *testing.T) {
+	setupProxyTestDB(t)
+
+	mgr := NewManager()
+	mgr.adapterResolver = func(id string) (provider.Provider, error) {
+		return &fakeHeaderProxyAdapter{}, nil
+	}
+
+	if _, err := db.UpsertProviderConnection(&db.ProviderConnection{
+		ID:         "conn-hdr",
+		ProviderID: "antigravity",
+		Adapter:    "antigravity_acp",
+		Label:      "Antigravity",
+		Enabled:    true,
+		Status:     "active",
+		Models:     []string{"gemini-4-neon-high"},
+	}); err != nil {
+		t.Fatalf("seed conn: %v", err)
+	}
+	rawKey, keyPfx, keyHash, err := apikey.GenerateKey()
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	if _, err := db.CreateAPIKey(&db.APIKeyRecord{
+		Name:        "hdr-test",
+		KeyPrefix:   keyPfx,
+		KeyHash:     keyHash,
+		RoutingMode: "sticky_drain",
+		RPMLimit:    60,
+		Enabled:     true,
+	}); err != nil {
+		t.Fatalf("create key: %v", err)
+	}
+	h := mgr.Handler()
+
+	// 1. Oversized request (> maxProxyReqBytes) returns 413 Payload Too Large.
+	bigBody := bytes.Repeat([]byte("a"), maxProxyReqBytes+128)
+	reqBig := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(bigBody))
+	reqBig.Header.Set("Authorization", "Bearer "+rawKey)
+	recBig := httptest.NewRecorder()
+	h.ServeHTTP(recBig, reqBig)
+	if recBig.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 RequestEntityTooLarge for oversized body, got %d (%s)", recBig.Code, recBig.Body.String())
+	}
+
+	// 2. Successful response carries X-Anti-Provider and X-Anti-Model routing headers.
+	reqOK := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"antigravity/gemini-4-neon-high","messages":[{"role":"user","content":"hi"}]}`))
+	reqOK.Header.Set("Authorization", "Bearer "+rawKey)
+	recOK := httptest.NewRecorder()
+	h.ServeHTTP(recOK, reqOK)
+	if recOK.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d (%s)", recOK.Code, recOK.Body.String())
+	}
+	if recOK.Header().Get("X-Anti-Provider") != "antigravity" || recOK.Header().Get("X-Anti-Model") != "gemini-4-neon-high" {
+		t.Fatalf("expected X-Anti-Provider=antigravity & X-Anti-Model=gemini-4-neon-high, got provider=%q model=%q",
+			recOK.Header().Get("X-Anti-Provider"), recOK.Header().Get("X-Anti-Model"))
+	}
+}
+
+type fakeHeaderProxyAdapter struct{}
+
+func (f *fakeHeaderProxyAdapter) AdapterID() string { return "antigravity_acp" }
+func (f *fakeHeaderProxyAdapter) EnsureFreshAuth(context.Context, *db.ProviderConnection) (*db.ConnectionAuth, error) {
+	return &db.ConnectionAuth{}, nil
+}
+func (f *fakeHeaderProxyAdapter) FetchQuota(context.Context, *db.ProviderConnection) (*db.Quota, error) {
+	return nil, nil
+}
+func (f *fakeHeaderProxyAdapter) DiscoverModels(context.Context, *db.ProviderConnection) ([]provider.ModelInfo, error) {
+	return nil, nil
+}
+func (f *fakeHeaderProxyAdapter) ExecuteResponses(context.Context, *db.ProviderConnection, []byte, string, bool) (*provider.StreamOrJSON, error) {
+	return f.ExecuteChat(context.Background(), nil, nil, "gemini-4-neon-high", false)
+}
+func (f *fakeHeaderProxyAdapter) ExecuteChat(_ context.Context, _ *db.ProviderConnection, _ []byte, model string, _ bool) (*provider.StreamOrJSON, error) {
+	return &provider.StreamOrJSON{
+		StatusCode:  http.StatusOK,
+		ContentType: "application/json",
+		IsStream:    false,
+		JSONBody:    []byte(`{"id":"chatcmpl-hdr","object":"chat.completion","model":"` + model + `","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`),
+	}, nil
+}

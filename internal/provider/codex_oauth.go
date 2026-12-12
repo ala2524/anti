@@ -479,11 +479,21 @@ func ImportCodexCLIAuth(ctx context.Context) (*db.ProviderConnection, error) {
 	if parsed.Tokens == nil || strings.TrimSpace(parsed.Tokens.AccessToken) == "" {
 		return nil, fmt.Errorf("%s içinde geçerli Codex OAuth token bulunamadı", authPath)
 	}
+	expiresIn := int64(3600)
+	if claims := DecodeJWTPayload(parsed.Tokens.AccessToken); claims != nil {
+		if expVal, ok := claims["exp"].(float64); ok && expVal > 0 {
+			rem := int64(expVal) - time.Now().Unix()
+			if rem < 1 {
+				rem = 1
+			}
+			expiresIn = rem
+		}
+	}
 	tok := &codexTokenResponse{
 		AccessToken:  parsed.Tokens.AccessToken,
 		RefreshToken: parsed.Tokens.RefreshToken,
 		IDToken:      parsed.Tokens.IDToken,
-		ExpiresIn:    3600,
+		ExpiresIn:    expiresIn,
 	}
 	return saveCodexTokenConnection(ctx, tok, "", parsed.Tokens.AccountID)
 }

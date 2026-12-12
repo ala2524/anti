@@ -29,12 +29,14 @@ func FastLaneEnabled(headerVal string) bool {
 // not consume flagship Pro/Claude/Opus quota. Never triggers when tools are attached.
 func DetectFastLaneTask(rawBody []byte) (bool, string) {
 	var parsed struct {
-		MaxTokens int `json:"max_tokens"`
-		Tools     []any `json:"tools"`
-		Messages  []struct {
+		MaxTokens       int `json:"max_tokens"`
+		MaxOutputTokens int `json:"max_output_tokens"`
+		Tools           []any `json:"tools"`
+		Messages        []struct {
 			Role    string `json:"role"`
 			Content any    `json:"content"`
 		} `json:"messages"`
+		Input any `json:"input"`
 	}
 	if err := json.Unmarshal(rawBody, &parsed); err != nil {
 		return false, ""
@@ -43,13 +45,14 @@ func DetectFastLaneTask(rawBody []byte) (bool, string) {
 	if len(parsed.Tools) > 0 {
 		return false, ""
 	}
+	maxTok := parsed.MaxTokens
+	if maxTok <= 0 {
+		maxTok = parsed.MaxOutputTokens
+	}
 	var sysBuf, userBuf strings.Builder
 	for _, m := range parsed.Messages {
-		var txt string
-		if s, ok := m.Content.(string); ok {
-			txt = s
-		}
-		if txt == "" {
+		txt := extractTextAny(m.Content)
+		if strings.TrimSpace(txt) == "" {
 			continue
 		}
 		role := strings.ToLower(strings.TrimSpace(m.Role))
@@ -59,6 +62,39 @@ func DetectFastLaneTask(rawBody []byte) (bool, string) {
 		} else if role == "user" {
 			userBuf.WriteString(strings.ToLower(txt))
 			userBuf.WriteByte('\n')
+		}
+	}
+	if parsed.Input != nil {
+		switch inp := parsed.Input.(type) {
+		case string:
+			userBuf.WriteString(strings.ToLower(inp))
+			userBuf.WriteByte('\n')
+		case []any:
+			for _, item := range inp {
+				if m, ok := item.(map[string]any); ok {
+					role, _ := m["role"].(string)
+					var txt string
+					if c, hasC := m["content"]; hasC {
+						txt = extractTextAny(c)
+					} else if t, hasT := m["text"].(string); hasT {
+						txt = t
+					}
+					if strings.TrimSpace(txt) == "" {
+						continue
+					}
+					lowRole := strings.ToLower(strings.TrimSpace(role))
+					if lowRole == "system" || lowRole == "developer" {
+						sysBuf.WriteString(strings.ToLower(txt))
+						sysBuf.WriteByte('\n')
+					} else {
+						userBuf.WriteString(strings.ToLower(txt))
+						userBuf.WriteByte('\n')
+					}
+				} else if s, ok := item.(string); ok {
+					userBuf.WriteString(strings.ToLower(s))
+					userBuf.WriteByte('\n')
+				}
+			}
 		}
 	}
 	combined := sysBuf.String() + "\n" + userBuf.String()
@@ -85,7 +121,7 @@ func DetectFastLaneTask(rawBody []byte) (bool, string) {
 		"conversation summary",
 	}
 	for _, n := range recapNeedles {
-		if strings.Contains(combined, n) && parsed.MaxTokens > 0 && parsed.MaxTokens <= 512 {
+		if strings.Contains(combined, n) && maxTok > 0 && maxTok <= 512 {
 			return true, "conversation_recap"
 		}
 	}
@@ -97,7 +133,7 @@ func DetectFastLaneTask(rawBody []byte) (bool, string) {
 		"auto mode classifier",
 	}
 	for _, n := range classifierNeedles {
-		if strings.Contains(combined, n) && parsed.MaxTokens > 0 && parsed.MaxTokens <= 256 {
+		if strings.Contains(combined, n) && maxTok > 0 && maxTok <= 256 {
 			return true, "classifier"
 		}
 	}

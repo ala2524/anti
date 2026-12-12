@@ -290,7 +290,9 @@ func (a *OpenAICompatAdapter) executeEndpoint(ctx context.Context, conn *db.Prov
 	}
 
 	ct := resp.Header.Get("Content-Type")
-	if stream || strings.Contains(strings.ToLower(ct), "text/event-stream") {
+	lowCT := strings.ToLower(ct)
+	isSSE := strings.Contains(lowCT, "text/event-stream") || (stream && !strings.Contains(lowCT, "application/json"))
+	if isSSE {
 		if ct == "" {
 			ct = "text/event-stream"
 		}

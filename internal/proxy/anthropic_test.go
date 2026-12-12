@@ -217,3 +217,75 @@ func TestAnthropicMessagesAndCountTokens(t *testing.T) {
 		}
 	}
 }
+
+func TestAnthropicThinkingDisableParallelAndErrorMapping(t *testing.T) {
+	// 1. Translation of thinking, disable_parallel_tool_use, and structured tool_result content
+	anthJSON := `{
+		"model": "antigravity/claude-sonnet-5-5-medium",
+		"max_tokens": 1024,
+		"thinking": {"type": "enabled", "budget_tokens": 4096},
+		"tools": [{"name": "bash", "description": "run", "input_schema": {"type": "object"}}],
+		"tool_choice": {"type": "auto", "disable_parallel_tool_use": true},
+		"messages": [
+			{"role": "assistant", "content": [{"type": "tool_use", "id": "tu_1", "name": "bash"}]},
+			{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tu_1", "content": [{"type": "text", "text": "ok"}, {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AA=="}}]}]}
+		]
+	}`
+	openBody, model, _, err := translateAnthropicToOpenAIChat([]byte(anthJSON))
+	if err != nil {
+		t.Fatalf("translateAnthropicToOpenAIChat failed: %v", err)
+	}
+	if model != "antigravity/claude-sonnet-5-5-medium" {
+		t.Fatalf("unexpected model: %q", model)
+	}
+	var translated map[string]any
+	if err := json.Unmarshal(openBody, &translated); err != nil {
+		t.Fatalf("unmarshal translated body: %v", err)
+	}
+	if translated["reasoning_effort"] == "" || translated["reasoning_effort"] == nil {
+		t.Fatalf("expected reasoning_effort from thinking block, got %v", translated)
+	}
+	if parallel, ok := translated["parallel_tool_calls"].(bool); !ok || parallel {
+		t.Fatalf("expected parallel_tool_calls=false, got %v", translated["parallel_tool_calls"])
+	}
+	msgs, _ := translated["messages"].([]any)
+	if len(msgs) < 2 {
+		t.Fatalf("expected >= 2 translated messages, got %d", len(msgs))
+	}
+	toolMsg, _ := msgs[1].(map[string]any)
+	contentStr, _ := toolMsg["content"].(string)
+	if !strings.Contains(contentStr, "ok") || !strings.Contains(contentStr, "image") {
+		t.Fatalf("expected tool_result text+image summary, got %q", contentStr)
+	}
+
+	// 2. UpstreamError 429 + Retry-After -> Anthropic rate_limit_error
+	recErr := httptest.NewRecorder()
+	writeAnthropicPolicyOrRouterError(recErr, &provider.UpstreamError{
+		ProviderID: "codex",
+		StatusCode: http.StatusTooManyRequests,
+		Code:       "rate_limit_exceeded",
+		Message:    "slow down",
+		RetryAfter: 12000000000, // 12s
+	})
+	if recErr.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 status, got %d", recErr.Code)
+	}
+	if recErr.Header().Get("Retry-After") == "" {
+		t.Fatal("expected Retry-After header on 429 Anthropic error")
+	}
+	if !strings.Contains(recErr.Body.String(), `"rate_limit_error"`) {
+		t.Fatalf("expected rate_limit_error type, got %s", recErr.Body.String())
+	}
+
+	// 3. Mid-stream OpenAI error chunk -> SSE event: error
+	recSSE := httptest.NewRecorder()
+	errSSE := strings.Join([]string{
+		`data: {"id":"c1","model":"m","choices":[{"delta":{"content":"partial"}}]}`,
+		`data: {"error":{"message":"upstream dropped"}}`,
+		``,
+	}, "\n\n")
+	translateOpenAISSEToAnthropicSSE(recSSE, strings.NewReader(errSSE), http.StatusOK, "claude-sonnet-5-5-medium")
+	if !strings.Contains(recSSE.Body.String(), "event: error") || !strings.Contains(recSSE.Body.String(), "upstream dropped") {
+		t.Fatalf("expected event: error in SSE stream, got:\n%s", recSSE.Body.String())
+	}
+}

@@ -34,7 +34,7 @@ func ChatToCodexResponsesRequest(rawBody []byte, overrideModel string) ([]byte, 
 		instructionsParts = append(instructionsParts, strings.TrimSpace(inst))
 	}
 
-	var inputItems []map[string]any
+	inputItems := make([]map[string]any, 0)
 	if msgs, ok := req["messages"].([]any); ok {
 		for _, rawMsg := range msgs {
 			msg, ok := rawMsg.(map[string]any)
@@ -117,7 +117,19 @@ func ChatToCodexResponsesRequest(rawBody []byte, overrideModel string) ([]byte, 
 		}
 	}
 	if tc, ok := req["tool_choice"]; ok && tc != nil {
-		out["tool_choice"] = tc
+		if tcMap, isMap := tc.(map[string]any); isMap {
+			if fn, hasFn := tcMap["function"].(map[string]any); hasFn {
+				flatTC := map[string]any{"type": "function"}
+				if name, _ := fn["name"].(string); name != "" {
+					flatTC["name"] = name
+				}
+				out["tool_choice"] = flatTC
+			} else {
+				out["tool_choice"] = tc
+			}
+		} else {
+			out["tool_choice"] = tc
+		}
 	}
 	if ptc, ok := req["parallel_tool_calls"]; ok {
 		out["parallel_tool_calls"] = ptc
@@ -464,7 +476,7 @@ func StreamCodexSSEAsChatCompletions(upstream io.ReadCloser, model string) io.Re
 		toolIndexByItem := map[string]int{}
 		nextToolIdx := 0
 
-		writeChunk := func(delta map[string]any, finishReason *string, usage *TokenUsage) {
+		writeChunk := func(delta map[string]any, finishReason *string, usage *TokenUsage) bool {
 			choice := map[string]any{
 				"index": 0,
 				"delta": delta,
@@ -486,11 +498,13 @@ func StreamCodexSSEAsChatCompletions(upstream io.ReadCloser, model string) io.Re
 			}
 			b, err := json.Marshal(chunk)
 			if err != nil {
-				return
+				return true
 			}
-			_, _ = fmt.Fprintf(pw, "data: %s\n\n", b)
+			_, wErr := fmt.Fprintf(pw, "data: %s\n\n", b)
+			return wErr == nil
 		}
 
+		writeErr := false
 		for scanner.Scan() {
 			line := scanner.Text()
 			if !strings.HasPrefix(line, "data:") {
@@ -517,15 +531,35 @@ func StreamCodexSSEAsChatCompletions(upstream io.ReadCloser, model string) io.Re
 				}
 				if !sentRole {
 					sentRole = true
-					writeChunk(map[string]any{"role": "assistant", "content": ""}, nil, nil)
+					if !writeChunk(map[string]any{"role": "assistant", "content": ""}, nil, nil) {
+						writeErr = true
+					}
+				}
+			case "response.reasoning_summary_text.delta":
+				if !sentRole {
+					sentRole = true
+					if !writeChunk(map[string]any{"role": "assistant", "content": ""}, nil, nil) {
+						writeErr = true
+						break
+					}
+				}
+				if delta, _ := ev["delta"].(string); delta != "" {
+					if !writeChunk(map[string]any{"reasoning_content": delta}, nil, nil) {
+						writeErr = true
+					}
 				}
 			case "response.output_text.delta":
 				if !sentRole {
 					sentRole = true
-					writeChunk(map[string]any{"role": "assistant", "content": ""}, nil, nil)
+					if !writeChunk(map[string]any{"role": "assistant", "content": ""}, nil, nil) {
+						writeErr = true
+						break
+					}
 				}
 				if delta, _ := ev["delta"].(string); delta != "" {
-					writeChunk(map[string]any{"content": delta}, nil, nil)
+					if !writeChunk(map[string]any{"content": delta}, nil, nil) {
+						writeErr = true
+					}
 				}
 			case "response.output_item.added":
 				if item, ok := ev["item"].(map[string]any); ok {
@@ -534,6 +568,7 @@ func StreamCodexSSEAsChatCompletions(upstream io.ReadCloser, model string) io.Re
 						itemID, _ := item["id"].(string)
 						callID, _ := item["call_id"].(string)
 						name, _ := item["name"].(string)
+						initArgs, _ := item["arguments"].(string)
 						idx := nextToolIdx
 						nextToolIdx++
 						if itemID != "" {
@@ -541,9 +576,12 @@ func StreamCodexSSEAsChatCompletions(upstream io.ReadCloser, model string) io.Re
 						}
 						if !sentRole {
 							sentRole = true
-							writeChunk(map[string]any{"role": "assistant"}, nil, nil)
+							if !writeChunk(map[string]any{"role": "assistant"}, nil, nil) {
+								writeErr = true
+								break
+							}
 						}
-						writeChunk(map[string]any{
+						if !writeChunk(map[string]any{
 							"tool_calls": []map[string]any{
 								{
 									"index": idx,
@@ -551,19 +589,28 @@ func StreamCodexSSEAsChatCompletions(upstream io.ReadCloser, model string) io.Re
 									"type":  "function",
 									"function": map[string]any{
 										"name":      name,
-										"arguments": "",
+										"arguments": initArgs,
 									},
 								},
 							},
-						}, nil, nil)
+						}, nil, nil) {
+							writeErr = true
+						}
 					}
 				}
 			case "response.function_call_arguments.delta":
 				itemID, _ := ev["item_id"].(string)
 				delta, _ := ev["delta"].(string)
-				idx := toolIndexByItem[itemID]
+				idx, ok := toolIndexByItem[itemID]
+				if !ok {
+					idx = nextToolIdx
+					nextToolIdx++
+					if itemID != "" {
+						toolIndexByItem[itemID] = idx
+					}
+				}
 				if delta != "" {
-					writeChunk(map[string]any{
+					if !writeChunk(map[string]any{
 						"tool_calls": []map[string]any{
 							{
 								"index": idx,
@@ -572,7 +619,45 @@ func StreamCodexSSEAsChatCompletions(upstream io.ReadCloser, model string) io.Re
 								},
 							},
 						},
-					}, nil, nil)
+					}, nil, nil) {
+						writeErr = true
+					}
+				}
+			case "response.function_call_arguments.done":
+				itemID, _ := ev["item_id"].(string)
+				if _, ok := toolIndexByItem[itemID]; !ok {
+					if args, _ := ev["arguments"].(string); args != "" {
+						idx := nextToolIdx
+						nextToolIdx++
+						if itemID != "" {
+							toolIndexByItem[itemID] = idx
+						}
+						if !writeChunk(map[string]any{
+							"tool_calls": []map[string]any{
+								{
+									"index": idx,
+									"function": map[string]any{
+										"arguments": args,
+									},
+								},
+							},
+						}, nil, nil) {
+							writeErr = true
+						}
+					}
+				}
+			case "error", "response.failed":
+				upErr := upstreamErrorFromSSEPayload(ev, data)
+				errPayload, _ := json.Marshal(map[string]any{
+					"error": map[string]any{"message": upErr.Message, "type": upErr.Code},
+				})
+				if _, wErr := fmt.Fprintf(pw, "data: %s\n\n", errPayload); wErr != nil {
+					writeErr = true
+				}
+			case "response.incomplete":
+				reason := "length"
+				if !writeChunk(map[string]any{}, &reason, nil) {
+					writeErr = true
 				}
 			case "response.completed":
 				var u *TokenUsage
@@ -583,10 +668,23 @@ func StreamCodexSSEAsChatCompletions(upstream io.ReadCloser, model string) io.Re
 				if hasTools {
 					reason = "tool_calls"
 				}
-				writeChunk(map[string]any{}, &reason, u)
+				if !writeChunk(map[string]any{}, &reason, u) {
+					writeErr = true
+				}
+			}
+			if writeErr {
+				break
 			}
 		}
-		_, _ = io.WriteString(pw, "data: [DONE]\n\n")
+		if !writeErr {
+			if scErr := scanner.Err(); scErr != nil {
+				errPayload, _ := json.Marshal(map[string]any{
+					"error": map[string]any{"message": scErr.Error(), "type": "stream_error"},
+				})
+				_, _ = fmt.Fprintf(pw, "data: %s\n\n", errPayload)
+			}
+			_, _ = io.WriteString(pw, "data: [DONE]\n\n")
+		}
 	}()
 	return pr
 }
@@ -635,24 +733,32 @@ func firstNonEmptyStr(vals ...string) string {
 // error/overload event is encountered, returning either an UpstreamError or a reassembled ReadCloser.
 func peekCodexSSEHandshake(rc io.ReadCloser) (io.ReadCloser, *UpstreamError) {
 	var buf bytes.Buffer
-	reader := bufio.NewReader(rc)
-	const maxHandshakeEvents = 16
+	reader := bufio.NewReaderSize(rc, 64*1024)
+	const maxHandshakeEvents = 64
+	const maxHandshakeBytes = 512 * 1024
 
-	for events := 0; events < maxHandshakeEvents; {
+	for events := 0; events < maxHandshakeEvents && buf.Len() < maxHandshakeBytes; {
 		line, err := reader.ReadString('\n')
 		if line != "" {
 			buf.WriteString(line)
-			low := strings.ToLower(line)
-			if strings.Contains(low, "response.output_text.delta") ||
-				strings.Contains(low, "response.function_call_arguments.delta") {
-				return &combinedReadCloser{r: io.MultiReader(&buf, reader), c: rc}, nil
-			}
 			if strings.HasPrefix(line, "data:") {
 				events++
 				payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-				if upErr := detectCodexSSEError(payload); upErr != nil {
-					_ = rc.Close()
-					return nil, upErr
+				if payload != "" && payload != "[DONE]" {
+					var ev map[string]any
+					if json.Unmarshal([]byte(payload), &ev) == nil {
+						typ, _ := ev["type"].(string)
+						if typ == "response.output_text.delta" || typ == "response.function_call_arguments.delta" {
+							return &combinedReadCloser{r: io.MultiReader(&buf, reader), c: rc}, nil
+						}
+						if typ == "error" || typ == "response.failed" {
+							_ = rc.Close()
+							return nil, upstreamErrorFromSSEPayload(ev, payload)
+						}
+					} else if upErr := detectCodexSSEError(payload); upErr != nil {
+						_ = rc.Close()
+						return nil, upErr
+					}
 				}
 			}
 		}
@@ -673,18 +779,19 @@ func peekCodexSSEHandshake(rc io.ReadCloser) (io.ReadCloser, *UpstreamError) {
 }
 
 func detectCodexSSEError(payload string) *UpstreamError {
+	var ev map[string]any
+	if json.Unmarshal([]byte(payload), &ev) == nil {
+		typ, _ := ev["type"].(string)
+		if typ == "error" || typ == "response.failed" {
+			return upstreamErrorFromSSEPayload(ev, payload)
+		}
+		return nil
+	}
 	low := strings.ToLower(payload)
 	isOverload := strings.Contains(low, "server_is_overloaded") || strings.Contains(low, "service_unavailable_error")
 	isCapacity := strings.Contains(low, "selected model is at capacity") || strings.Contains(low, "model_at_capacity")
 	isLimit := strings.Contains(low, "rate_limit_exceeded") || strings.Contains(low, "usage_limit_reached")
 	if !isOverload && !isCapacity && !isLimit {
-		var ev map[string]any
-		if json.Unmarshal([]byte(payload), &ev) == nil {
-			typ, _ := ev["type"].(string)
-			if typ == "error" || typ == "response.failed" {
-				return upstreamErrorFromSSEPayload(ev, payload)
-			}
-		}
 		return nil
 	}
 	status := http.StatusServiceUnavailable

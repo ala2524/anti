@@ -28,10 +28,30 @@ type CodexAdapter struct {
 	Client *http.Client
 }
 
-// NewCodexAdapter creates a CodexAdapter with long streaming timeouts.
+var defaultCodexHTTPClient = newCodexHTTPClient()
+
+func newCodexHTTPClient() *http.Client {
+	tr := &http.Transport{
+		MaxIdleConns:        64,
+		MaxIdleConnsPerHost: 32,
+		IdleConnTimeout:     90 * time.Second,
+	}
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		tr = base.Clone()
+		tr.MaxIdleConns = 64
+		tr.MaxIdleConnsPerHost = 32
+		tr.IdleConnTimeout = 90 * time.Second
+	}
+	return &http.Client{
+		Timeout:   10 * time.Minute,
+		Transport: tr,
+	}
+}
+
+// NewCodexAdapter creates a CodexAdapter with long streaming timeouts and shared pooled transport.
 func NewCodexAdapter() *CodexAdapter {
 	return &CodexAdapter{
-		Client: &http.Client{Timeout: 10 * time.Minute},
+		Client: defaultCodexHTTPClient,
 	}
 }
 
@@ -43,7 +63,7 @@ func (a *CodexAdapter) httpClient() *http.Client {
 	if a != nil && a.Client != nil {
 		return a.Client
 	}
-	return &http.Client{Timeout: 10 * time.Minute}
+	return defaultCodexHTTPClient
 }
 
 func (a *CodexAdapter) EnsureFreshAuth(ctx context.Context, conn *db.ProviderConnection) (*db.ConnectionAuth, error) {
@@ -263,6 +283,10 @@ func (a *CodexAdapter) ExecuteResponses(ctx context.Context, conn *db.ProviderCo
 }
 
 func (a *CodexAdapter) callResponsesStream(ctx context.Context, conn *db.ProviderConnection, payload []byte) (io.ReadCloser, *db.Quota, error) {
+	return a.callResponsesStreamAttempt(ctx, conn, payload, false)
+}
+
+func (a *CodexAdapter) callResponsesStreamAttempt(ctx context.Context, conn *db.ProviderConnection, payload []byte, retried401 bool) (io.ReadCloser, *db.Quota, error) {
 	auth, err := a.EnsureFreshAuth(ctx, conn)
 	if err != nil {
 		return nil, nil, err
@@ -290,6 +314,11 @@ func (a *CodexAdapter) callResponsesStream(ctx context.Context, conn *db.Provide
 		return nil, nil, err
 	}
 	observedQuota := ParseCodexRateLimitHeaders(resp.Header, time.Now())
+	if resp.StatusCode == http.StatusUnauthorized && !retried401 && strings.TrimSpace(auth.RefreshToken) != "" {
+		_ = resp.Body.Close()
+		conn.Auth.AccessToken = ""
+		return a.callResponsesStreamAttempt(ctx, conn, payload, true)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		defer resp.Body.Close()
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))

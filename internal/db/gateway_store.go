@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/ala2524/anti/internal/crypto"
@@ -1313,6 +1314,10 @@ func TouchAPIKeyUsed(id string) error {
 	return err
 }
 
+var usageWriteCounter atomic.Int64
+
+const usageRetentionSeconds int64 = 60 * 86400
+
 // RecordProxyUsage writes one metadata-only usage log row.
 func RecordProxyUsage(entry *ProxyUsageLog) error {
 	if entry == nil {
@@ -1337,6 +1342,10 @@ func RecordProxyUsage(entry *ProxyUsageLog) error {
 		entry.Model, entry.Endpoint, entry.StatusCode, entry.PromptTokens, entry.CompletionTokens,
 		entry.LatencyMS, entry.ErrorCode,
 	)
+	if err == nil && usageWriteCounter.Add(1)%200 == 0 {
+		cutoff := time.Now().Unix() - usageRetentionSeconds
+		_, _ = conn.Exec(`DELETE FROM proxy_usage_logs WHERE timestamp < ?`, cutoff)
+	}
 	return err
 }
 

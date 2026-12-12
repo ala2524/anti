@@ -53,7 +53,9 @@ var modelPricingRules = []pricingRule{
 	// Anthropic Claude 5.x / 4.x (official standard rates)
 	{prefix: "claude-fable-5.2", price: ModelPricing{InputPerMillion: 8.00, CachedInputPerMillion: 0.20, OutputPerMillion: 40.00}},
 	{prefix: "claude-fable-5.1", price: ModelPricing{InputPerMillion: 10.00, CachedInputPerMillion: 0.25, OutputPerMillion: 50.00}},
+	{prefix: "claude-opus-5-5", price: ModelPricing{InputPerMillion: 4.50, CachedInputPerMillion: 0.20, OutputPerMillion: 22.00}},
 	{prefix: "claude-opus-5", price: ModelPricing{InputPerMillion: 4.00, CachedInputPerMillion: 0.20, OutputPerMillion: 20.00}},
+	{prefix: "claude-sonnet-5-5", price: ModelPricing{InputPerMillion: 2.25, CachedInputPerMillion: 0.10, OutputPerMillion: 11.00}},
 	{prefix: "claude-sonnet-5", price: ModelPricing{InputPerMillion: 2.00, CachedInputPerMillion: 0.10, OutputPerMillion: 10.00}},
 	{prefix: "claude-haiku-5", price: ModelPricing{InputPerMillion: 0.10, CachedInputPerMillion: 0.01, OutputPerMillion: 0.50}},
 	{prefix: "claude-opus-4", price: ModelPricing{InputPerMillion: 15.00, CachedInputPerMillion: 1.50, OutputPerMillion: 75.00}},
@@ -67,7 +69,10 @@ var modelPricingRules = []pricingRule{
 	{prefix: "deepseek-flash", price: ModelPricing{InputPerMillion: 0.30, CachedInputPerMillion: 0.006, OutputPerMillion: 1.20}},
 	{prefix: "deepseek", price: ModelPricing{InputPerMillion: 0.30, CachedInputPerMillion: 0.006, OutputPerMillion: 1.20}},
 
-	// Google Gemini
+	// Google Gemini (including Antigravity Gemini 4 family)
+	{prefix: "gemini-4-hydrogen", price: ModelPricing{InputPerMillion: 2.50, CachedInputPerMillion: 0.31, OutputPerMillion: 12.00}},
+	{prefix: "gemini-4-neon", price: ModelPricing{InputPerMillion: 1.25, CachedInputPerMillion: 0.31, OutputPerMillion: 5.00}},
+	{prefix: "gemini-4-carbon", price: ModelPricing{InputPerMillion: 0.15, CachedInputPerMillion: 0.0375, OutputPerMillion: 0.60}},
 	{prefix: "gemini-2.5-pro", price: ModelPricing{InputPerMillion: 1.25, CachedInputPerMillion: 0.31, OutputPerMillion: 10.00}},
 	{prefix: "gemini-2.5-flash", price: ModelPricing{InputPerMillion: 0.15, CachedInputPerMillion: 0.0375, OutputPerMillion: 0.60}},
 	{prefix: "gemini-", price: ModelPricing{InputPerMillion: 1.25, CachedInputPerMillion: 0.31, OutputPerMillion: 5.00}},
@@ -95,10 +100,20 @@ func LookupModelPricing(providerID, model string) ModelPricing {
 	}
 
 	out := ModelPricing{InputPerMillion: 1.00, OutputPerMillion: 4.00}
+	matched := false
 	for _, r := range modelPricingRules {
-		if strings.HasPrefix(m, r.prefix) || strings.Contains(m, r.prefix) {
+		if strings.HasPrefix(m, r.prefix) {
 			out = r.price
+			matched = true
 			break
+		}
+	}
+	if !matched {
+		for _, r := range modelPricingRules {
+			if strings.Contains(m, r.prefix) {
+				out = r.price
+				break
+			}
 		}
 	}
 	if prov == "codex" {

@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -40,6 +41,7 @@ type Manager struct {
 	keyMgr          *apikey.Manager
 	srv             *http.Server
 	ln              net.Listener
+	baseCancel      context.CancelFunc
 	running         bool
 	host            string
 	port            int
@@ -177,12 +179,16 @@ func (m *Manager) Start(host string, port int, allowNonLoopback bool) error {
 		port = tcpAddr.Port
 	}
 
+	baseCtx, baseCancel := context.WithCancel(context.Background())
 	srv := &http.Server{
 		Handler:           m.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return baseCtx },
 	}
 	m.ln = ln
 	m.srv = srv
+	m.baseCancel = baseCancel
 	m.host = host
 	m.port = port
 	m.running = true
@@ -204,10 +210,16 @@ func (m *Manager) Stop(ctx context.Context) error {
 	m.mu.Lock()
 	srv := m.srv
 	running := m.running
+	cancel := m.baseCancel
 	m.running = false
 	m.srv = nil
 	m.ln = nil
+	m.baseCancel = nil
 	m.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
 
 	if !running || srv == nil {
 		return nil
@@ -402,8 +414,14 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 		return
 	}
 
-	rawBody, err := io.ReadAll(io.LimitReader(r.Body, maxProxyReqBytes))
+	r.Body = http.MaxBytesReader(w, r.Body, maxProxyReqBytes)
+	rawBody, err := io.ReadAll(r.Body)
 	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeErr(http.StatusRequestEntityTooLarge, "request_too_large", "istek gövdesi boyut sınırını aşıyor")
+			return
+		}
 		writeErr(http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
@@ -435,8 +453,9 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 	}
 
 	type executionAttempt struct {
-		cand        db.ProviderConnection
-		targetModel string
+		cand           db.ProviderConnection
+		targetModel    string
+		fastLaneReason string
 	}
 
 	var attempts []executionAttempt
@@ -522,6 +541,7 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 				ErrorCode:  rErr.Code,
 			})
 			writePolicyErr(rErr)
+			m.keyMgr.ReleaseDailySlot(key.ID)
 			return
 		}
 	} else {
@@ -552,6 +572,7 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 				ErrorCode:  policyErrorCode(err),
 			})
 			writePolicyErr(err)
+			m.keyMgr.ReleaseDailySlot(key.ID)
 			return
 		}
 		fastLaneReason := ""
@@ -562,17 +583,18 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 		}
 		for _, cand := range candidates {
 			effModel := EffectiveModelForConnection(key, reqProvider, bareModel, cand)
+			appliedFastReason := ""
 			if fastLaneReason != "" {
 				if fastModel, redirected := SelectFastLaneModel(cand.ProviderID, effModel, cand.Models); redirected &&
 					apikey.ModelMatchesAllowlist(key.AllowedModels, cand.ProviderID, fastModel) {
 					effModel = fastModel
-					fastLaneHitCount.Add(1)
-					w.Header().Set("X-Anti-Fast-Lane", fastLaneReason)
+					appliedFastReason = fastLaneReason
 				}
 			}
 			attempts = append(attempts, executionAttempt{
-				cand:        cand,
-				targetModel: effModel,
+				cand:           cand,
+				targetModel:    effModel,
+				fastLaneReason: appliedFastReason,
 			})
 		}
 	}
@@ -631,6 +653,15 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 				} else {
 					_ = db.UpdateConnectionQuota(cand.ID, out.ObservedQuota, cand.PlanType)
 				}
+			}
+			if attempt.fastLaneReason != "" {
+				fastLaneHitCount.Add(1)
+				w.Header().Set("X-Anti-Fast-Lane", attempt.fastLaneReason)
+			}
+			w.Header().Set("X-Anti-Provider", cand.ProviderID)
+			w.Header().Set("X-Anti-Model", targetModel)
+			if strings.TrimSpace(cand.WorkspaceID) != "" {
+				w.Header().Set("X-Anti-Workspace", cand.WorkspaceID)
 			}
 			var streamUsage *provider.TokenUsage
 			if isAnthropic {
@@ -748,37 +779,40 @@ func writeStreamOrJSON(w http.ResponseWriter, out *provider.StreamOrJSON) *provi
 		w.WriteHeader(out.StatusCode)
 		flusher, _ := w.(http.Flusher)
 		buf := make([]byte, 4096)
-		var lineBuf strings.Builder
+		var lineBuf []byte
+		const maxSSELineBuf = 1 << 20
 		var observed *provider.TokenUsage
 		for {
 			n, err := out.Body.Read(buf)
 			if n > 0 {
 				chunk := buf[:n]
-				_, _ = w.Write(chunk)
+				if _, wErr := w.Write(chunk); wErr != nil {
+					break
+				}
 				if flusher != nil {
 					flusher.Flush()
 				}
-				lineBuf.Write(chunk)
+				lineBuf = append(lineBuf, chunk...)
 				for {
-					s := lineBuf.String()
-					nl := strings.IndexByte(s, '\n')
+					nl := bytes.IndexByte(lineBuf, '\n')
 					if nl < 0 {
 						break
 					}
-					line := strings.TrimSpace(s[:nl])
-					rest := s[nl+1:]
-					lineBuf.Reset()
-					lineBuf.WriteString(rest)
+					line := strings.TrimSpace(string(lineBuf[:nl]))
+					lineBuf = append(lineBuf[:0], lineBuf[nl+1:]...)
 					if u := extractSSELineUsage(line); u != nil {
 						observed = u
 					}
+				}
+				if len(lineBuf) > maxSSELineBuf {
+					lineBuf = lineBuf[:0]
 				}
 			}
 			if err != nil {
 				break
 			}
 		}
-		if rem := strings.TrimSpace(lineBuf.String()); rem != "" {
+		if rem := strings.TrimSpace(string(lineBuf)); rem != "" {
 			if u := extractSSELineUsage(rem); u != nil {
 				observed = u
 			}
@@ -889,6 +923,9 @@ func policyStatusCode(err error) int {
 	}
 	if re, ok := err.(*RouterError); ok {
 		return re.StatusCode
+	}
+	if ue, ok := err.(*provider.UpstreamError); ok && ue.StatusCode > 0 {
+		return ue.StatusCode
 	}
 	return http.StatusInternalServerError
 }
