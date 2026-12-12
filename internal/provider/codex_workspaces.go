@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand"
@@ -76,6 +77,14 @@ func DiscoverCodexWorkspaces(ctx context.Context, conn *db.ProviderConnection, c
 				_ = resp.Body.Close()
 				if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 					discovered = parseAccountsCheckWorkspaces(body)
+				} else if resp.StatusCode == http.StatusUnauthorized {
+					_ = db.SetConnectionStatus(conn.ID, "reauth_required", "Codex workspace discovery unauthorized (401)")
+				} else if resp.StatusCode == http.StatusTooManyRequests {
+					wait := parseCodexRetryAfter(resp.Header)
+					if wait <= 0 {
+						wait = 5 * time.Minute
+					}
+					_ = db.SetConnectionCooldown(conn.ID, time.Now().Add(wait).Unix(), "429 workspace discovery rate limit")
 				}
 			}
 		}
@@ -236,6 +245,17 @@ func RefreshCodexWorkspacesQuotas(ctx context.Context, conn *db.ProviderConnecti
 		if fErr != nil {
 			if firstErr == nil {
 				firstErr = fErr
+			}
+			var upErr *UpstreamError
+			if errors.As(fErr, &upErr) {
+				if upErr.AuthRevoked {
+					_ = db.SetConnectionStatus(conn.ID, "reauth_required", upErr.Message)
+					break
+				}
+				if upErr.StatusCode == http.StatusTooManyRequests {
+					_ = db.SetWorkspaceCooldown(conn.ID, ws.ID, time.Now().Add(upErr.CooldownDuration()).Unix(), upErr.Message)
+					break
+				}
 			}
 			continue
 		}

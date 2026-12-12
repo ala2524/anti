@@ -204,6 +204,8 @@ type App struct {
 	liveSyncRunning bool
 	liveSyncTTL     time.Duration
 
+	liveAccountsSF api.SingleFlight
+
 	runSimpleAntiFn func(ctx context.Context, args ...string) (string, error)
 	ideStatusFn     func() process.IDEAppStatus
 	ideStartFn      func() error
@@ -850,23 +852,31 @@ func (a *App) handleAccounts(w http.ResponseWriter, r *http.Request) {
 
 	forceLive := r.URL.Query().Get("live") == "1" || r.URL.Query().Get("force") == "1"
 	if forceLive {
-		jsonOut, jsonErr := runFn(ctx, "list", "--json", "--live")
-		cleanJSON := StripANSI(jsonOut)
-		if jsonErr == nil {
-			if parsed, ok := ParseAccountsJSON(cleanJSON); ok {
-				now := time.Now()
-				a.accountsSyncMu.Lock()
-				a.lastLiveSync = now
-				a.accountsSyncMu.Unlock()
-				go a.recordAntigravitySnapshots(parsed, "live")
-				writeJSON(w, http.StatusOK, AccountsResponse{
-					Accounts:     parsed,
-					Raw:          cleanJSON,
-					Cached:       false,
-					LiveSyncedAt: now.UTC().Format(time.RFC3339),
-				})
-				return
+		sfVal, _ := a.liveAccountsSF.Do("live-accounts", func() (any, error) {
+			jsonOut, jsonErr := runFn(ctx, "list", "--json", "--live")
+			cleanJSON := StripANSI(jsonOut)
+			if jsonErr != nil {
+				return nil, jsonErr
 			}
+			parsed, ok := ParseAccountsJSON(cleanJSON)
+			if !ok {
+				return nil, fmt.Errorf("parse live accounts json failed")
+			}
+			now := time.Now()
+			a.accountsSyncMu.Lock()
+			a.lastLiveSync = now
+			a.accountsSyncMu.Unlock()
+			go a.recordAntigravitySnapshots(parsed, "live")
+			return AccountsResponse{
+				Accounts:     parsed,
+				Raw:          cleanJSON,
+				Cached:       false,
+				LiveSyncedAt: now.UTC().Format(time.RFC3339),
+			}, nil
+		})
+		if resp, ok := sfVal.(AccountsResponse); ok {
+			writeJSON(w, http.StatusOK, resp)
+			return
 		}
 	}
 

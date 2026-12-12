@@ -108,3 +108,39 @@ func TestGenerateAuthenticateAndEnforcePolicies(t *testing.T) {
 		t.Fatalf("expected disabled key rejection")
 	}
 }
+
+func TestAtomicInFlightDailyReservation(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("ANTI_DATA_DIR", dir)
+	t.Setenv("ANTI_DB_PATH", filepath.Join(dir, "cloud_accounts.db"))
+
+	_, prefix, hash, err := GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := db.CreateAPIKey(&db.APIKeyRecord{
+		Name:          "daily-race",
+		KeyPrefix:     prefix,
+		KeyHash:       hash,
+		RoutingMode:   "pinned",
+		DailyReqLimit: 2,
+		Enabled:       true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewManager()
+	if err := mgr.AuthorizeRequest(rec, "codex", "gpt-6.2-sol"); err != nil {
+		t.Fatalf("slot 1 failed: %v", err)
+	}
+	if err := mgr.AuthorizeRequest(rec, "codex", "gpt-6.2-sol"); err != nil {
+		t.Fatalf("slot 2 failed: %v", err)
+	}
+	if err := mgr.AuthorizeRequest(rec, "codex", "gpt-6.2-sol"); err == nil {
+		t.Fatalf("expected 3rd concurrent request to hit daily_limit_exceeded before DB persistence")
+	}
+	mgr.ReleaseDailySlot(rec.ID)
+	if err := mgr.AuthorizeRequest(rec, "codex", "gpt-6.2-sol"); err != nil {
+		t.Fatalf("expected slot freed after ReleaseDailySlot, got: %v", err)
+	}
+}

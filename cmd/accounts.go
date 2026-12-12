@@ -5,12 +5,16 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
+	"math/rand"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -32,9 +36,11 @@ var (
 	removeYes             bool
 	listJSON              bool
 	listLive              bool
-	registerTier          string
-	registerName          string
-	refreshAllSpacing            = 350 * time.Millisecond
+	registerTier                 string
+	registerName                 string
+	validateForce                bool
+	refreshAllSpacing            = 1500 * time.Millisecond
+	validateSpacing              = 1500 * time.Millisecond
 	validateEligibilityFn        func(*db.Account) (string, string, error)
 	validateEligibilityWithURLFn = api.CheckAccountEligibilityWithURL
 	switchOneFn                  = switchOne
@@ -61,6 +67,7 @@ func init() {
 
 	RootCmd.AddCommand(refreshCmd)
 	RootCmd.AddCommand(refreshAllCmd)
+	validateCmd.Flags().BoolVar(&validateForce, "force", false, "Re-validate accounts already marked blocked, reauth_required, or in cooldown")
 	RootCmd.AddCommand(validateCmd)
 	RootCmd.AddCommand(syncCmd)
 	removeCmd.Flags().BoolVarP(&removeYes, "yes", "y", false, "Skip confirmation prompt")
@@ -993,6 +1000,13 @@ func confirmPrompt(in io.Reader, prompt string) bool {
 }
 
 func switchOne(acc *db.Account, t target.Target) error {
+	if target.UsesCredentialStore(t) {
+		if lockDir, dErr := paths.EnsureAgentDir(); dErr == nil {
+			if rel, ok, lErr := paths.AcquireFileLock(filepath.Join(lockDir, "credstore.lock"), true); lErr == nil && ok {
+				defer rel()
+			}
+		}
+	}
 	return process.SwitchFlow(process.SwitchOptions{
 		Target: t,
 		Inject: func() error {
@@ -1053,10 +1067,16 @@ var refreshAllCmd = &cobra.Command{
 		}
 		fmt.Printf("Starting bulk refresh for %d accounts...\n\n", len(accounts))
 		ok, fail, skipped := 0, 0, 0
+		processed := 0
 		for i := range accounts {
 			fmt.Printf("→ %s\n", accounts[i].Email)
 			if accounts[i].IsPending() {
 				fmt.Println("  ○ skipped (not logged in yet)")
+				skipped++
+				continue
+			}
+			if accounts[i].Status == "blocked" || accounts[i].Status == "reauth_required" || accounts[i].Status == "validation_required" {
+				fmt.Printf("  ○ skipped (status: %s)\n", accounts[i].Status)
 				skipped++
 				continue
 			}
@@ -1065,12 +1085,19 @@ var refreshAllCmd = &cobra.Command{
 				skipped++
 				continue
 			}
-			if i > 0 && refreshAllSpacing > 0 {
-				time.Sleep(refreshAllSpacing)
+			if processed > 0 && refreshAllSpacing > 0 && !testing.Testing() {
+				jitter := time.Duration(rand.Int63n(int64(refreshAllSpacing/2 + 1)))
+				time.Sleep(refreshAllSpacing + jitter)
 			}
+			processed++
 			if err := api.RefreshAccountQuota(&accounts[i]); err != nil {
 				fmt.Printf("  ✗ %v\n", err)
 				fail++
+				var apiErr *api.APIError
+				if errors.As(err, &apiErr) && apiErr.IsRateLimited() {
+					fmt.Println("  ⚠ Rate limit (429) algılandı; havuzu korumak için toplu yenileme durduruldu.")
+					break
+				}
 				continue
 			}
 			fmt.Println("  ✓ ok")
@@ -1105,22 +1132,63 @@ var validateCmd = &cobra.Command{
 			return nil
 		}
 		cmd.Println("Validating all account tokens...")
-		valid, refreshed, pending, errCount := 0, 0, 0, 0
+		valid, refreshed, pending, skipped, errCount := 0, 0, 0, 0, 0
+		processed := 0
 		for i := range accounts {
 			if accounts[i].IsPending() {
 				cmd.Printf("○ %s: pending login (run: anti login --email %s)\n", accounts[i].Email, accounts[i].Email)
 				pending++
 				continue
 			}
+			if !validateForce {
+				if accounts[i].IsInCooldown() {
+					cmd.Printf("○ %s: skipped (cooldown until %s)\n", accounts[i].Email, time.Unix(accounts[i].CooldownUntil, 0).Local().Format(time.RFC3339))
+					skipped++
+					continue
+				}
+				if accounts[i].Status == "reauth_required" || (accounts[i].Status == "blocked" && api.IsStickyBlocked(&accounts[i])) {
+					cmd.Printf("○ %s: skipped (status: %s)\n", accounts[i].Email, accounts[i].Status)
+					skipped++
+					continue
+				}
+			}
+			if processed > 0 && validateSpacing > 0 && !testing.Testing() {
+				jitter := time.Duration(rand.Int63n(int64(validateSpacing/2 + 1)))
+				time.Sleep(validateSpacing + jitter)
+			}
+			processed++
+
 			v, r, err := api.ValidateAccount(&accounts[i])
 			if err != nil {
 				cmd.Printf("✗ %s: %v\n", accounts[i].Email, err)
-				_ = db.UpdateAccountStatus(accounts[i].Email, "reauth_required", err.Error())
+				var apiErr *api.APIError
+				if errors.As(err, &apiErr) {
+					if apiErr.IsRateLimited() {
+						errCount++
+						cmd.Println("⚠ Rate limit (429) algılandı; havuzu korumak için doğrulama durduruldu.")
+						break
+					}
+					if apiErr.IsAuthRevoked() {
+						_ = db.UpdateAccountStatus(accounts[i].Email, "reauth_required", err.Error())
+					}
+				}
 				errCount++
 				continue
 			}
-			eligSt, eligReason, eligValURL, _ := checkEligibilityForValidate(&accounts[i])
+			eligSt, eligReason, eligValURL, eligErr := checkEligibilityForValidate(&accounts[i])
+			if eligErr != nil {
+				var apiErr *api.APIError
+				if errors.As(eligErr, &apiErr) && apiErr.IsRateLimited() {
+					cmd.Printf("✗ %s: rate limit (429) — %v\n", accounts[i].Email, eligErr)
+					errCount++
+					break
+				}
+			}
 			switch eligSt {
+			case "cooldown":
+				cmd.Printf("⚠ %s: COOLDOWN — %s\n", accounts[i].Email, eligReason)
+				skipped++
+				continue
 			case "validation_required":
 				_ = db.UpdateAccountStatusWithURL(accounts[i].Email, "validation_required", eligReason, eligValURL)
 				cmd.Printf("⚠ %s: VALIDATION REQUIRED — %s\n", accounts[i].Email, eligReason)
@@ -1140,7 +1208,7 @@ var validateCmd = &cobra.Command{
 				valid++
 				continue
 			case "active":
-				if accounts[i].Status != "" && accounts[i].Status != "active" {
+				if accounts[i].Status != "" && accounts[i].Status != "active" && !api.IsStickyBlocked(&accounts[i]) {
 					_ = db.UpdateAccountStatus(accounts[i].Email, "active", "")
 				}
 			}
@@ -1153,6 +1221,9 @@ var validateCmd = &cobra.Command{
 			}
 		}
 		cmd.Printf("\nSummary:\n  Valid: %d\n  Refreshed: %d\n", valid, refreshed)
+		if skipped > 0 {
+			cmd.Printf("  Skipped (cooldown/status): %d\n", skipped)
+		}
 		if pending > 0 {
 			cmd.Printf("  Pending login: %d\n", pending)
 		}

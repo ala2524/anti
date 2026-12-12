@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ala2524/anti/internal/api"
@@ -227,13 +228,24 @@ func mapACPErrorToUpstream(err error) error {
 			Code:       "rate_limit_exceeded",
 			Message:    reason,
 		}
+	case "validation_required":
+		return &UpstreamError{
+			ProviderID: "antigravity",
+			StatusCode: http.StatusForbidden,
+			Code:       "validation_required",
+			Message:    reason,
+		}
 	case "blocked":
 		// Persist suspension on active Antigravity account if available.
 		if activeID := db.GetActiveForTarget("agy"); activeID != "" {
 			if accs, lErr := db.ListAccounts(); lErr == nil {
 				for _, acc := range accs {
 					if acc.ID == activeID {
-						_ = db.UpdateAccountStatus(acc.Email, "blocked", reason)
+						persistReason := reason
+						if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(persistReason)), "[prompt]") {
+							persistReason = "[prompt] " + persistReason
+						}
+						_ = db.UpdateAccountStatus(acc.Email, "blocked", persistReason)
 						break
 					}
 				}
@@ -265,6 +277,20 @@ func mapACPErrorToUpstream(err error) error {
 
 func (a *AntigravityACPAdapter) ExecuteChat(ctx context.Context, conn *db.ProviderConnection, rawBody []byte, model string, stream bool) (*StreamOrJSON, error) {
 	return a.execute(ctx, conn, rawBody, model, stream, false)
+}
+
+func isRetryableACPPipeError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, io.EOF) {
+		return true
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "eof") ||
+		strings.Contains(low, "broken pipe") ||
+		strings.Contains(low, "closed pipe") ||
+		strings.Contains(low, "session closed")
 }
 
 func (a *AntigravityACPAdapter) ExecuteResponses(ctx context.Context, conn *db.ProviderConnection, rawBody []byte, model string, stream bool) (*StreamOrJSON, error) {
@@ -322,11 +348,19 @@ func (a *AntigravityACPAdapter) execute(ctx context.Context, _ *db.ProviderConne
 	if stream {
 		pr, pw := io.Pipe()
 		reqID := fmt.Sprintf("chatcmpl-acp-%d", time.Now().UnixNano())
+		firstEventCh := make(chan error, 1)
+		var firstOnce sync.Once
+		signalReady := func(err error) {
+			firstOnce.Do(func() {
+				firstEventCh <- err
+			})
+		}
 		go func() {
 			defer pw.Close()
 			var outChars int
 			emitChunk := func(kind, text string) {
 				outChars += len(text)
+				signalReady(nil)
 				delta := map[string]any{}
 				if kind == "thinking" {
 					delta["reasoning_content"] = text
@@ -347,7 +381,7 @@ func (a *AntigravityACPAdapter) execute(ctx context.Context, _ *db.ProviderConne
 				}
 			}
 			stopReason, pErr := sess.promptStream(ctx, promptText, emitChunk)
-			if pErr != nil && reused && outChars == 0 && ctx.Err() == nil {
+			if pErr != nil && reused && outChars == 0 && ctx.Err() == nil && isRetryableACPPipeError(pErr) {
 				pool.Drop(sessionKey)
 				if freshSess, _, acqErr := pool.Acquire(ctx, sessionKey, model); acqErr == nil {
 					sess = freshSess
@@ -361,7 +395,11 @@ func (a *AntigravityACPAdapter) execute(ctx context.Context, _ *db.ProviderConne
 			}
 			if pErr != nil {
 				pool.Drop(sessionKey)
-				_ = mapACPErrorToUpstream(pErr)
+				upErr := mapACPErrorToUpstream(pErr)
+				if outChars == 0 {
+					signalReady(upErr)
+					return
+				}
 				errChunk, _ := json.Marshal(map[string]any{
 					"error": map[string]any{"message": pErr.Error(), "type": "acp_error"},
 				})
@@ -369,6 +407,7 @@ func (a *AntigravityACPAdapter) execute(ctx context.Context, _ *db.ProviderConne
 				_, _ = io.WriteString(pw, "data: [DONE]\n\n")
 				return
 			}
+			signalReady(nil)
 			sess.metaMu.Lock()
 			sess.lastMsgCount = len(msgs)
 			sess.lastMsgDigest = fullDigest
@@ -398,6 +437,11 @@ func (a *AntigravityACPAdapter) execute(ctx context.Context, _ *db.ProviderConne
 			_, _ = io.WriteString(pw, "data: [DONE]\n\n")
 		}()
 
+		if firstErr := <-firstEventCh; firstErr != nil {
+			_ = pr.Close()
+			return nil, firstErr
+		}
+
 		return &StreamOrJSON{
 			StatusCode:  http.StatusOK,
 			ContentType: "text/event-stream",
@@ -415,7 +459,7 @@ func (a *AntigravityACPAdapter) execute(ctx context.Context, _ *db.ProviderConne
 		}
 	}
 	stopReason, pErr := sess.promptStream(ctx, promptText, collectChunk)
-	if pErr != nil && reused && textBuf.Len() == 0 && thinkBuf.Len() == 0 && ctx.Err() == nil {
+	if pErr != nil && reused && textBuf.Len() == 0 && thinkBuf.Len() == 0 && ctx.Err() == nil && isRetryableACPPipeError(pErr) {
 		pool.Drop(sessionKey)
 		if freshSess, _, acqErr := pool.Acquire(ctx, sessionKey, model); acqErr == nil {
 			sess = freshSess

@@ -47,6 +47,8 @@ type Manager struct {
 	semMu           sync.Mutex
 	connSem         map[string]chan struct{}
 	codexMaxInFly   int
+	cbOnce          sync.Once
+	cb              *circuitBreakerRegistry
 }
 
 // NewManager constructs a proxy Manager with default host/port settings.
@@ -58,7 +60,20 @@ func NewManager() *Manager {
 		adapterResolver: provider.GetAdapter,
 		connSem:         map[string]chan struct{}{},
 		codexMaxInFly:   defaultCodexMaxInFlight,
+		cb:              newCircuitBreakerRegistry(),
 	}
+}
+
+func (m *Manager) circuitBreaker() *circuitBreakerRegistry {
+	if m == nil {
+		return nil
+	}
+	m.cbOnce.Do(func() {
+		if m.cb == nil {
+			m.cb = newCircuitBreakerRegistry()
+		}
+	})
+	return m.cb
 }
 
 func (m *Manager) acquireConnSlot(ctx context.Context, cand db.ProviderConnection) (func(), error) {
@@ -536,10 +551,24 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 		}
 	}
 
+	const maxFailoverAttempts = 3
 	var lastErr error
+	revokedConns := map[string]bool{}
+	failedAttempts := 0
 
 	for idx, attempt := range attempts {
 		cand := attempt.cand
+		if revokedConns[cand.ID] {
+			continue
+		}
+		if !m.circuitBreaker().Allow(cand.ID, cand.WorkspaceID) {
+			lastErr = &RouterError{
+				StatusCode: http.StatusServiceUnavailable,
+				Code:       "circuit_open",
+				Message:    fmt.Sprintf("%s devre kesici açık (geçici 5xx koruması)", cand.Label),
+			}
+			continue
+		}
 		targetModel := attempt.targetModel
 		adapter, aErr := m.resolveAdapter(cand.Adapter)
 		if aErr != nil {
@@ -551,6 +580,7 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 			lastErr = slotErr
 			break
 		}
+		attemptStarted := time.Now()
 		var out *provider.StreamOrJSON
 		if kind == "responses" {
 			out, err = adapter.ExecuteResponses(r.Context(), &cand, upstreamBody, targetModel, reqMeta.Stream)
@@ -558,6 +588,7 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 			out, err = adapter.ExecuteChat(r.Context(), &cand, upstreamBody, targetModel, reqMeta.Stream)
 		}
 		if err == nil && out != nil {
+			m.circuitBreaker().RecordSuccess(cand.ID, cand.WorkspaceID)
 			if out.IsStream && out.Body != nil {
 				out.Body = &releaseReadCloser{ReadCloser: out.Body, release: releaseSlot}
 			} else {
@@ -602,27 +633,42 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 				CompletionTokens: cTok,
 				LatencyMS:        time.Since(started).Milliseconds(),
 			})
+			m.keyMgr.ReleaseDailySlot(key.ID)
 			return
 		}
 		releaseSlot()
 
 		lastErr = err
+		failedAttempts++
 		status := http.StatusBadGateway
 		errCode := "upstream_error"
+		retryableFailover := true
 		if upErr, ok := err.(*provider.UpstreamError); ok {
 			status = upErr.StatusCode
 			errCode = upErr.Code
 			if upErr.AuthRevoked {
+				revokedConns[cand.ID] = true
 				_ = db.SetConnectionStatus(cand.ID, "reauth_required", upErr.Message)
 			} else if upErr.ShouldCooldown() {
+				nowUnix := time.Now().Unix()
 				until := time.Now().Add(upErr.CooldownDuration()).Unix()
+				m.circuitBreaker().RecordCooldownSet(cand.ID, cand.WorkspaceID, nowUnix)
 				if cand.ProviderID == "codex" && strings.TrimSpace(cand.WorkspaceID) != "" {
 					_ = db.SetWorkspaceCooldown(cand.ID, cand.WorkspaceID, until, upErr.Message)
 				} else {
 					_ = db.SetConnectionCooldown(cand.ID, until, upErr.Message)
 				}
 			}
+			if status == http.StatusBadRequest || status == http.StatusUnprocessableEntity {
+				retryableFailover = false
+			}
+			if status >= 500 {
+				m.circuitBreaker().RecordFailure(cand.ID, cand.WorkspaceID)
+			}
+		} else {
+			m.circuitBreaker().RecordFailure(cand.ID, cand.WorkspaceID)
 		}
+		_ = attemptStarted
 		_ = db.RecordProxyUsage(&db.ProxyUsageLog{
 			APIKeyID:     key.ID,
 			ConnectionID: cand.ID,
@@ -635,10 +681,11 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 			ErrorCode:    errCode,
 		})
 
-		if !allowFailover || idx == len(attempts)-1 {
+		if !allowFailover || !retryableFailover || failedAttempts >= maxFailoverAttempts || idx == len(attempts)-1 {
 			break
 		}
 	}
+	m.keyMgr.ReleaseDailySlot(key.ID)
 
 	if isAnthropic {
 		writeAnthropicPolicyOrRouterError(w, lastErr)

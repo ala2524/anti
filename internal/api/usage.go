@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/ala2524/anti/internal/db"
+	"github.com/ala2524/anti/internal/paths"
 	"github.com/ala2524/anti/internal/process"
 )
 
@@ -111,6 +113,15 @@ func FetchCLIUsage(ctx context.Context) ([]db.QuotaGroup, error) {
 // SyncActiveCLIUsage fetches live 5h/weekly limits from `agy usage --json`
 // and updates the currently active CLI (`agy`) account in the database.
 func SyncActiveCLIUsage(ctx context.Context) error {
+	if lockDir, dErr := paths.EnsureAgentDir(); dErr == nil {
+		rel, ok, lErr := paths.AcquireFileLock(filepath.Join(lockDir, "credstore.lock"), false)
+		if lErr == nil {
+			if !ok {
+				return nil
+			}
+			defer rel()
+		}
+	}
 	accounts, err := db.ListAccounts()
 	if err != nil || len(accounts) == 0 {
 		return err

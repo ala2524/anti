@@ -742,7 +742,7 @@ func fetchLiveQuotaAndDiag(accessToken string) (*db.Quota, *ProjectDiagnostic, e
 	diag, diagErr := fetchProjectDiagnostic(accessToken)
 	if diagErr != nil {
 		var apiErr *APIError
-		if errors.As(diagErr, &apiErr) && (apiErr.IsAccountBlocked() || apiErr.IsAuthRevoked()) {
+		if errors.As(diagErr, &apiErr) && (apiErr.IsAccountBlocked() || apiErr.IsAuthRevoked() || apiErr.IsRateLimited()) {
 			return nil, nil, apiErr
 		}
 	}
@@ -1116,16 +1116,38 @@ func OpenBrowserWithOptions(rawURL string, opts browser.OpenOptions) error {
 	return browserOpenWithOptsFn(clean, opts)
 }
 
+// IsStickyBlocked reports whether an account carries an explicit [prompt] or [manual] suspension marker
+// that must survive transient API eligibility checks until explicitly probed or unblocked.
+func IsStickyBlocked(account *db.Account) bool {
+	if account == nil || account.Status != "blocked" {
+		return false
+	}
+	rLow := strings.ToLower(strings.TrimSpace(account.StatusReason))
+	return strings.Contains(rLow, "[prompt]") || strings.Contains(rLow, "[manual]")
+}
+
 // CheckAccountEligibilityWithURL checks whether an authenticated account requires browser validation,
 // is blocked, downgraded from paid features, or healthy, returning any non-truncated validation URL.
 func CheckAccountEligibilityWithURL(account *db.Account) (status, reason, validationURL string, err error) {
 	if account == nil || account.Token == nil || strings.TrimSpace(account.Token.AccessToken) == "" {
 		return "", "", "", fmt.Errorf("missing access token")
 	}
+	if account.IsInCooldown() {
+		waitUntil := time.Unix(account.CooldownUntil, 0).Local().Format(time.RFC3339)
+		return "cooldown", fmt.Sprintf("account %s is in rate-limit cooldown until %s", account.Email, waitUntil), "", nil
+	}
 	diag, err := fetchProjectDiagnostic(account.Token.AccessToken)
 	if err != nil {
 		var apiErr *APIError
 		if errors.As(err, &apiErr) {
+			if apiErr.IsRateLimited() {
+				wait := apiErr.RetryAfter
+				if wait <= 0 {
+					wait = 60 * time.Second
+				}
+				_ = db.SetAccountCooldown(account.Email, time.Now().Add(wait).Unix())
+				return "cooldown", apiErr.Error(), "", apiErr
+			}
 			if apiErr.IsAccountBlocked() {
 				valURL := ExtractHTTPURL(apiErr.Message)
 				if valURL != "" || strings.Contains(strings.ToLower(apiErr.Message), "validation_required") {
@@ -1163,6 +1185,8 @@ func applyTokenRefresh(token *db.Token, tr *TokenResponse) {
 	}
 }
 
+var quotaRefreshSF SingleFlight
+
 // RefreshAccountQuota refreshes quota (reusing still-valid access tokens) and persists state/circuit breakers.
 func RefreshAccountQuota(account *db.Account) error {
 	if account == nil || account.Token == nil || account.Token.RefreshToken == "" {
@@ -1172,6 +1196,14 @@ func RefreshAccountQuota(account *db.Account) error {
 		waitUntil := time.Unix(account.CooldownUntil, 0).Local().Format(time.RFC3339)
 		return fmt.Errorf("account %s is in rate-limit cooldown until %s", account.Email, waitUntil)
 	}
+
+	_, err := quotaRefreshSF.Do(strings.ToLower(strings.TrimSpace(account.Email)), func() (any, error) {
+		return nil, refreshAccountQuotaImpl(account)
+	})
+	return err
+}
+
+func refreshAccountQuotaImpl(account *db.Account) error {
 
 	didRefresh := false
 	refreshAndPersist := func() error {
@@ -1263,9 +1295,7 @@ func RefreshAccountQuota(account *db.Account) error {
 		} else if account.Status == "blocked" {
 			// Recover transient API-level blocks when loadCodeAssist + /quota both succeed cleanly,
 			// while preserving explicit [prompt] or [manual] suspension markers until probe/unblock.
-			rLow := strings.ToLower(strings.TrimSpace(account.StatusReason))
-			isStickyBlock := strings.Contains(rLow, "[prompt]") || strings.Contains(rLow, "[manual]")
-			if !isStickyBlock && diag != nil && diag.ProjectID != "" && len(diag.IneligibleReasons) == 0 && quota != nil && len(quota.Models) > 0 {
+			if !IsStickyBlocked(account) && diag != nil && diag.ProjectID != "" && len(diag.IneligibleReasons) == 0 && quota != nil && len(quota.Models) > 0 {
 				_ = db.UpdateAccountStatus(account.Email, "active", "")
 			}
 		}
@@ -1291,11 +1321,31 @@ func ValidateAccount(account *db.Account) (valid bool, refreshed bool, err error
 	if !db.IsTokenExpired(account.Token) {
 		return true, false, nil
 	}
+	if account.IsInCooldown() {
+		waitUntil := time.Unix(account.CooldownUntil, 0).Local().Format(time.RFC3339)
+		return false, false, &APIError{
+			Op:         "token validation cooldown",
+			StatusCode: http.StatusTooManyRequests,
+			Message:    fmt.Sprintf("account %s is in rate-limit cooldown until %s", account.Email, waitUntil),
+		}
+	}
 	if account.Token.RefreshToken == "" {
 		return false, false, fmt.Errorf("no refresh token")
 	}
 	tr, err := RefreshAccessToken(account.Token.RefreshToken)
 	if err != nil {
+		var apiErr *APIError
+		if errors.As(err, &apiErr) {
+			if apiErr.IsRateLimited() {
+				wait := apiErr.RetryAfter
+				if wait <= 0 {
+					wait = 60 * time.Second
+				}
+				_ = db.SetAccountCooldown(account.Email, time.Now().Add(wait).Unix())
+			} else if apiErr.IsAuthRevoked() {
+				_ = db.UpdateAccountStatus(account.Email, "reauth_required", apiErr.Error())
+			}
+		}
 		return false, false, err
 	}
 	applyTokenRefresh(account.Token, tr)

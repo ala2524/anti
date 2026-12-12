@@ -96,6 +96,14 @@ func (a *CodexAdapter) DiscoverModels(ctx context.Context, conn *db.ProviderConn
 					_ = resp.Body.Close()
 					if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 						live = parseCodexModelsPayload(body)
+					} else if resp.StatusCode == http.StatusUnauthorized {
+						_ = db.SetConnectionStatus(conn.ID, "reauth_required", "Codex model discovery unauthorized (401)")
+					} else if resp.StatusCode == http.StatusTooManyRequests {
+						wait := parseCodexRetryAfter(resp.Header)
+						if wait <= 0 {
+							wait = 5 * time.Minute
+						}
+						_ = db.SetConnectionCooldown(conn.ID, time.Now().Add(wait).Unix(), "429 model discovery rate limit")
 					}
 				}
 			}
@@ -181,6 +189,13 @@ func (a *CodexAdapter) ExecuteChat(ctx context.Context, conn *db.ProviderConnect
 	}
 	upstreamStream, observedQuota, err := a.callResponsesStream(ctx, conn, codexBody)
 	if err != nil {
+		if observedQuota != nil {
+			if strings.TrimSpace(conn.WorkspaceID) != "" {
+				_ = db.UpdateWorkspaceQuota(conn.ID, conn.WorkspaceID, observedQuota, conn.PlanType)
+			} else {
+				_ = db.UpdateConnectionQuota(conn.ID, observedQuota, conn.PlanType)
+			}
+		}
 		return nil, err
 	}
 	if stream {
@@ -214,6 +229,13 @@ func (a *CodexAdapter) ExecuteResponses(ctx context.Context, conn *db.ProviderCo
 	}
 	upstreamStream, observedQuota, err := a.callResponsesStream(ctx, conn, codexBody)
 	if err != nil {
+		if observedQuota != nil {
+			if strings.TrimSpace(conn.WorkspaceID) != "" {
+				_ = db.UpdateWorkspaceQuota(conn.ID, conn.WorkspaceID, observedQuota, conn.PlanType)
+			} else {
+				_ = db.UpdateConnectionQuota(conn.ID, observedQuota, conn.PlanType)
+			}
+		}
 		return nil, err
 	}
 	if stream {

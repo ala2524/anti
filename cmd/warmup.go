@@ -2,9 +2,11 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -14,6 +16,7 @@ import (
 	"github.com/ala2524/anti/internal/api"
 	"github.com/ala2524/anti/internal/credstore"
 	"github.com/ala2524/anti/internal/db"
+	"github.com/ala2524/anti/internal/paths"
 	"github.com/ala2524/anti/internal/target"
 )
 
@@ -78,6 +81,9 @@ func runProbe(cmd *cobra.Command, args []string) error {
 	if acc.IsPending() {
 		return fmt.Errorf("account %s is not logged in yet", acc.Email)
 	}
+	if acc.IsInCooldown() {
+		return fmt.Errorf("account %s is in rate-limit cooldown until %s", acc.Email, time.Unix(acc.CooldownUntil, 0).Local().Format(time.RFC3339))
+	}
 	baseCtx := cmd.Context()
 	if baseCtx == nil {
 		baseCtx = context.Background()
@@ -89,11 +95,20 @@ func runProbe(cmd *cobra.Command, args []string) error {
 	defer stopSignals()
 
 	if _, _, err := warmupValidateFn(acc); err != nil {
-		_ = db.UpdateAccountStatus(acc.Email, "reauth_required", err.Error())
+		var apiErr *api.APIError
+		if errors.As(err, &apiErr) && apiErr.IsAuthRevoked() {
+			_ = db.UpdateAccountStatus(acc.Email, "reauth_required", err.Error())
+		}
 		return fmt.Errorf("token validation failed for %s: %w", acc.Email, err)
 	}
 	if acc.Token == nil {
 		return fmt.Errorf("missing decrypted token for %s", acc.Email)
+	}
+
+	if lockDir, dErr := paths.EnsureAgentDir(); dErr == nil {
+		if rel, ok, lErr := paths.AcquireFileLock(filepath.Join(lockDir, "credstore.lock"), true); lErr == nil && ok {
+			defer rel()
+		}
 	}
 
 	origCred, origCredErr := warmupReadCredFn()
@@ -302,6 +317,12 @@ func runWarmup(cmd *cobra.Command, args []string) error {
 	ctx, stopSignals := signal.NotifyContext(baseCtx, os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
 
+	if lockDir, dErr := paths.EnsureAgentDir(); dErr == nil {
+		if rel, ok, lErr := paths.AcquireFileLock(filepath.Join(lockDir, "credstore.lock"), true); lErr == nil && ok {
+			defer rel()
+		}
+	}
+
 	origCred, origCredErr := warmupReadCredFn()
 	origCLIID := db.GetActiveForTarget(string(target.Agy))
 	var origEmail string
@@ -344,7 +365,10 @@ func runWarmup(cmd *cobra.Command, args []string) error {
 
 		cmd.Printf("\n[%d/%d] Checking %s...\n", i+1, len(eligible), acc.Email)
 		if _, _, err := warmupValidateFn(acc); err != nil {
-			_ = db.UpdateAccountStatus(acc.Email, "reauth_required", err.Error())
+			var apiErr *api.APIError
+			if errors.As(err, &apiErr) && apiErr.IsAuthRevoked() {
+				_ = db.UpdateAccountStatus(acc.Email, "reauth_required", err.Error())
+			}
 			return fmt.Errorf("fail-fast on %s token validation: %w", acc.Email, err)
 		}
 		if acc.Token == nil {
@@ -362,6 +386,9 @@ func runWarmup(cmd *cobra.Command, args []string) error {
 			if api.GroupWeeklyStarted(groups, groupVal) {
 				cmd.Printf("  ✓ Weekly timer already active for %s; skipped prompt.\n", acc.Email)
 				skippedCount++
+				if i < len(eligible)-1 {
+					_ = warmupSleepFn(ctx, 2*time.Second)
+				}
 				continue
 			}
 		}

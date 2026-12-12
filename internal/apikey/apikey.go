@@ -52,16 +52,23 @@ func HashKey(plaintext string) string {
 
 // Manager enforces authentication, allowlists, sliding-window RPM, and daily request caps.
 type Manager struct {
-	mu      sync.Mutex
-	windows map[string][]time.Time
-	nowFn   func() time.Time
+	mu            sync.Mutex
+	windows       map[string][]time.Time
+	inFlightDaily map[string]dailyInFlight
+	nowFn         func() time.Time
+}
+
+type dailyInFlight struct {
+	day   string
+	count int
 }
 
 // NewManager initializes a local API key policy manager.
 func NewManager() *Manager {
 	return &Manager{
-		windows: map[string][]time.Time{},
-		nowFn:   time.Now,
+		windows:       map[string][]time.Time{},
+		inFlightDaily: map[string]dailyInFlight{},
+		nowFn:         time.Now,
 	}
 }
 
@@ -132,12 +139,29 @@ func (m *Manager) AuthorizeRequest(rec *db.APIKeyRecord, providerID, model strin
 		}
 	}
 
-	// Daily request cap (UTC day boundary).
+	// Daily request cap (UTC day boundary), fail-closed on DB errors and atomic in-flight reservation.
 	if rec.DailyReqLimit > 0 {
 		now := m.now().UTC()
+		dayKey := now.Format("2006-01-02")
 		dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC).Unix()
 		cnt, err := db.CountAPIKeyDailyRequests(rec.ID, dayStart)
-		if err == nil && cnt >= rec.DailyReqLimit {
+		if err != nil {
+			return &PolicyError{
+				StatusCode: http.StatusServiceUnavailable,
+				Code:       "daily_limit_check_failed",
+				Message:    "Günlük istek limiti doğrulanamadı",
+			}
+		}
+		m.mu.Lock()
+		if m.inFlightDaily == nil {
+			m.inFlightDaily = map[string]dailyInFlight{}
+		}
+		cur := m.inFlightDaily[rec.ID]
+		if cur.day != dayKey {
+			cur = dailyInFlight{day: dayKey, count: 0}
+		}
+		if cnt+cur.count >= rec.DailyReqLimit {
+			m.mu.Unlock()
 			return &PolicyError{
 				StatusCode: http.StatusTooManyRequests,
 				Code:       "daily_limit_exceeded",
@@ -145,6 +169,9 @@ func (m *Manager) AuthorizeRequest(rec *db.APIKeyRecord, providerID, model strin
 				RetryAfter: time.Until(time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, time.UTC)),
 			}
 		}
+		cur.count++
+		m.inFlightDaily[rec.ID] = cur
+		m.mu.Unlock()
 	}
 
 	// Sliding-window 60-second RPM cap.
@@ -166,6 +193,10 @@ func (m *Manager) AuthorizeRequest(rec *db.APIKeyRecord, providerID, model strin
 				retryAfter = time.Second
 			}
 			m.windows[rec.ID] = kept
+			if cur, ok := m.inFlightDaily[rec.ID]; ok && cur.count > 0 {
+				cur.count--
+				m.inFlightDaily[rec.ID] = cur
+			}
 			m.mu.Unlock()
 			return &PolicyError{
 				StatusCode: http.StatusTooManyRequests,
@@ -180,6 +211,19 @@ func (m *Manager) AuthorizeRequest(rec *db.APIKeyRecord, providerID, model strin
 	}
 
 	return nil
+}
+
+// ReleaseDailySlot decrements an in-flight daily reservation once a request has been persisted/finished.
+func (m *Manager) ReleaseDailySlot(keyID string) {
+	if m == nil || keyID == "" {
+		return
+	}
+	m.mu.Lock()
+	if cur, ok := m.inFlightDaily[keyID]; ok && cur.count > 0 {
+		cur.count--
+		m.inFlightDaily[keyID] = cur
+	}
+	m.mu.Unlock()
 }
 
 // ModelMatchesAllowlist reports whether `model` (bare or `provider/model`) matches an allowlist entry.

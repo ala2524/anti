@@ -127,8 +127,10 @@ var verifyAccountCmd = &cobra.Command{
 			_ = db.UpdateAccountStatus(acc.Email, "paid_disabled", eligReason)
 			fmt.Fprintf(out, "⚠ %s: %s\n", acc.Email, eligReason)
 			return nil
+		case "cooldown":
+			return fmt.Errorf("account %s is in rate-limit cooldown: %s", acc.Email, eligReason)
 		case "active":
-			if acc.Status != "" && acc.Status != "active" {
+			if acc.Status != "" && acc.Status != "active" && !api.IsStickyBlocked(acc) {
 				_ = db.UpdateAccountStatus(acc.Email, "active", "")
 			}
 			fmt.Fprintf(out, "✓ %s doğrulandı ve kullanıma hazır (ek hesap onayı gerekmiyor).\n", acc.Email)

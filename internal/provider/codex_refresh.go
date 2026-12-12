@@ -7,11 +7,13 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/ala2524/anti/internal/db"
+	"github.com/ala2524/anti/internal/paths"
 )
 
 const (
@@ -72,14 +74,51 @@ func EnsureFreshCodexAuth(ctx context.Context, conn *db.ProviderConnection, clie
 		return conn.Auth, nil
 	}
 
+	if strings.EqualFold(conn.Status, "reauth_required") {
+		return nil, &UpstreamError{
+			ProviderID:  "codex",
+			StatusCode:  http.StatusUnauthorized,
+			Code:        "reauth_required",
+			Message:     "Codex bağlantısı için yeniden giriş gerekli",
+			AuthRevoked: true,
+		}
+	}
+	if conn.IsInCooldown() {
+		return nil, &UpstreamError{
+			ProviderID: "codex",
+			StatusCode: http.StatusTooManyRequests,
+			Code:       "cooldown",
+			Message:    "Codex bağlantısı cooldown durumunda",
+			RetryAfter: time.Duration(conn.CooldownUntil-time.Now().Unix()) * time.Second,
+		}
+	}
+
 	mu := lockForCodexConnection(conn.ID)
 	mu.Lock()
 	defer mu.Unlock()
 
-	// Re-read the latest DB state after acquiring the lock in case another goroutine already rotated the token.
+	if lockDir, dErr := paths.EnsureAgentDir(); dErr == nil {
+		safeID := strings.NewReplacer("/", "_", "\\", "_", ":", "_").Replace(conn.ID)
+		if rel, ok, lErr := paths.AcquireFileLock(filepath.Join(lockDir, "codex-refresh-"+safeID+".lock"), true); lErr == nil && ok {
+			defer rel()
+		}
+	}
+
+	// Re-read the latest DB state after acquiring the lock in case another process/goroutine already rotated the token.
 	if latest, err := db.GetProviderConnection(conn.ID); err == nil && latest != nil && latest.Auth != nil {
 		conn.Auth = latest.Auth
 		conn.LastRefreshAt = latest.LastRefreshAt
+		conn.Status = latest.Status
+		conn.CooldownUntil = latest.CooldownUntil
+		if strings.EqualFold(conn.Status, "reauth_required") {
+			return nil, &UpstreamError{
+				ProviderID:  "codex",
+				StatusCode:  http.StatusUnauthorized,
+				Code:        "reauth_required",
+				Message:     "Codex bağlantısı için yeniden giriş gerekli",
+				AuthRevoked: true,
+			}
+		}
 		if !NeedsCodexRefresh(conn, time.Now()) {
 			return conn.Auth, nil
 		}
@@ -102,10 +141,11 @@ func EnsureFreshCodexAuth(ctx context.Context, conn *db.ProviderConnection, clie
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 
-	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+	refreshClient := &http.Client{Timeout: 20 * time.Second}
+	if client != nil && client.Transport != nil {
+		refreshClient.Transport = client.Transport
 	}
-	resp, err := client.Do(req)
+	resp, err := refreshClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -117,16 +157,23 @@ func EnsureFreshCodexAuth(ctx context.Context, conn *db.ProviderConnection, clie
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		code, msg := extractUpstreamErrorMessage(body, resp.StatusCode)
+		retryAfter := parseRetryAfterHeader(resp.Header)
 		upErr := &UpstreamError{
 			ProviderID:  "codex",
 			StatusCode:  resp.StatusCode,
 			Code:        code,
 			Message:     msg,
-			RetryAfter:  parseRetryAfterHeader(resp.Header),
+			RetryAfter:  retryAfter,
 			AuthRevoked: resp.StatusCode == http.StatusUnauthorized || strings.Contains(strings.ToLower(msg), "invalid_grant") || strings.Contains(strings.ToLower(msg), "reused"),
 		}
 		if upErr.AuthRevoked {
 			_ = db.SetConnectionStatus(conn.ID, "reauth_required", msg)
+		} else if resp.StatusCode == http.StatusTooManyRequests {
+			wait := retryAfter
+			if wait <= 0 {
+				wait = 300 * time.Second
+			}
+			_ = db.SetConnectionCooldown(conn.ID, time.Now().Unix()+int64(wait.Seconds()), msg)
 		}
 		return nil, upErr
 	}
