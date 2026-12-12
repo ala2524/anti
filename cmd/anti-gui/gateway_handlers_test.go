@@ -346,4 +346,44 @@ func TestGatewayComboTestAndPortableMigrate(t *testing.T) {
 	if stRec.Code != http.StatusOK || !strings.Contains(stRec.Body.String(), `"quota_shield_pct":10`) {
 		t.Fatalf("expected quota_shield_pct:10 in proxy status, got %d %s", stRec.Code, stRec.Body.String())
 	}
+
+	// 4. Antigravity opt-in auto-switch toggle & status exposure
+	t.Setenv("ANTI_ANTIGRAVITY_AUTO_SWITCH", "")
+	asRec := httptest.NewRecorder()
+	handler.ServeHTTP(asRec, httptest.NewRequest(http.MethodPost, "/api/gateway/proxy/antigravity-autoswitch", strings.NewReader(`{"enabled":true}`)))
+	if asRec.Code != http.StatusOK || !strings.Contains(asRec.Body.String(), `"antigravity_auto_switch":true`) {
+		t.Fatalf("POST /api/gateway/proxy/antigravity-autoswitch failed: %d %s", asRec.Code, asRec.Body.String())
+	}
+	stRec2 := httptest.NewRecorder()
+	handler.ServeHTTP(stRec2, httptest.NewRequest(http.MethodGet, "/api/gateway/proxy/status", nil))
+	if stRec2.Code != http.StatusOK || !strings.Contains(stRec2.Body.String(), `"antigravity_auto_switch":true`) {
+		t.Fatalf("expected antigravity_auto_switch:true in proxy status, got %d %s", stRec2.Code, stRec2.Body.String())
+	}
+
+	// 5. Antigravity connection DTO enriches active CLI Google account email
+	tok := &db.Token{Email: "agy-active@example.com", AccessToken: "tok-a", RefreshToken: "tok-r"}
+	if err := db.UpsertAccount("agy-active@example.com", "Agy User", "", tok, nil); err != nil {
+		t.Fatalf("UpsertAccount: %v", err)
+	}
+	agyAcc, err := db.FindAccount("agy-active@example.com")
+	if err != nil {
+		t.Fatalf("FindAccount: %v", err)
+	}
+	if err := db.SetActiveForTarget("agy", agyAcc.ID); err != nil {
+		t.Fatalf("SetActiveForTarget: %v", err)
+	}
+	if _, err := db.UpsertProviderConnection(&db.ProviderConnection{
+		ProviderID: "antigravity",
+		Adapter:    "antigravity_acp",
+		Label:      "Google Antigravity (agy acp)",
+		Enabled:    true,
+		Status:     "healthy",
+	}); err != nil {
+		t.Fatalf("UpsertProviderConnection antigravity: %v", err)
+	}
+	listRec := httptest.NewRecorder()
+	handler.ServeHTTP(listRec, httptest.NewRequest(http.MethodGet, "/api/gateway/connections", nil))
+	if listRec.Code != http.StatusOK || !strings.Contains(listRec.Body.String(), `"agy-active@example.com"`) {
+		t.Fatalf("expected active agy email enriched on GET /api/gateway/connections, got %d %s", listRec.Code, listRec.Body.String())
+	}
 }

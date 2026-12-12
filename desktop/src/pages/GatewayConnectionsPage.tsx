@@ -1,5 +1,6 @@
 import * as React from "react";
 import {
+  Activity,
   AlertTriangle,
   Building2,
   Check,
@@ -13,9 +14,12 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  Shield,
   Trash2,
+  Users,
   X,
 } from "lucide-react";
+import { bridge } from "@/lib/bridge";
 import {
   formatRelativeReset,
   formatShortDate,
@@ -31,11 +35,21 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import type {
+  GatewayACPSession,
   GatewayConnection,
   ProviderPreset,
   WorkspaceInfo,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+
+function formatQuotaGroupTitle(name: string): string {
+  const low = name.trim().toLowerCase();
+  if (low === "gemini models") return "Gemini Modelleri";
+  if (low === "claude & gpt models" || low === "claude and gpt models") {
+    return "Claude & GPT Modelleri";
+  }
+  return name || "Kota Grubu";
+}
 
 interface GatewayConnectionsPageProps {
   presets: ProviderPreset[];
@@ -86,6 +100,9 @@ interface GatewayConnectionsPageProps {
   onDeleteWorkspace: (connId: string, wsId: string) => Promise<void>;
   onDeleteConnection: (conn: GatewayConnection) => void;
   onGoToKeys: () => void;
+  antigravityAutoSwitch?: boolean;
+  onToggleAntigravityAutoSwitch?: (enabled: boolean) => Promise<void>;
+  onGoToAntigravityAccounts?: () => void;
 }
 
 export function GatewayConnectionsPage({
@@ -115,6 +132,9 @@ export function GatewayConnectionsPage({
   onDeleteWorkspace,
   onDeleteConnection,
   onGoToKeys,
+  antigravityAutoSwitch = false,
+  onToggleAntigravityAutoSwitch,
+  onGoToAntigravityAccounts,
 }: GatewayConnectionsPageProps) {
   const compatPresets = React.useMemo(
     () => presets.filter((p) => p.id !== "codex"),
@@ -138,6 +158,31 @@ export function GatewayConnectionsPage({
   const [editingWsId, setEditingWsId] = React.useState<string | null>(null);
   const [wsNameDraft, setWsNameDraft] = React.useState("");
   const [showHiddenWorkspaces, setShowHiddenWorkspaces] = React.useState(false);
+  const [acpSessions, setAcpSessions] = React.useState<GatewayACPSession[]>([]);
+  const [acpFastHits, setAcpFastHits] = React.useState(0);
+  const [acpBusy, setAcpBusy] = React.useState(false);
+
+  const loadAcpSessions = React.useCallback(async () => {
+    try {
+      const res = await bridge.gateway.getSessions();
+      setAcpSessions(res.sessions ?? []);
+      setAcpFastHits(res.fast_lane_hits ?? 0);
+    } catch {
+      // Ignore transient poll errors while proxy is idle or restarting
+    }
+  }, []);
+
+  React.useEffect(() => {
+    if (selectedConn?.provider_id !== "antigravity") {
+      setAcpSessions([]);
+      return;
+    }
+    void loadAcpSessions();
+    const timer = window.setInterval(() => {
+      void loadAcpSessions();
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [selectedConn?.id, selectedConn?.provider_id, loadAcpSessions]);
 
   React.useEffect(() => {
     if (selectedConn) {
@@ -1064,47 +1109,199 @@ export function GatewayConnectionsPage({
               </div>
             ) : null}
 
-            {/* Live Quota Windows (Codex) */}
+            {/* Antigravity Live Status, Active Account, ACP Model & Opt-in Auto-Switch */}
+            {selectedConn.provider_id === "antigravity" ? (
+              <div className="space-y-3 rounded-lg border border-primary/25 bg-primary/5 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 font-semibold text-foreground">
+                    <Users className="h-3.5 w-3.5 text-primary" />
+                    Antigravity Canlı Durum &amp; Otomatik Geçiş
+                  </div>
+                  {onGoToAntigravityAccounts ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={onGoToAntigravityAccounts}
+                      className="h-7 gap-1 text-[11px]"
+                    >
+                      Hesapları Yönet / Değiştir
+                    </Button>
+                  ) : null}
+                </div>
+
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <div className="rounded-md border border-border bg-surface/80 p-2.5 space-y-1">
+                    <div className="text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
+                      Aktif CLI Google Hesabı
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-mono text-xs font-semibold text-foreground">
+                        {selectedConn.email || "Aktif CLI hesabı atanmamış"}
+                      </span>
+                      {selectedConn.plan_type ? (
+                        <Badge variant="outline" className="text-[10px]">
+                          {selectedConn.plan_type}
+                        </Badge>
+                      ) : null}
+                    </div>
+                    <p className="text-[10.5px] text-muted-foreground">
+                      Gateway istekleri aktif CLI (<span className="font-mono">agy acp</span>) oturumunu kullanır; model grubuna göre (Gemini / Claude) ayrı kota değerlendirilir.
+                    </p>
+                  </div>
+
+                  <div className="rounded-md border border-border bg-surface/80 p-2.5 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1 text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
+                        <Shield className="h-3 w-3 text-primary" />
+                        Otomatik Hesap Geçişi (Opt-in)
+                      </span>
+                      <Badge variant={antigravityAutoSwitch ? "success" : "outline"} className="text-[10px]">
+                        {antigravityAutoSwitch ? "Açık" : "Kapalı"}
+                      </Badge>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] text-muted-foreground">
+                        429 / düşük kotada en dolu yedek hesaba geç (saatte en fazla 3, bloke/doğrulama atlanır).
+                      </span>
+                      {onToggleAntigravityAutoSwitch ? (
+                        <Button
+                          size="sm"
+                          variant={antigravityAutoSwitch ? "secondary" : "default"}
+                          disabled={busy}
+                          onClick={() => void onToggleAntigravityAutoSwitch(!antigravityAutoSwitch)}
+                          className="h-7 shrink-0 text-[11px]"
+                        >
+                          {antigravityAutoSwitch ? "Kapat" : "Güvenli Aç"}
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="rounded-md border border-border bg-surface/80 p-2.5 space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
+                      <Activity className="h-3 w-3 text-primary" />
+                      Canlı ACP Oturumları &amp; Aktif Model ({acpSessions.length})
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {acpFastHits > 0 ? (
+                        <Badge variant="outline" className="text-[10px]">
+                          Fast-Lane: {acpFastHits}
+                        </Badge>
+                      ) : null}
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={acpBusy}
+                        onClick={() => {
+                          setAcpBusy(true);
+                          void loadAcpSessions().finally(() => setAcpBusy(false));
+                        }}
+                        className="h-6 px-2 text-[10.5px]"
+                      >
+                        <RefreshCw className={cn("h-3 w-3", acpBusy && "animate-spin")} />
+                      </Button>
+                    </div>
+                  </div>
+                  {acpSessions.length === 0 ? (
+                    <p className="text-[11px] text-muted-foreground">
+                      Aktif ACP oturumu yok (istek geldiğinde seçili modelle otomatik açılır).
+                    </p>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5">
+                      {acpSessions.map((s) => (
+                        <div
+                          key={s.id}
+                          className="flex items-center gap-1.5 rounded border border-border bg-surface px-2 py-1 text-[11px]"
+                        >
+                          <span
+                            className={cn(
+                              "h-2 w-2 rounded-full",
+                              s.in_flight ? "bg-success animate-pulse" : "bg-muted-foreground/50",
+                            )}
+                          />
+                          <span className="font-mono font-semibold text-foreground">{s.model}</span>
+                          <Badge variant={s.in_flight ? "success" : "outline"} className="px-1 py-0 text-[9.5px]">
+                            {s.in_flight ? "Çalışıyor" : "Hazır"}
+                          </Badge>
+                          <span className="text-[10px] text-muted-foreground">{s.turn_count} tur</span>
+                          <button
+                            type="button"
+                            title="ACP oturumunu kapat"
+                            onClick={() => {
+                              void bridge.gateway.closeSession(s.id).then(() => loadAcpSessions());
+                            }}
+                            className="ml-0.5 rounded p-0.5 text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : null}
+
+            {/* Live Quota Windows */}
             {(selectedConn.quota?.usage_groups ?? []).length > 0 ? (
-              <div className="space-y-2">
+              <div className="space-y-2.5">
                 <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                   Canlı Kota Pencereleri
                 </h3>
-                <div className="grid gap-2 sm:grid-cols-2">
-                  {(selectedConn.quota?.usage_groups ?? []).flatMap((g) =>
-                    (g.buckets ?? []).map((b) => (
-                      <div
-                        key={b.id}
-                        className="rounded-lg border border-border bg-surface-sunken/40 p-2.5 space-y-1.5"
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="font-medium text-foreground">{b.name}</span>
-                          <span className="font-mono font-semibold text-foreground">
-                            %{b.remaining_pct} kalan
+                {(selectedConn.quota?.usage_groups ?? []).map((g, gIdx) => {
+                  const groupCount = (selectedConn.quota?.usage_groups ?? []).length;
+                  return (
+                    <div key={`${g.name || "group"}-${gIdx}`} className="space-y-1.5">
+                      {groupCount > 1 || g.description ? (
+                        <div className="flex flex-wrap items-baseline justify-between gap-2 px-0.5">
+                          <span className="text-[11px] font-semibold text-foreground">
+                            {formatQuotaGroupTitle(g.name)}
                           </span>
+                          {g.description ? (
+                            <span className="truncate text-[10.5px] text-muted-foreground max-w-[440px]" title={g.description}>
+                              {g.description}
+                            </span>
+                          ) : null}
                         </div>
-                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-sunken">
+                      ) : null}
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        {(g.buckets ?? []).map((b) => (
                           <div
-                            className={cn(
-                              "h-full rounded-full transition-all",
-                              b.remaining_pct >= 60
-                                ? "bg-success"
-                                : b.remaining_pct >= 25
-                                  ? "bg-warning"
-                                  : "bg-destructive",
-                            )}
-                            style={{ width: `${b.remaining_pct}%` }}
-                          />
-                        </div>
-                        {b.reset_time ? (
-                          <p className="text-[10.5px] text-muted-foreground">
-                            Sıfırlama: {formatShortDate(b.reset_time)} ({formatRelativeReset(b.reset_time)})
-                          </p>
-                        ) : null}
+                            key={`${gIdx}-${b.id}`}
+                            className="rounded-lg border border-border bg-surface-sunken/40 p-2.5 space-y-1.5"
+                          >
+                            <div className="flex items-center justify-between">
+                              <span className="font-medium text-foreground">{b.name}</span>
+                              <span className="font-mono font-semibold text-foreground">
+                                %{b.remaining_pct} kalan
+                              </span>
+                            </div>
+                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-sunken">
+                              <div
+                                className={cn(
+                                  "h-full rounded-full transition-all",
+                                  b.remaining_pct >= 60
+                                    ? "bg-success"
+                                    : b.remaining_pct >= 25
+                                      ? "bg-warning"
+                                      : "bg-destructive",
+                                )}
+                                style={{ width: `${b.remaining_pct}%` }}
+                              />
+                            </div>
+                            {b.reset_time ? (
+                              <p className="text-[10.5px] text-muted-foreground">
+                                Sıfırlama: {formatShortDate(b.reset_time)} ({formatRelativeReset(b.reset_time)})
+                              </p>
+                            ) : null}
+                          </div>
+                        ))}
                       </div>
-                    )),
-                  )}
-                </div>
+                    </div>
+                  );
+                })}
               </div>
             ) : null}
 

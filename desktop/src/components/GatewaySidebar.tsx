@@ -57,11 +57,15 @@ function getCodexWindows(c: GatewayConnection) {
   for (const g of c.quota?.usage_groups ?? []) {
     for (const b of g.buckets ?? []) {
       if (b.window === "5h") {
-        h5 = b.remaining_pct;
-        h5Reset = b.reset_time ?? "";
+        if (h5 === null || b.remaining_pct < h5) {
+          h5 = b.remaining_pct;
+          h5Reset = b.reset_time ?? "";
+        }
       } else if (b.window === "weekly") {
-        wk = b.remaining_pct;
-        wkReset = b.reset_time ?? "";
+        if (wk === null || b.remaining_pct < wk) {
+          wk = b.remaining_pct;
+          wkReset = b.reset_time ?? "";
+        }
       }
     }
   }

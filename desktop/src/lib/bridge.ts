@@ -642,6 +642,13 @@ export const bridge = {
       });
     },
 
+    setAntigravityAutoSwitch(enabled: boolean): Promise<{ antigravity_auto_switch: boolean }> {
+      return fetchJSON<{ antigravity_auto_switch: boolean }>("/api/gateway/proxy/antigravity-autoswitch", {
+        method: "POST",
+        body: JSON.stringify({ enabled }),
+      });
+    },
+
     getUsage(hours = 24, keyId?: string): Promise<GatewayUsageResponse> {
       const params = new URLSearchParams({ hours: String(hours) });
       if (keyId) params.set("key_id", keyId);

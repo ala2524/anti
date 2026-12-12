@@ -90,6 +90,7 @@ func (a *App) registerGatewayRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/gateway/proxy/stop", a.handleGatewayProxyStop)
 	mux.HandleFunc("POST /api/gateway/proxy/autostart", a.handleGatewayProxyAutostart)
 	mux.HandleFunc("POST /api/gateway/proxy/quota-shield", a.handleGatewayProxyQuotaShield)
+	mux.HandleFunc("POST /api/gateway/proxy/antigravity-autoswitch", a.handleGatewayProxyAntigravityAutoSwitch)
 
 	mux.HandleFunc("GET /api/gateway/usage", a.handleGatewayUsage)
 	mux.HandleFunc("GET /api/gateway/sessions", a.handleGatewaySessionsList)
@@ -126,7 +127,7 @@ func toConnectionDTO(c db.ProviderConnection) gatewayConnectionDTO {
 	if c.Auth != nil {
 		hasCred = c.Auth.AccessToken != "" || c.Auth.RefreshToken != "" || c.Auth.StaticAuth != ""
 	}
-	return gatewayConnectionDTO{
+	dto := gatewayConnectionDTO{
 		ID:            c.ID,
 		ProviderID:    c.ProviderID,
 		Adapter:       c.Adapter,
@@ -149,6 +150,36 @@ func toConnectionDTO(c db.ProviderConnection) gatewayConnectionDTO {
 		LastRefreshAt: c.LastRefreshAt,
 		LastUsedAt:    c.LastUsedAt,
 		CreatedAt:     c.CreatedAt,
+	}
+	enrichAntigravityConnectionDTO(&dto)
+	return dto
+}
+
+func enrichAntigravityConnectionDTO(dto *gatewayConnectionDTO) {
+	if dto == nil || !strings.EqualFold(dto.ProviderID, "antigravity") {
+		return
+	}
+	activeID := db.GetActiveForTarget("agy")
+	if activeID == "" {
+		return
+	}
+	accs, err := db.ListAccounts()
+	if err != nil {
+		return
+	}
+	for _, acc := range accs {
+		if acc.ID == activeID {
+			if strings.TrimSpace(dto.Email) == "" {
+				dto.Email = acc.Email
+			}
+			if strings.TrimSpace(dto.PlanType) == "" {
+				dto.PlanType = acc.Tier
+			}
+			if dto.Quota == nil && acc.Quota != nil {
+				dto.Quota = acc.Quota
+			}
+			break
+		}
 	}
 }
 
@@ -920,9 +951,10 @@ func (a *App) handleGatewayProxyStatus(w http.ResponseWriter, r *http.Request) {
 		st = a.proxyMgr.Status()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":           st,
-		"autostart":        strings.TrimSpace(autoRaw) == "true",
-		"quota_shield_pct": proxy.PreExhaustionFloorPct(),
+		"status":                  st,
+		"autostart":               strings.TrimSpace(autoRaw) == "true",
+		"quota_shield_pct":        proxy.PreExhaustionFloorPct(),
+		"antigravity_auto_switch": proxy.AntigravityAutoSwitchEnabled(),
 	})
 }
 
@@ -955,9 +987,10 @@ func (a *App) handleGatewayProxyStart(w http.ResponseWriter, r *http.Request) {
 	_ = db.SetSetting(settingGatewayPort, strconv.Itoa(a.proxyMgr.Status().Port))
 	autoRaw, _ := db.GetSetting(settingGatewayAutostart)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":           a.proxyMgr.Status(),
-		"autostart":        strings.TrimSpace(autoRaw) == "true",
-		"quota_shield_pct": proxy.PreExhaustionFloorPct(),
+		"status":                  a.proxyMgr.Status(),
+		"autostart":               strings.TrimSpace(autoRaw) == "true",
+		"quota_shield_pct":        proxy.PreExhaustionFloorPct(),
+		"antigravity_auto_switch": proxy.AntigravityAutoSwitchEnabled(),
 	})
 }
 
@@ -973,9 +1006,10 @@ func (a *App) handleGatewayProxyStop(w http.ResponseWriter, r *http.Request) {
 		st = a.proxyMgr.Status()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":           st,
-		"autostart":        strings.TrimSpace(autoRaw) == "true",
-		"quota_shield_pct": proxy.PreExhaustionFloorPct(),
+		"status":                  st,
+		"autostart":               strings.TrimSpace(autoRaw) == "true",
+		"quota_shield_pct":        proxy.PreExhaustionFloorPct(),
+		"antigravity_auto_switch": proxy.AntigravityAutoSwitchEnabled(),
 	})
 }
 
@@ -1001,6 +1035,27 @@ func (a *App) handleGatewayProxyQuotaShield(w http.ResponseWriter, r *http.Reque
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"quota_shield_pct": req.QuotaShieldPct,
+	})
+}
+
+func (a *App) handleGatewayProxyAntigravityAutoSwitch(w http.ResponseWriter, r *http.Request) {
+	if err := a.syncGatewayDataPaths(); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	var req struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+	if err := proxy.SetAntigravityAutoSwitchEnabled(req.Enabled); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"antigravity_auto_switch": proxy.AntigravityAutoSwitchEnabled(),
 	})
 }
 

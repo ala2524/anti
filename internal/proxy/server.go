@@ -460,6 +460,8 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 
 	var attempts []executionAttempt
 	allowFailover := strings.ToLower(strings.TrimSpace(key.RoutingMode)) != "pinned" || strings.TrimSpace(key.PinnedWorkspaceID) == ""
+	didAntigravitySwitch := false
+	switchedAccountEmail := ""
 
 	if combo := findMatchingCombo(reqMeta.Model); combo != nil {
 		// Enforce key RPM / daily request limits once per incoming combo request.
@@ -514,6 +516,26 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 				continue
 			}
 			stepCands, sErr := selectCandidatesNoRecord(&stepKey, step.ProviderID, step.Model, stepConns)
+			if sErr != nil && strings.EqualFold(step.ProviderID, "antigravity") && AntigravityAutoSwitchEnabled() && !didAntigravitySwitch {
+				if acc, swErr := TryAutoSwitchAntigravityAccount(stepConns[0].ID, step.Model, EffectiveMinQuotaPct(&stepKey, step.ProviderID)); swErr == nil && acc != nil {
+					didAntigravitySwitch = true
+					switchedAccountEmail = acc.Email
+					if refreshedConns, rErr := db.ListProviderConnections(""); rErr == nil {
+						conns = refreshedConns
+						stepConns = stepConns[:0]
+						for _, c := range conns {
+							if !strings.EqualFold(c.ProviderID, step.ProviderID) {
+								continue
+							}
+							if step.ConnectionID != "" && c.ID != step.ConnectionID {
+								continue
+							}
+							stepConns = append(stepConns, c)
+						}
+					}
+					stepCands, sErr = selectCandidatesNoRecord(&stepKey, step.ProviderID, step.Model, stepConns)
+				}
+			}
 			if sErr != nil {
 				skipReasons = append(skipReasons, step.ProviderID+"/"+step.Model+": "+sErr.Error())
 				continue
@@ -561,6 +583,27 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 		}
 
 		candidates, err := SelectCandidates(key, reqProvider, bareModel, conns)
+		if err != nil && strings.EqualFold(reqProvider, "antigravity") && AntigravityAutoSwitchEnabled() && !didAntigravitySwitch {
+			agConnID := ""
+			for _, c := range conns {
+				if strings.EqualFold(c.ProviderID, "antigravity") {
+					agConnID = c.ID
+					if c.Enabled {
+						break
+					}
+				}
+			}
+			if agConnID != "" {
+				if acc, swErr := TryAutoSwitchAntigravityAccount(agConnID, bareModel, EffectiveMinQuotaPct(key, reqProvider)); swErr == nil && acc != nil {
+					didAntigravitySwitch = true
+					switchedAccountEmail = acc.Email
+					if refreshedConns, rErr := db.ListProviderConnections(""); rErr == nil {
+						conns = refreshedConns
+					}
+					candidates, err = SelectCandidates(key, reqProvider, bareModel, conns)
+				}
+			}
+		}
 		if err != nil {
 			_ = db.RecordProxyUsage(&db.ProxyUsageLog{
 				APIKeyID:   key.ID,
@@ -604,7 +647,8 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 	revokedConns := map[string]bool{}
 	failedAttempts := 0
 
-	for idx, attempt := range attempts {
+	for idx := 0; idx < len(attempts); idx++ {
+		attempt := attempts[idx]
 		cand := attempt.cand
 		if revokedConns[cand.ID] {
 			continue
@@ -662,6 +706,9 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 			w.Header().Set("X-Anti-Model", targetModel)
 			if strings.TrimSpace(cand.WorkspaceID) != "" {
 				w.Header().Set("X-Anti-Workspace", cand.WorkspaceID)
+			}
+			if switchedAccountEmail != "" {
+				w.Header().Set("X-Anti-Account-Switched", switchedAccountEmail)
 			}
 			var streamUsage *provider.TokenUsage
 			if isAnthropic {
@@ -737,6 +784,30 @@ func (m *Manager) handleInference(w http.ResponseWriter, r *http.Request, kind, 
 			LatencyMS:    time.Since(started).Milliseconds(),
 			ErrorCode:    errCode,
 		})
+
+		if strings.EqualFold(cand.ProviderID, "antigravity") &&
+			status == http.StatusTooManyRequests &&
+			AntigravityAutoSwitchEnabled() &&
+			!didAntigravitySwitch {
+			if acc, swErr := TryAutoSwitchAntigravityAccount(cand.ID, targetModel, EffectiveMinQuotaPct(key, cand.ProviderID)); swErr == nil && acc != nil {
+				didAntigravitySwitch = true
+				switchedAccountEmail = acc.Email
+				retried := cand
+				retried.CooldownUntil = 0
+				if acc.Quota != nil {
+					retried.Quota = acc.Quota
+				}
+				retryAttempt := executionAttempt{
+					cand:           retried,
+					targetModel:    targetModel,
+					fastLaneReason: attempt.fastLaneReason,
+				}
+				attempts = append(attempts, executionAttempt{})
+				copy(attempts[idx+2:], attempts[idx+1:])
+				attempts[idx+1] = retryAttempt
+				continue
+			}
+		}
 
 		if !allowFailover || !retryableFailover || failedAttempts >= maxFailoverAttempts || idx == len(attempts)-1 {
 			break

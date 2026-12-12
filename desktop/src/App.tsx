@@ -100,6 +100,7 @@ export default function App() {
   const [proxyStatus, setProxyStatus] = React.useState<GatewayProxyStatus | null>(null);
   const [proxyAutostart, setProxyAutostart] = React.useState(false);
   const [quotaShieldPct, setQuotaShieldPct] = React.useState(5);
+  const [antigravityAutoSwitch, setAntigravityAutoSwitch] = React.useState(false);
   const [proxyBusy, setProxyBusy] = React.useState(false);
   const [gwBusy, setGwBusy] = React.useState(false);
   const [gwLoading, setGwLoading] = React.useState(false);
@@ -349,6 +350,9 @@ export default function App() {
         setProxyAutostart(Boolean(proxyRes.value.autostart));
         if (typeof proxyRes.value.quota_shield_pct === "number") {
           setQuotaShieldPct(proxyRes.value.quota_shield_pct);
+        }
+        if (typeof proxyRes.value.antigravity_auto_switch === "boolean") {
+          setAntigravityAutoSwitch(proxyRes.value.antigravity_auto_switch);
         }
       } else {
         failed.push("proxy durumu");
@@ -855,6 +859,31 @@ export default function App() {
             : "Küresel ön-tüketim kalkanı kapatıldı (yalnızca anahtar bazlı eşik uygulanır).",
         variant: "success",
       });
+    },
+    [toast],
+  );
+
+  const handleToggleAntigravityAutoSwitch = React.useCallback(
+    async (enabled: boolean) => {
+      try {
+        const res = await bridge.gateway.setAntigravityAutoSwitch(enabled);
+        setAntigravityAutoSwitch(Boolean(res.antigravity_auto_switch));
+        toast({
+          title: res.antigravity_auto_switch
+            ? "Antigravity otomatik geçiş açıldı"
+            : "Antigravity otomatik geçiş kapatıldı",
+          description: res.antigravity_auto_switch
+            ? "429 veya düşük kotada saatte en fazla 3 kez en dolu yedek hesaba geçilir."
+            : "Aktif Antigravity CLI hesabı sabit kalır.",
+          variant: "success",
+        });
+      } catch (err) {
+        toast({
+          title: "Otomatik geçiş güncellenemedi",
+          description: err instanceof Error ? err.message : String(err),
+          variant: "destructive",
+        });
+      }
     },
     [toast],
   );
@@ -2389,6 +2418,12 @@ export default function App() {
                     onDeleteWorkspace={handleDeleteGatewayWorkspace}
                     onDeleteConnection={handleDeleteGatewayConnection}
                     onGoToKeys={() => setGatewayTab("keys")}
+                    antigravityAutoSwitch={antigravityAutoSwitch}
+                    onToggleAntigravityAutoSwitch={handleToggleAntigravityAutoSwitch}
+                    onGoToAntigravityAccounts={() => {
+                      setTopMode("antigravity");
+                      setActiveTab("accounts");
+                    }}
                   />
                 ) : null}
 

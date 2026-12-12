@@ -435,6 +435,7 @@ export interface GatewayProxyStatusResponse {
   status: GatewayProxyStatus;
   autostart: boolean;
   quota_shield_pct?: number;
+  antigravity_auto_switch?: boolean;
 }
 
 export interface GatewayACPSession {

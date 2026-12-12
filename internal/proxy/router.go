@@ -279,7 +279,7 @@ func selectCandidatesInternal(key *db.APIKeyRecord, providerID, bareModel string
 		}
 
 		if effMinQuota > 0 {
-			if rem, hasQuota := minRemainingQuotaPct(c.Quota); hasQuota && rem < effMinQuota {
+			if rem, hasQuota := minRemainingQuotaPctForModel(c.Quota, c.ProviderID, bareModel, time.Now()); hasQuota && rem < effMinQuota {
 				skipReasons = append(skipReasons, fmt.Sprintf("%s: kalan kota %%%d < min %%%d", c.Label, rem, effMinQuota))
 				continue
 			}
@@ -304,14 +304,15 @@ func selectCandidatesInternal(key *db.APIKeyRecord, providerID, bareModel string
 		}
 	}
 
+	now := time.Now()
 	switch mode {
 	case "pinned":
 		if key.PinnedWorkspaceID != "" && len(candidates) > 1 {
 			candidates = candidates[:1]
 		} else if len(candidates) > 1 {
 			sort.SliceStable(candidates, func(i, j int) bool {
-				qi, hasI := minRemainingQuotaPct(candidates[i].Quota)
-				qj, hasJ := minRemainingQuotaPct(candidates[j].Quota)
+				qi, hasI := minRemainingQuotaPctForModel(candidates[i].Quota, candidates[i].ProviderID, bareModel, now)
+				qj, hasJ := minRemainingQuotaPctForModel(candidates[j].Quota, candidates[j].ProviderID, bareModel, now)
 				if hasI && hasJ && qi != qj {
 					return qi > qj
 				}
@@ -322,8 +323,8 @@ func selectCandidatesInternal(key *db.APIKeyRecord, providerID, bareModel string
 		// Sort eligible candidates by highest remaining quota first (tie-break by priority),
 		// then pin the currently locked sticky workspace to index 0 if it is still eligible.
 		sort.SliceStable(candidates, func(i, j int) bool {
-			qi, hasI := minRemainingQuotaPct(candidates[i].Quota)
-			qj, hasJ := minRemainingQuotaPct(candidates[j].Quota)
+			qi, hasI := minRemainingQuotaPctForModel(candidates[i].Quota, candidates[i].ProviderID, bareModel, now)
+			qj, hasJ := minRemainingQuotaPctForModel(candidates[j].Quota, candidates[j].ProviderID, bareModel, now)
 			if hasI != hasJ {
 				return hasI
 			}
@@ -354,8 +355,8 @@ func selectCandidatesInternal(key *db.APIKeyRecord, providerID, bareModel string
 		}
 	case "quota_aware":
 		sort.SliceStable(candidates, func(i, j int) bool {
-			qi, hasI := minRemainingQuotaPct(candidates[i].Quota)
-			qj, hasJ := minRemainingQuotaPct(candidates[j].Quota)
+			qi, hasI := minRemainingQuotaPctForModel(candidates[i].Quota, candidates[i].ProviderID, bareModel, now)
+			qj, hasJ := minRemainingQuotaPctForModel(candidates[j].Quota, candidates[j].ProviderID, bareModel, now)
 			if hasI != hasJ {
 				return hasI
 			}
@@ -389,7 +390,6 @@ func selectCandidatesInternal(key *db.APIKeyRecord, providerID, bareModel string
 		})
 	}
 
-	_ = bareModel
 	return candidates, nil
 }
 
@@ -460,6 +460,52 @@ func firstNonEmptyStr(a, b string) string {
 		return a
 	}
 	return b
+}
+
+func quotaGroupMatchesModel(groupName, bareModel string) bool {
+	g := strings.ToLower(strings.TrimSpace(groupName))
+	m := strings.ToLower(strings.TrimSpace(bareModel))
+	if m == "" {
+		return true
+	}
+	if strings.Contains(m, "gemini") {
+		return strings.Contains(g, "gemini")
+	}
+	if strings.Contains(m, "claude") || strings.Contains(m, "gpt") || strings.Contains(m, "opus") || strings.Contains(m, "sonnet") || strings.Contains(m, "haiku") {
+		return strings.Contains(g, "claude") || strings.Contains(g, "gpt")
+	}
+	return true
+}
+
+func minRemainingQuotaPctForModel(q *db.Quota, providerID, bareModel string, now time.Time) (int, bool) {
+	if q == nil {
+		return 0, false
+	}
+	if strings.EqualFold(strings.TrimSpace(providerID), "antigravity") && len(q.UsageGroups) > 0 && strings.TrimSpace(bareModel) != "" {
+		found := false
+		minPct := 100
+		for _, g := range q.UsageGroups {
+			if !quotaGroupMatchesModel(g.Name, bareModel) {
+				continue
+			}
+			for _, b := range g.Buckets {
+				found = true
+				rem := b.RemainingPct
+				if b.ResetTime != "" {
+					if rt, err := time.Parse(time.RFC3339, strings.TrimSpace(b.ResetTime)); err == nil && !rt.After(now) {
+						rem = 100
+					}
+				}
+				if rem < minPct {
+					minPct = rem
+				}
+			}
+		}
+		if found {
+			return minPct, true
+		}
+	}
+	return minRemainingQuotaPctAt(q, now)
 }
 
 func minRemainingQuotaPct(q *db.Quota) (int, bool) {
