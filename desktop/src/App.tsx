@@ -57,13 +57,32 @@ import type {
 } from "@/lib/types";
 import { GatewaySidebar } from "@/components/GatewaySidebar";
 import { AccountsPage } from "@/pages/AccountsPage";
-import { AliasesPage } from "@/pages/AliasesPage";
-import { AntigravityUsagePage } from "@/pages/AntigravityUsagePage";
-import { CommandsPage } from "@/pages/CommandsPage";
-import { GatewayConnectionsPage } from "@/pages/GatewayConnectionsPage";
-import { GatewayKeysPage } from "@/pages/GatewayKeysPage";
-import { GatewayUsagePage } from "@/pages/GatewayUsagePage";
-import { PortablePage } from "@/pages/PortablePage";
+
+const AliasesPage = React.lazy(() =>
+  import("@/pages/AliasesPage").then((m) => ({ default: m.AliasesPage })),
+);
+const AntigravityUsagePage = React.lazy(() =>
+  import("@/pages/AntigravityUsagePage").then((m) => ({
+    default: m.AntigravityUsagePage,
+  })),
+);
+const CommandsPage = React.lazy(() =>
+  import("@/pages/CommandsPage").then((m) => ({ default: m.CommandsPage })),
+);
+const GatewayConnectionsPage = React.lazy(() =>
+  import("@/pages/GatewayConnectionsPage").then((m) => ({
+    default: m.GatewayConnectionsPage,
+  })),
+);
+const GatewayKeysPage = React.lazy(() =>
+  import("@/pages/GatewayKeysPage").then((m) => ({ default: m.GatewayKeysPage })),
+);
+const GatewayUsagePage = React.lazy(() =>
+  import("@/pages/GatewayUsagePage").then((m) => ({ default: m.GatewayUsagePage })),
+);
+const PortablePage = React.lazy(() =>
+  import("@/pages/PortablePage").then((m) => ({ default: m.PortablePage })),
+);
 
 export default function App() {
   const { toggleTheme } = useTheme();
@@ -291,7 +310,7 @@ export default function App() {
     setGwLoading(true);
     try {
       const [presetsRes, connsRes, keysRes, combosRes, proxyRes, usageRes] =
-        await Promise.all([
+        await Promise.allSettled([
           bridge.gateway.getPresets(),
           bridge.gateway.getConnections(),
           bridge.gateway.getKeys(),
@@ -299,24 +318,60 @@ export default function App() {
           bridge.gateway.getProxyStatus(),
           bridge.gateway.getUsage(24),
         ]);
-      setGwPresets(presetsRes.presets ?? []);
-      const conns = connsRes.connections ?? [];
-      setGwConnections(conns);
-      setGwStickyWorkspaces(connsRes.sticky_workspaces ?? {});
-      setGwModelPricing(connsRes.model_pricing ?? {});
-      setSelectedGwConnId((prev) =>
-        prev && conns.some((c) => c.id === prev) ? prev : (conns[0]?.id ?? null),
-      );
-      setGwKeys(keysRes.keys ?? []);
-      setGwCombos(combosRes.combos ?? []);
-      setProxyStatus(proxyRes.status);
-      setProxyAutostart(Boolean(proxyRes.autostart));
-      setGwUsage(usageRes);
-    } catch {
-      // ignore if gateway backend is unavailable
+      const failed: string[] = [];
+      if (presetsRes.status === "fulfilled") {
+        setGwPresets(presetsRes.value.presets ?? []);
+      }
+      if (connsRes.status === "fulfilled") {
+        const conns = connsRes.value.connections ?? [];
+        setGwConnections(conns);
+        setGwStickyWorkspaces(connsRes.value.sticky_workspaces ?? {});
+        setGwModelPricing(connsRes.value.model_pricing ?? {});
+        setSelectedGwConnId((prev) =>
+          prev && conns.some((c) => c.id === prev) ? prev : (conns[0]?.id ?? null),
+        );
+      } else {
+        failed.push("bağlantılar");
+      }
+      if (keysRes.status === "fulfilled") {
+        setGwKeys(keysRes.value.keys ?? []);
+      } else {
+        failed.push("anahtarlar");
+      }
+      if (combosRes.status === "fulfilled") {
+        setGwCombos(combosRes.value.combos ?? []);
+      } else {
+        failed.push("combo'lar");
+      }
+      if (proxyRes.status === "fulfilled") {
+        setProxyStatus(proxyRes.value.status);
+        setProxyAutostart(Boolean(proxyRes.value.autostart));
+      } else {
+        failed.push("proxy durumu");
+      }
+      if (usageRes.status === "fulfilled") {
+        setGwUsage(usageRes.value);
+      }
+      if (failed.length > 0 && failed.length < 4) {
+        toast({
+          title: "Gateway verisi kısmen yüklenemedi",
+          description: `Alınamayan bölümler: ${failed.join(", ")}`,
+          variant: "warning",
+        });
+      }
     } finally {
       setGwLoading(false);
     }
+  }, [toast]);
+
+  const refreshGatewayKeys = React.useCallback(async () => {
+    const res = await bridge.gateway.getKeys();
+    setGwKeys(res.keys ?? []);
+  }, []);
+
+  const refreshGatewayCombos = React.useCallback(async () => {
+    const res = await bridge.gateway.getCombos();
+    setGwCombos(res.combos ?? []);
   }, []);
 
   const handleOpenCodexLoginDialog = React.useCallback((email = "") => {
@@ -825,12 +880,18 @@ export default function App() {
       setGwBusy(true);
       try {
         await bridge.gateway.updateKey(rec.id, { enabled: !rec.enabled });
-        await loadGatewayAll();
+        await refreshGatewayKeys();
+      } catch (err) {
+        toast({
+          title: "Anahtar durumu güncellenemedi",
+          description: err instanceof Error ? err.message : String(err),
+          variant: "destructive",
+        });
       } finally {
         setGwBusy(false);
       }
     },
-    [loadGatewayAll],
+    [refreshGatewayKeys, toast],
   );
 
   const handleUpdateGatewayKey = React.useCallback(
@@ -838,7 +899,7 @@ export default function App() {
       setGwBusy(true);
       try {
         await bridge.gateway.updateKey(id, payload);
-        await loadGatewayAll();
+        await refreshGatewayKeys();
         toast({ title: "API anahtarı güncellendi", variant: "success" });
       } catch (err) {
         toast({
@@ -850,7 +911,7 @@ export default function App() {
         setGwBusy(false);
       }
     },
-    [loadGatewayAll, toast],
+    [refreshGatewayKeys, toast],
   );
 
   const handleCreateGatewayCombo = React.useCallback(
@@ -887,12 +948,18 @@ export default function App() {
       setGwBusy(true);
       try {
         await bridge.gateway.updateCombo(rec.id, { enabled: !rec.enabled });
-        await loadGatewayAll();
+        await refreshGatewayCombos();
+      } catch (err) {
+        toast({
+          title: "Combo durumu güncellenemedi",
+          description: err instanceof Error ? err.message : String(err),
+          variant: "destructive",
+        });
       } finally {
         setGwBusy(false);
       }
     },
-    [loadGatewayAll],
+    [refreshGatewayCombos, toast],
   );
 
   const handleUpdateGatewayCombo = React.useCallback(
@@ -900,7 +967,7 @@ export default function App() {
       setGwBusy(true);
       try {
         const res = await bridge.gateway.updateCombo(id, payload);
-        await loadGatewayAll();
+        await refreshGatewayCombos();
         toast({
           title: "Combo güncellendi",
           description: `combo/${res.combo.name}`,
@@ -916,7 +983,7 @@ export default function App() {
         setGwBusy(false);
       }
     },
-    [loadGatewayAll, toast],
+    [refreshGatewayCombos, toast],
   );
 
   const handleTestGatewayCombo = React.useCallback(
@@ -1008,11 +1075,16 @@ export default function App() {
         }, 2500);
       }
     });
-    void loadCommands(false);
     void loadAppStatus();
     void loadBrowsers();
     void loadGatewayAll();
-  }, [loadAccounts, loadAppStatus, loadBrowsers, loadCommands, loadGatewayAll, loadInfo]);
+  }, [loadAccounts, loadAppStatus, loadBrowsers, loadGatewayAll, loadInfo]);
+
+  React.useEffect(() => {
+    if ((activeTab === "commands" || paletteOpen) && commands.length === 0) {
+      void loadCommands(false);
+    }
+  }, [activeTab, paletteOpen, commands.length, loadCommands]);
 
   // Keep a lightweight SSE lifecycle connection open so closing the OS window
   // automatically stops the background `anti-gui.exe` server after a short reload grace period.
@@ -1092,7 +1164,8 @@ export default function App() {
         void loadAppStatus();
       }
     };
-    const timer = window.setInterval(syncIfVisible, 2000);
+    const pollMs = topMode === "gateway" ? 20000 : 8000;
+    const timer = window.setInterval(syncIfVisible, pollMs);
     window.addEventListener("focus", syncIfVisible);
     document.addEventListener("visibilitychange", syncIfVisible);
     return () => {
@@ -1100,7 +1173,7 @@ export default function App() {
       window.removeEventListener("focus", syncIfVisible);
       document.removeEventListener("visibilitychange", syncIfVisible);
     };
-  }, [loadAppStatus]);
+  }, [loadAppStatus, topMode]);
 
   const sortedAccounts = React.useMemo(
     () => sortAccounts(accounts, sortMode),
@@ -2250,6 +2323,13 @@ export default function App() {
 
             <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
               <div className="min-h-0 flex-1 overflow-y-auto p-4 lg:p-5">
+                <React.Suspense
+                  fallback={
+                    <div className="py-12 text-center text-xs text-muted-foreground">
+                      Yükleniyor…
+                    </div>
+                  }
+                >
                 {gatewayTab === "connections" ? (
                   <GatewayConnectionsPage
                     presets={gwPresets}
@@ -2327,6 +2407,7 @@ export default function App() {
                     onRefresh={(h, kid) => void loadGatewayUsage(h, kid)}
                   />
                 ) : null}
+                </React.Suspense>
               </div>
 
               <AnimatePresence initial={false}>
@@ -2382,6 +2463,13 @@ export default function App() {
 
             <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
               <div className="min-h-0 flex-1 overflow-y-auto p-4 lg:p-5">
+                <React.Suspense
+                  fallback={
+                    <div className="py-12 text-center text-xs text-muted-foreground">
+                      Yükleniyor…
+                    </div>
+                  }
+                >
                 {activeTab === "setup" ? (
                   <PortablePage
                     info={info}
@@ -2470,6 +2558,7 @@ export default function App() {
                     onConfirm={setConfirmState}
                   />
                 ) : null}
+                </React.Suspense>
               </div>
 
               {/* Collapsible Live Output Drawer for non-Commands/non-Accounts pages */}

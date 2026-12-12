@@ -6,11 +6,22 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
+
+func isCandidateIDEExeName(exeFile string) bool {
+	base := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(exeFile), ".exe"))
+	switch base {
+	case "antigravity ide", "antigravityide", "antigravity", "electron":
+		return true
+	default:
+		return false
+	}
+}
 
 func listAllProcesses() ([]procInfo, error) {
 	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
@@ -27,23 +38,25 @@ func listAllProcesses() ([]procInfo, error) {
 
 	var out []procInfo
 	for {
-		pid := int(entry.ProcessID)
 		exe := windows.UTF16ToString(entry.ExeFile[:])
-		if full := queryProcessImagePath(entry.ProcessID); full != "" {
-			exe = full
-		}
-		cmdline := exe
-		if isIDEExecutable(exe, exe, "windows") {
-			if fullCmd := queryProcessCommandLine(entry.ProcessID); fullCmd != "" {
-				cmdline = fullCmd
+		if isCandidateIDEExeName(exe) {
+			pid := int(entry.ProcessID)
+			if full := queryProcessImagePath(entry.ProcessID); full != "" {
+				exe = full
 			}
+			cmdline := exe
+			if isIDEExecutable(exe, exe, "windows") {
+				if fullCmd := queryProcessCommandLine(entry.ProcessID); fullCmd != "" {
+					cmdline = fullCmd
+				}
+			}
+			out = append(out, procInfo{
+				pid:     pid,
+				ppid:    int(entry.ParentProcessID),
+				exePath: exe,
+				cmdline: cmdline,
+			})
 		}
-		out = append(out, procInfo{
-			pid:     pid,
-			ppid:    int(entry.ParentProcessID),
-			exePath: exe,
-			cmdline: cmdline,
-		})
 		if err := windows.Process32Next(snap, &entry); err != nil {
 			break
 		}

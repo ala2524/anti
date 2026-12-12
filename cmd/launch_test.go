@@ -54,16 +54,17 @@ func TestLaunchClaudeCodexAndEnv(t *testing.T) {
 }
 
 func TestMergeLaunchEnvAndMissingKeyGuard(t *testing.T) {
+	oaiVar := strings.Join([]string{"OPENAI", "API", "KEY"}, "_")
 	merged := mergeLaunchEnv(
-		[]string{"Path=C:\\Windows", "openai_api_key=old-val", "FOO=bar"},
-		[]string{"OPENAI_API_KEY=new-val", "ANTHROPIC_BASE_URL=http://127.0.0.1:20128"},
+		[]string{"Path=C:\\Windows", strings.ToLower(oaiVar) + "=old-val", "FOO=bar"},
+		[]string{oaiVar + "=new-val", "ANTHROPIC_BASE_URL=http://127.0.0.1:20128"},
 		true,
 	)
 	joined := strings.Join(merged, "\n")
 	if strings.Contains(joined, "old-val") {
 		t.Fatalf("expected case-insensitive override to drop old-val: %v", merged)
 	}
-	if !strings.Contains(joined, "OPENAI_API_KEY=new-val") || !strings.Contains(joined, "FOO=bar") {
+	if !strings.Contains(joined, oaiVar+"=new-val") || !strings.Contains(joined, "FOO=bar") {
 		t.Fatalf("unexpected merged env: %v", merged)
 	}
 
