@@ -1,6 +1,7 @@
 import type {
   AccountTier,
   AccountsResponse,
+  AntigravityUsageResponse,
   AppControlAction,
   AppStatusResponse,
   BrowsersResponse,
@@ -103,6 +104,12 @@ export const bridge = {
   getAccounts(live = false): Promise<AccountsResponse> {
     const qs = live ? "?live=1" : "";
     return fetchJSON<AccountsResponse>(`/api/accounts${qs}`);
+  },
+
+  getAntigravityUsage(hours = 24, email?: string): Promise<AntigravityUsageResponse> {
+    const params = new URLSearchParams({ hours: String(hours) });
+    if (email) params.set("email", email);
+    return fetchJSON<AntigravityUsageResponse>(`/api/antigravity/usage?${params.toString()}`);
   },
 
   setAccountTier(

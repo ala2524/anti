@@ -320,7 +320,7 @@ export const PROJECT_QUICK_ACTIONS: ProjectQuickAction[] = [
   },
 ];
 
-export type NavTabId = "setup" | "accounts" | "commands" | "aliases";
+export type NavTabId = "setup" | "accounts" | "usage" | "commands" | "aliases";
 
 export interface GatewayNavItemMeta {
   id: GatewayTabId;
@@ -371,15 +371,21 @@ export const NAV_ITEMS: NavItemMeta[] = [
     description: "Tek tuşla Login, Switch, Remove, kalan ve kullanılan kota takibi",
   },
   {
+    id: "usage",
+    label: "Kullanım & Loglar",
+    shortcut: "Alt+3",
+    description: "Antigravity hesap havuzu kota analizi, tüketim grafiği ve işlem geçmişi",
+  },
+  {
     id: "commands",
     label: "Komut Merkezi",
-    shortcut: "Alt+3",
+    shortcut: "Alt+4",
     description: "Dinamik CLI komutları ve canlı terminal",
   },
   {
     id: "aliases",
     label: "Kısayollar & Yedek",
-    shortcut: "Alt+4",
+    shortcut: "Alt+5",
     description: "Takma adlar, yedekleme ve klavye kısayolları",
   },
 ];

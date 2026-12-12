@@ -693,6 +693,7 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/commands", a.handleCommands)
 	mux.HandleFunc("GET /api/commands/{name}", a.handleCommandDetail)
 	mux.HandleFunc("GET /api/accounts", a.handleAccounts)
+	mux.HandleFunc("GET /api/antigravity/usage", a.handleAntigravityUsage)
 	mux.HandleFunc("POST /api/accounts/register", a.handleRegisterAccounts)
 	mux.HandleFunc("POST /api/account-tier", a.handleSetAccountTier)
 	mux.HandleFunc("GET /api/backup/portable-zip", a.handlePortableZipBackup)
@@ -856,6 +857,7 @@ func (a *App) handleAccounts(w http.ResponseWriter, r *http.Request) {
 				a.accountsSyncMu.Lock()
 				a.lastLiveSync = now
 				a.accountsSyncMu.Unlock()
+				go a.recordAntigravitySnapshots(parsed, "live")
 				writeJSON(w, http.StatusOK, AccountsResponse{
 					Accounts:     parsed,
 					Raw:          cleanJSON,
@@ -871,6 +873,7 @@ func (a *App) handleAccounts(w http.ResponseWriter, r *http.Request) {
 	cleanFB := StripANSI(jsonFallback)
 	if fbErr == nil {
 		if parsed, ok := ParseAccountsJSON(cleanFB); ok {
+			go a.recordAntigravitySnapshots(parsed, "cached")
 			ttl := a.effectiveLiveSyncTTL()
 			a.accountsSyncMu.Lock()
 			last := a.lastLiveSync
@@ -1143,6 +1146,7 @@ func (a *App) executeJob(ctx context.Context, job *Job, antiPath string, fullArg
 		}
 	}
 	job.finish(exitCode, errMsg)
+	go a.recordAntigravityCommandActivity(job.CommandLine, exitCode)
 	a.invalidateLiveSyncCache()
 }
 

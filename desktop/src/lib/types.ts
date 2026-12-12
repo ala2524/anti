@@ -497,3 +497,40 @@ export interface GatewayUsageResponse {
   summary: GatewayUsageSummary;
   logs: GatewayUsageLog[];
 }
+
+export interface AntigravityTimeBucket {
+  bucket_unix: number;
+  samples: number;
+  gem_pro_rem_pct: number;
+  gem_flash_rem_pct: number;
+  claude_rem_pct: number;
+  five_hour_rem_pct: number;
+  gem_pro_used_pct: number;
+  gem_flash_used_pct: number;
+  claude_used_pct: number;
+  five_hour_used_pct: number;
+}
+
+export interface AntigravityUsageSummary {
+  since_unix: number;
+  switch_count: number;
+  refresh_count: number;
+  warmup_count: number;
+  snapshot_count: number;
+  time_series?: AntigravityTimeBucket[];
+}
+
+export interface AntigravityActivityLog {
+  id: number;
+  timestamp: number;
+  email?: string;
+  action: string;
+  target?: string;
+  status: string;
+  detail?: string;
+}
+
+export interface AntigravityUsageResponse {
+  summary: AntigravityUsageSummary;
+  logs: AntigravityActivityLog[];
+}

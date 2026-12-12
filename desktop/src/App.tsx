@@ -36,6 +36,7 @@ import type {
   AccountSortMode,
   AccountSummary,
   AccountTier,
+  AntigravityUsageResponse,
   AppControlAction,
   AppStatusResponse,
   BrowserInfo,
@@ -57,6 +58,7 @@ import type {
 import { GatewaySidebar } from "@/components/GatewaySidebar";
 import { AccountsPage } from "@/pages/AccountsPage";
 import { AliasesPage } from "@/pages/AliasesPage";
+import { AntigravityUsagePage } from "@/pages/AntigravityUsagePage";
 import { CommandsPage } from "@/pages/CommandsPage";
 import { GatewayConnectionsPage } from "@/pages/GatewayConnectionsPage";
 import { GatewayKeysPage } from "@/pages/GatewayKeysPage";
@@ -92,6 +94,8 @@ export default function App() {
   const [accounts, setAccounts] = React.useState<AccountSummary[]>([]);
   const [loadingAccounts, setLoadingAccounts] = React.useState(true);
   const [accountsError, setAccountsError] = React.useState<string | null>(null);
+  const [agUsage, setAgUsage] = React.useState<AntigravityUsageResponse | null>(null);
+  const [loadingAgUsage, setLoadingAgUsage] = React.useState(false);
   const [selectedEmail, setSelectedEmail] = React.useState<string | null>(null);
   const [sortMode, setSortMode] = React.useState<AccountSortMode>("recommended");
   const [browsers, setBrowsers] = React.useState<BrowserInfo[]>([]);
@@ -252,6 +256,30 @@ export default function App() {
     },
     [],
   );
+
+  const loadAntigravityUsage = React.useCallback(
+    async (hours = 24, email?: string, liveAccounts = false) => {
+      setLoadingAgUsage(true);
+      try {
+        if (liveAccounts) {
+          await loadAccounts(true);
+        }
+        const res = await bridge.getAntigravityUsage(hours, email);
+        setAgUsage(res);
+      } catch {
+        // ignore transient usage load error
+      } finally {
+        setLoadingAgUsage(false);
+      }
+    },
+    [loadAccounts],
+  );
+
+  React.useEffect(() => {
+    if (topMode === "antigravity" && activeTab === "usage") {
+      void loadAntigravityUsage(24);
+    }
+  }, [topMode, activeTab, loadAntigravityUsage]);
 
   const loadGatewayAll = React.useCallback(async () => {
     setGwLoading(true);
@@ -2203,6 +2231,15 @@ export default function App() {
                     onStopJob={handleStopJob}
                     onClearTerminal={handleClearTerminal}
                     onConfirm={setConfirmState}
+                  />
+                ) : null}
+
+                {activeTab === "usage" ? (
+                  <AntigravityUsagePage
+                    accounts={accounts}
+                    usage={agUsage}
+                    loading={loadingAgUsage || loadingAccounts}
+                    onRefresh={(h, em, live) => void loadAntigravityUsage(h, em, live)}
                   />
                 ) : null}
 

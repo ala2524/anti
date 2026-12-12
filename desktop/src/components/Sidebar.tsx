@@ -76,6 +76,7 @@ export interface SidebarProps {
 const TAB_ICONS: Record<NavTabId, typeof Users> = {
   setup: FolderCog,
   accounts: Users,
+  usage: Activity,
   commands: Terminal,
   aliases: Bookmark,
 };

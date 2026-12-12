@@ -272,6 +272,30 @@ func ensureSchema(dbPath string) error {
 			updated_at INTEGER NOT NULL
 		);
 		CREATE INDEX IF NOT EXISTS idx_proxy_combos_name ON proxy_combos(name);
+		CREATE TABLE IF NOT EXISTS account_usage_snapshots (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			timestamp INTEGER NOT NULL,
+			email TEXT NOT NULL,
+			tier TEXT DEFAULT '',
+			gem_pro_pct INTEGER DEFAULT -1,
+			gem_flash_pct INTEGER DEFAULT -1,
+			claude_pct INTEGER DEFAULT -1,
+			five_hour_pct INTEGER DEFAULT -1,
+			weekly_pct INTEGER DEFAULT -1,
+			source TEXT DEFAULT ''
+		);
+		CREATE INDEX IF NOT EXISTS idx_acc_snap_ts ON account_usage_snapshots(timestamp);
+		CREATE INDEX IF NOT EXISTS idx_acc_snap_email_ts ON account_usage_snapshots(email, timestamp);
+		CREATE TABLE IF NOT EXISTS account_activity_logs (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			timestamp INTEGER NOT NULL,
+			email TEXT DEFAULT '',
+			action TEXT NOT NULL,
+			target TEXT DEFAULT '',
+			status TEXT DEFAULT 'ok',
+			detail TEXT DEFAULT ''
+		);
+		CREATE INDEX IF NOT EXISTS idx_acc_act_ts ON account_activity_logs(timestamp);
 	`)
 	if err != nil {
 		return err
