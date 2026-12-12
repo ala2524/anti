@@ -75,6 +75,7 @@ func defaultSpawnACP(ctx context.Context) (acpProc, string, error) {
 	}
 	cmd := exec.CommandContext(ctx, bin, "acp", "--stdio", "--disable-telemetry", "--include-default-customizations=false")
 	cmd.Dir = scratchDir
+	hideACPProcessWindow(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		_ = os.RemoveAll(scratchDir)

@@ -299,7 +299,7 @@ func (a *AntigravityACPAdapter) execute(_ context.Context, _ *db.ProviderConnect
 		go func() {
 			defer pw.Close()
 			var outChars int
-			stopReason, pErr := sess.promptStream(promptText, func(kind, text string) {
+			emitChunk := func(kind, text string) {
 				outChars += len(text)
 				delta := map[string]any{}
 				if kind == "thinking" {
@@ -319,7 +319,20 @@ func (a *AntigravityACPAdapter) execute(_ context.Context, _ *db.ProviderConnect
 				if b, mErr := json.Marshal(chunk); mErr == nil {
 					_, _ = fmt.Fprintf(pw, "data: %s\n\n", string(b))
 				}
-			})
+			}
+			stopReason, pErr := sess.promptStream(promptText, emitChunk)
+			if pErr != nil && reused && outChars == 0 {
+				pool.Drop(sessionKey)
+				if freshSess, _, acqErr := pool.Acquire(sessionKey, model); acqErr == nil {
+					sess = freshSess
+					promptText = fullPrompt
+					estPromptTokens = len(promptText) / 4
+					if estPromptTokens < 1 {
+						estPromptTokens = 1
+					}
+					stopReason, pErr = sess.promptStream(promptText, emitChunk)
+				}
+			}
 			if pErr != nil {
 				pool.Drop(sessionKey)
 				_ = mapACPErrorToUpstream(pErr)
@@ -368,13 +381,26 @@ func (a *AntigravityACPAdapter) execute(_ context.Context, _ *db.ProviderConnect
 	}
 
 	var textBuf, thinkBuf strings.Builder
-	stopReason, pErr := sess.promptStream(promptText, func(kind, text string) {
+	collectChunk := func(kind, text string) {
 		if kind == "thinking" {
 			thinkBuf.WriteString(text)
 		} else {
 			textBuf.WriteString(text)
 		}
-	})
+	}
+	stopReason, pErr := sess.promptStream(promptText, collectChunk)
+	if pErr != nil && reused && textBuf.Len() == 0 && thinkBuf.Len() == 0 {
+		pool.Drop(sessionKey)
+		if freshSess, _, acqErr := pool.Acquire(sessionKey, model); acqErr == nil {
+			sess = freshSess
+			promptText = fullPrompt
+			estPromptTokens = len(promptText) / 4
+			if estPromptTokens < 1 {
+				estPromptTokens = 1
+			}
+			stopReason, pErr = sess.promptStream(promptText, collectChunk)
+		}
+	}
 	if pErr != nil {
 		pool.Drop(sessionKey)
 		return nil, mapACPErrorToUpstream(pErr)
