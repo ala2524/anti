@@ -358,7 +358,7 @@ go build -o anti-gui ./cmd/anti-gui
 Build a self-contained Windows `amd64` portable release bundle (`dist/anti-<Version>-windows-amd64/` and `dist/anti-<Version>-windows-amd64.zip`) from PowerShell 5.1+:
 
 ```powershell
-.\scripts\build-release.ps1 -Version v1.0.4
+.\scripts\build-release.ps1 -Version v1.0.5
 # Optional flags: -OutDir dist -SkipZip
 ```
 
