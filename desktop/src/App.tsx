@@ -99,6 +99,7 @@ export default function App() {
   const [gwCombos, setGwCombos] = React.useState<GatewayComboRecord[]>([]);
   const [proxyStatus, setProxyStatus] = React.useState<GatewayProxyStatus | null>(null);
   const [proxyAutostart, setProxyAutostart] = React.useState(false);
+  const [quotaShieldPct, setQuotaShieldPct] = React.useState(5);
   const [proxyBusy, setProxyBusy] = React.useState(false);
   const [gwBusy, setGwBusy] = React.useState(false);
   const [gwLoading, setGwLoading] = React.useState(false);
@@ -346,6 +347,9 @@ export default function App() {
       if (proxyRes.status === "fulfilled") {
         setProxyStatus(proxyRes.value.status);
         setProxyAutostart(Boolean(proxyRes.value.autostart));
+        if (typeof proxyRes.value.quota_shield_pct === "number") {
+          setQuotaShieldPct(proxyRes.value.quota_shield_pct);
+        }
       } else {
         failed.push("proxy durumu");
       }
@@ -837,6 +841,22 @@ export default function App() {
       setProxyAutostart(Boolean(res.autostart));
     },
     [],
+  );
+
+  const handleSaveQuotaShield = React.useCallback(
+    async (pct: number) => {
+      const res = await bridge.gateway.setProxyQuotaShield(pct);
+      setQuotaShieldPct(res.quota_shield_pct);
+      toast({
+        title: "Kota Kalkanı güncellendi",
+        description:
+          res.quota_shield_pct > 0
+            ? `Resmi hesaplarda kalan kota %${res.quota_shield_pct} altına düşmeden yedeğe geçilir.`
+            : "Küresel ön-tüketim kalkanı kapatıldı (yalnızca anahtar bazlı eşik uygulanır).",
+        variant: "success",
+      });
+    },
+    [toast],
   );
 
   const handleCreateGatewayKey = React.useCallback(
@@ -2376,6 +2396,7 @@ export default function App() {
                   <GatewayKeysPage
                     proxyStatus={proxyStatus}
                     autostart={proxyAutostart}
+                    quotaShieldPct={quotaShieldPct}
                     proxyBusy={proxyBusy}
                     presets={gwPresets}
                     connections={gwConnections}
@@ -2386,6 +2407,7 @@ export default function App() {
                     onStartProxy={handleStartProxy}
                     onStopProxy={handleStopProxy}
                     onToggleAutostart={handleToggleProxyAutostart}
+                    onSaveQuotaShield={handleSaveQuotaShield}
                     onRefreshModels={handleRefreshAllGatewayConnections}
                     onCreateKey={handleCreateGatewayKey}
                     onToggleKey={handleToggleGatewayKey}

@@ -33,6 +33,16 @@ func (a *App) syncGatewayDataPaths() error {
 	return db.EnsureStore()
 }
 
+func (a *App) preferredGatewayPort() int {
+	port := proxy.DefaultPort
+	if pRaw, ok := db.GetSetting(settingGatewayPort); ok {
+		if p, err := strconv.Atoi(strings.TrimSpace(pRaw)); err == nil && p > 0 && p <= 65535 {
+			return p
+		}
+	}
+	return port
+}
+
 func (a *App) maybeAutostartGateway() {
 	if a.proxyMgr == nil {
 		return
@@ -44,13 +54,7 @@ func (a *App) maybeAutostartGateway() {
 	if !ok || strings.TrimSpace(raw) != "true" {
 		return
 	}
-	port := proxy.DefaultPort
-	if pRaw, ok := db.GetSetting(settingGatewayPort); ok {
-		if p, err := strconv.Atoi(strings.TrimSpace(pRaw)); err == nil && p > 0 {
-			port = p
-		}
-	}
-	_ = a.proxyMgr.Start(proxy.DefaultHost, port, false)
+	_ = a.proxyMgr.Start(proxy.DefaultHost, a.preferredGatewayPort(), false)
 }
 
 func (a *App) registerGatewayRoutes(mux *http.ServeMux) {
@@ -85,6 +89,7 @@ func (a *App) registerGatewayRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/gateway/proxy/start", a.handleGatewayProxyStart)
 	mux.HandleFunc("POST /api/gateway/proxy/stop", a.handleGatewayProxyStop)
 	mux.HandleFunc("POST /api/gateway/proxy/autostart", a.handleGatewayProxyAutostart)
+	mux.HandleFunc("POST /api/gateway/proxy/quota-shield", a.handleGatewayProxyQuotaShield)
 
 	mux.HandleFunc("GET /api/gateway/usage", a.handleGatewayUsage)
 	mux.HandleFunc("GET /api/gateway/sessions", a.handleGatewaySessionsList)
@@ -915,8 +920,9 @@ func (a *App) handleGatewayProxyStatus(w http.ResponseWriter, r *http.Request) {
 		st = a.proxyMgr.Status()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":    st,
-		"autostart": strings.TrimSpace(autoRaw) == "true",
+		"status":           st,
+		"autostart":        strings.TrimSpace(autoRaw) == "true",
+		"quota_shield_pct": proxy.PreExhaustionFloorPct(),
 	})
 }
 
@@ -945,11 +951,13 @@ func (a *App) handleGatewayProxyStart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	a.notifyProxyStateChanged()
 	_ = db.SetSetting(settingGatewayPort, strconv.Itoa(a.proxyMgr.Status().Port))
 	autoRaw, _ := db.GetSetting(settingGatewayAutostart)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":    a.proxyMgr.Status(),
-		"autostart": strings.TrimSpace(autoRaw) == "true",
+		"status":           a.proxyMgr.Status(),
+		"autostart":        strings.TrimSpace(autoRaw) == "true",
+		"quota_shield_pct": proxy.PreExhaustionFloorPct(),
 	})
 }
 
@@ -957,6 +965,7 @@ func (a *App) handleGatewayProxyStop(w http.ResponseWriter, r *http.Request) {
 	if a.proxyMgr != nil {
 		_ = a.proxyMgr.Stop(r.Context())
 	}
+	a.notifyProxyStateChanged()
 	_ = a.syncGatewayDataPaths()
 	autoRaw, _ := db.GetSetting(settingGatewayAutostart)
 	st := proxy.ProxyStatus{Host: proxy.DefaultHost, Port: proxy.DefaultPort, BaseURL: fmt.Sprintf("http://%s:%d/v1", proxy.DefaultHost, proxy.DefaultPort)}
@@ -964,8 +973,34 @@ func (a *App) handleGatewayProxyStop(w http.ResponseWriter, r *http.Request) {
 		st = a.proxyMgr.Status()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":    st,
-		"autostart": strings.TrimSpace(autoRaw) == "true",
+		"status":           st,
+		"autostart":        strings.TrimSpace(autoRaw) == "true",
+		"quota_shield_pct": proxy.PreExhaustionFloorPct(),
+	})
+}
+
+func (a *App) handleGatewayProxyQuotaShield(w http.ResponseWriter, r *http.Request) {
+	if err := a.syncGatewayDataPaths(); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	var req struct {
+		QuotaShieldPct int `json:"quota_shield_pct"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+	if req.QuotaShieldPct < 0 || req.QuotaShieldPct > 50 {
+		writeError(w, http.StatusBadRequest, "quota_shield_pct 0..50 arasında olmalıdır")
+		return
+	}
+	if err := db.SetSetting("quota_shield_pct", strconv.Itoa(req.QuotaShieldPct)); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"quota_shield_pct": req.QuotaShieldPct,
 	})
 }
 

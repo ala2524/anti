@@ -968,3 +968,62 @@ func (f *fakeHeaderProxyAdapter) ExecuteChat(_ context.Context, _ *db.ProviderCo
 		JSONBody:    []byte(`{"id":"chatcmpl-hdr","object":"chat.completion","model":"` + model + `","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`),
 	}, nil
 }
+
+func TestQuotaShieldExpiredResetAutoRecoveryAndPreExhaustionFloor(t *testing.T) {
+	setupProxyTestDB(t)
+	ClearStickyChoices()
+	t.Cleanup(ClearStickyChoices)
+
+	now := time.Now().UTC()
+	expiredReset := now.Add(-2 * time.Minute).Format(time.RFC3339)
+	activeReset := now.Add(2 * time.Hour).Format(time.RFC3339)
+
+	conns := []db.ProviderConnection{
+		{
+			ID:         "c-near-exhausted",
+			ProviderID: "codex",
+			Adapter:    "codex_oauth",
+			Label:      "codex-low",
+			Enabled:    true,
+			Status:     "active",
+			Workspaces: []db.WorkspaceInfo{
+				{
+					ID:      "ws-low-active",
+					Name:    "Near Limit",
+					Enabled: true,
+					Quota: &db.Quota{UsageGroups: []db.QuotaGroup{{
+						Name:    "Codex",
+						Buckets: []db.QuotaBucket{{ID: "codex_5h", Window: "5h", RemainingPct: 3, UsedPct: 97, ResetTime: activeReset}},
+					}}},
+				},
+				{
+					ID:      "ws-expired-recovered",
+					Name:    "Reset Done",
+					Enabled: true,
+					Quota: &db.Quota{UsageGroups: []db.QuotaGroup{{
+						Name:    "Codex",
+						Buckets: []db.QuotaBucket{{ID: "codex_5h", Window: "5h", RemainingPct: 1, UsedPct: 99, ResetTime: expiredReset}},
+					}}},
+				},
+			},
+		},
+	}
+
+	// Even with key MinQuotaPct=0, PreExhaustionFloorPct (default 5%) protects ws-low-active (3% remaining),
+	// while ws-expired-recovered auto-recovers to 100% because its reset_time already passed!
+	key := &db.APIKeyRecord{ID: "k-shield", RoutingMode: "sticky_drain", MinQuotaPct: 0}
+	cands, err := SelectCandidates(key, "codex", "gpt-5.4", conns)
+	if err != nil {
+		t.Fatalf("SelectCandidates failed: %v", err)
+	}
+	if len(cands) != 1 || cands[0].WorkspaceID != "ws-expired-recovered" {
+		t.Fatalf("expected only recovered ws-expired-recovered (ws-low-active shielded at 3%% < 5%%), got %#v", cands)
+	}
+
+	// Setting ANTI_QUOTA_SHIELD_PCT=0 disables the global reserve floor.
+	t.Setenv("ANTI_QUOTA_SHIELD_PCT", "0")
+	candsAll, err := SelectCandidates(key, "codex", "gpt-5.4", conns)
+	if err != nil || len(candsAll) != 2 {
+		t.Fatalf("expected both workspaces when shield=0, got len=%d err=%v", len(candsAll), err)
+	}
+}

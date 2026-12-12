@@ -76,6 +76,7 @@ type InfoResponse struct {
 	PathInstalled      bool               `json:"path_installed"`
 	PathTargetDir      string             `json:"path_target_dir,omitempty"`
 	PathSupported      bool               `json:"path_supported"`
+	TrayActive         bool               `json:"tray_active"`
 	DeviceVerification device.Status      `json:"device_verification"`
 }
 
@@ -175,6 +176,7 @@ type AppConfig struct {
 	AutoShutdownOnDisconnect bool
 	DisconnectGrace          time.Duration
 	SessionToken             string
+	DeferAutostart           bool
 }
 
 // App coordinates CLI execution, portable state, help caching, and SSE jobs.
@@ -227,7 +229,9 @@ type App struct {
 	activeClients   int
 	disconnectTimer *time.Timer
 
-	proxyMgr *proxy.Manager
+	proxyMgr           *proxy.Manager
+	trayActive         atomic.Bool
+	onProxyStateChange atomic.Value // stores func()
 }
 
 func NewApp(cfg AppConfig) *App {
@@ -256,8 +260,30 @@ func NewApp(cfg AppConfig) *App {
 	}
 
 	a.refreshPortableStateLocked()
-	a.maybeAutostartGateway()
+	if !cfg.DeferAutostart {
+		a.maybeAutostartGateway()
+	}
 	return a
+}
+
+// DataDir returns the currently resolved active data directory path.
+func (a *App) DataDir() string {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.dataDir
+}
+
+func (a *App) setTrayState(active bool, onProxyChange func()) {
+	a.trayActive.Store(active)
+	if onProxyChange != nil {
+		a.onProxyStateChange.Store(onProxyChange)
+	}
+}
+
+func (a *App) notifyProxyStateChanged() {
+	if fn, ok := a.onProxyStateChange.Load().(func()); ok && fn != nil {
+		fn()
+	}
 }
 
 func resolveAntiPath(explicit string) (string, error) {
@@ -755,6 +781,7 @@ func (a *App) handleInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	resp.Files = a.buildPortableFiles(resp.PortableRoot, resp.DataDir)
 	resp.PathSupported = pathInstallSupported()
+	resp.TrayActive = a.trayActive.Load()
 	if resp.AntiFound {
 		resp.PathTargetDir = filepath.Dir(resp.AntiPath)
 		resp.PathInstalled = isDirInUserPath(resp.PathTargetDir)

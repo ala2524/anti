@@ -330,7 +330,9 @@ export function Titlebar({
               </button>
             </TooltipTrigger>
             <TooltipContent side="bottom">
-              anti-gui sunucusunu güvenle kapat
+              {info?.tray_active
+                ? "anti-gui ve API Proxy'yi tamamen kapat (arka planda sistem tepsisinde çalışmaya devam etmesi için yalnızca pencereyi kapatın)"
+                : "anti-gui sunucusunu güvenle kapat"}
             </TooltipContent>
           </Tooltip>
         </div>

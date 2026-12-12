@@ -333,4 +333,17 @@ func TestGatewayComboTestAndPortableMigrate(t *testing.T) {
 	if err != nil || migratedCombo == nil {
 		t.Fatalf("expected migrated combo in destination DB, got err=%v", err)
 	}
+
+	// 3. Proxy Quota Shield endpoint & status exposure
+	shieldBody := strings.NewReader(`{"quota_shield_pct":10}`)
+	shieldRec := httptest.NewRecorder()
+	handler.ServeHTTP(shieldRec, httptest.NewRequest(http.MethodPost, "/api/gateway/proxy/quota-shield", shieldBody))
+	if shieldRec.Code != http.StatusOK || !strings.Contains(shieldRec.Body.String(), `"quota_shield_pct":10`) {
+		t.Fatalf("POST /api/gateway/proxy/quota-shield failed: %d %s", shieldRec.Code, shieldRec.Body.String())
+	}
+	stRec := httptest.NewRecorder()
+	handler.ServeHTTP(stRec, httptest.NewRequest(http.MethodGet, "/api/gateway/proxy/status", nil))
+	if stRec.Code != http.StatusOK || !strings.Contains(stRec.Body.String(), `"quota_shield_pct":10`) {
+		t.Fatalf("expected quota_shield_pct:10 in proxy status, got %d %s", stRec.Code, stRec.Body.String())
+	}
 }

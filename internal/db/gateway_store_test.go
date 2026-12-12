@@ -402,3 +402,60 @@ func TestConcurrentWorkspaceCooldownAndQuotaTx(t *testing.T) {
 		t.Fatalf("lost-update detected across concurrent workspace tx: %#v", got.Workspaces)
 	}
 }
+
+func TestMergeObservedQuotaMonotonicAndWindowReset(t *testing.T) {
+	now := time.Now().UTC()
+	futureReset := now.Add(2 * time.Hour).Format(time.RFC3339)
+	nextWindowReset := now.Add(5 * time.Hour).Format(time.RFC3339)
+	pastReset := now.Add(-1 * time.Minute).Format(time.RFC3339)
+
+	existing := &Quota{
+		UsageGroups: []QuotaGroup{{
+			Name: "Codex",
+			Buckets: []QuotaBucket{
+				{ID: "codex_5h", Window: "5h", UsedPct: 72, RemainingPct: 28, RemainingFraction: 0.28, ResetTime: futureReset},
+				{ID: "codex_weekly", Window: "weekly", UsedPct: 40, RemainingPct: 60, RemainingFraction: 0.60, ResetTime: nextWindowReset},
+			},
+		}},
+	}
+
+	// 1. Out-of-order lower UsedPct within the same active window MUST NOT regress higher usage,
+	//    and partial incoming snapshot without weekly MUST preserve existing weekly bucket.
+	staleOutOrder := &Quota{
+		UsageGroups: []QuotaGroup{{
+			Name: "Codex",
+			Buckets: []QuotaBucket{
+				{ID: "codex_5h", Window: "5h", UsedPct: 55, RemainingPct: 45, RemainingFraction: 0.45, ResetTime: futureReset},
+			},
+		}},
+	}
+	merged1 := mergeObservedQuotaAt(existing, staleOutOrder, now)
+	if len(merged1.UsageGroups[0].Buckets) != 2 {
+		t.Fatalf("expected missing weekly bucket preserved, got %#v", merged1.UsageGroups[0].Buckets)
+	}
+	if merged1.UsageGroups[0].Buckets[0].UsedPct != 72 || merged1.UsageGroups[0].Buckets[0].RemainingPct != 28 {
+		t.Fatalf("expected monotonic 72%% used / 28%% remaining kept, got %#v", merged1.UsageGroups[0].Buckets[0])
+	}
+
+	// 2. When existing window reset time has already passed, incoming fresh reading (even lower usage) replaces it.
+	expiredExisting := &Quota{
+		UsageGroups: []QuotaGroup{{
+			Name: "Codex",
+			Buckets: []QuotaBucket{
+				{ID: "codex_5h", Window: "5h", UsedPct: 98, RemainingPct: 2, ResetTime: pastReset},
+			},
+		}},
+	}
+	freshAfterReset := &Quota{
+		UsageGroups: []QuotaGroup{{
+			Name: "Codex",
+			Buckets: []QuotaBucket{
+				{ID: "codex_5h", Window: "5h", UsedPct: 1, RemainingPct: 99, ResetTime: nextWindowReset},
+			},
+		}},
+	}
+	merged2 := mergeObservedQuotaAt(expiredExisting, freshAfterReset, now)
+	if merged2.UsageGroups[0].Buckets[0].UsedPct != 1 || merged2.UsageGroups[0].Buckets[0].RemainingPct != 99 {
+		t.Fatalf("expected expired window to reset cleanly to 1%% used / 99%% remaining, got %#v", merged2.UsageGroups[0].Buckets[0])
+	}
+}

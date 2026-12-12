@@ -46,6 +46,7 @@ import { cn } from "@/lib/utils";
 interface GatewayKeysPageProps {
   proxyStatus: GatewayProxyStatus | null;
   autostart: boolean;
+  quotaShieldPct: number;
   proxyBusy: boolean;
   presets: ProviderPreset[];
   connections: GatewayConnection[];
@@ -56,6 +57,7 @@ interface GatewayKeysPageProps {
   onStartProxy: (port: number) => Promise<void>;
   onStopProxy: () => Promise<void>;
   onToggleAutostart: (next: boolean) => Promise<void>;
+  onSaveQuotaShield: (pct: number) => Promise<void>;
   onRefreshModels: () => Promise<void>;
   onCreateKey: (payload: {
     name: string;
@@ -86,6 +88,7 @@ interface GatewayKeysPageProps {
 export function GatewayKeysPage({
   proxyStatus,
   autostart,
+  quotaShieldPct,
   proxyBusy,
   presets,
   connections,
@@ -96,6 +99,7 @@ export function GatewayKeysPage({
   onStartProxy,
   onStopProxy,
   onToggleAutostart,
+  onSaveQuotaShield,
   onRefreshModels,
   onCreateKey,
   onToggleKey,
@@ -108,6 +112,7 @@ export function GatewayKeysPage({
   onDeleteCombo,
 }: GatewayKeysPageProps) {
   const [portInput, setPortInput] = React.useState<number>(proxyStatus?.port || 20128);
+  const [shieldInput, setShieldInput] = React.useState<number>(quotaShieldPct);
   const [copiedBase, setCopiedBase] = React.useState(false);
   const [copiedSnippet, setCopiedSnippet] = React.useState(false);
   const [revealedKey, setRevealedKey] = React.useState<string | null>(null);
@@ -319,6 +324,10 @@ export function GatewayKeysPage({
       setPortInput(proxyStatus.port);
     }
   }, [proxyStatus?.port]);
+
+  React.useEffect(() => {
+    setShieldInput(quotaShieldPct);
+  }, [quotaShieldPct]);
 
   React.useEffect(() => {
     if (!pinnedConnId && connections.length > 0) {
@@ -569,6 +578,35 @@ export function GatewayKeysPage({
               />
               <span>anti-gui açıldığında yerel Gateway&apos;i otomatik başlat</span>
             </label>
+            <div
+              className="flex items-center gap-1.5 text-[11px]"
+              title="Resmi Codex / Antigravity hesabının kalan kotası bu yüzdelik eşiğin altına indiğinde hesap kilitlenmeden otomatik yedek workspace veya sağlayıcıya geçirilir (0 = kapalı)."
+            >
+              <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
+              <span className="text-muted-foreground">Kota Kalkanı (%):</span>
+              <input
+                type="number"
+                min={0}
+                max={50}
+                value={shieldInput}
+                onChange={(e) => setShieldInput(Number(e.target.value))}
+                className="h-6 w-12 rounded border border-border bg-surface-sunken px-1.5 font-mono text-[11px]"
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() =>
+                  void onSaveQuotaShield(
+                    Math.max(0, Math.min(50, Number.isFinite(shieldInput) ? shieldInput : 5)),
+                  )
+                }
+                className="h-6 px-2 text-[10.5px]"
+              >
+                Kaydet
+              </Button>
+            </div>
             <div className="flex flex-wrap items-center gap-1">
               {(["curl", "claude", "codex", "sdk"] as const).map((t) => (
                 <button

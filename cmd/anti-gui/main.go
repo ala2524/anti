@@ -29,6 +29,8 @@ func main() {
 	var (
 		port        int
 		noOpen      bool
+		trayOnly    bool
+		noTray      bool
 		antiPath    string
 		portable    bool
 		dataDir     string
@@ -37,6 +39,8 @@ func main() {
 
 	flag.IntVar(&port, "port", 0, "TCP port to listen on 127.0.0.1 (0 picks a free port)")
 	flag.BoolVar(&noOpen, "no-open", false, "Do not automatically open the desktop browser window")
+	flag.BoolVar(&trayOnly, "tray", false, "Start directly in the system tray without opening a browser window")
+	flag.BoolVar(&noTray, "no-tray", false, "Disable Windows system tray icon and close when browser exits")
 	flag.StringVar(&antiPath, "anti-path", "", "Explicit path to anti executable")
 	flag.BoolVar(&portable, "portable", false, "Force portable data directory next to executable")
 	flag.StringVar(&dataDir, "data-dir", "", "Explicit data directory path")
@@ -47,6 +51,38 @@ func main() {
 		fmt.Printf("anti-gui %s (commit %s, built %s)\n", Version, Commit, BuildDate)
 		return
 	}
+
+	sessionToken, err := generateSessionToken()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: generate session token: %v\n", err)
+		os.Exit(1)
+	}
+
+	rootCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+
+	trayActive := traySupported() && !noTray
+
+	app := NewApp(AppConfig{
+		AntiPath:                 antiPath,
+		ForcePort:                portable,
+		ForceDataDir:             dataDir,
+		ShutdownFn:               stopSignals,
+		AutoShutdownOnDisconnect: !noOpen && !trayOnly && !trayActive,
+		SessionToken:             sessionToken,
+		DeferAutostart:           true,
+	})
+
+	if trayActive {
+		handle, alreadyRunning, existingURL := acquireSingleInstance(app.DataDir())
+		if alreadyRunning && existingURL != "" {
+			_ = openAppWindow(existingURL)
+			return
+		}
+		defer releaseSingleInstance(handle, app.DataDir())
+	}
+
+	app.maybeAutostartGateway()
 
 	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
@@ -62,23 +98,9 @@ func main() {
 		boundPort = tcpAddr.Port
 	}
 
-	sessionToken, err := generateSessionToken()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: generate session token: %v\n", err)
-		os.Exit(1)
+	if trayActive {
+		writeInstanceFile(app.DataDir(), url)
 	}
-
-	rootCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stopSignals()
-
-	app := NewApp(AppConfig{
-		AntiPath:                 antiPath,
-		ForcePort:                portable,
-		ForceDataDir:             dataDir,
-		ShutdownFn:               stopSignals,
-		AutoShutdownOnDisconnect: !noOpen,
-		SessionToken:             sessionToken,
-	})
 
 	uiSub, err := fs.Sub(embeddedUI, "ui")
 	if err != nil {
@@ -105,7 +127,41 @@ func main() {
 
 	fmt.Printf("anti-gui listening at %s\n", url)
 
-	if !noOpen {
+	stopTray := func() {}
+	if trayActive {
+		var updateTray func()
+		updateTray, stopTray = startSystemTray(rootCtx, trayOptions{
+			UIURL: url,
+			IsProxyRunning: func() bool {
+				return app.proxyMgr != nil && app.proxyMgr.Status().Running
+			},
+			ProxyPort: func() int {
+				if app.proxyMgr == nil {
+					return 20128
+				}
+				return app.proxyMgr.Status().Port
+			},
+			OnOpenUI: func() {
+				_ = openAppWindow(url)
+			},
+			OnToggleProxy: func() {
+				if app.proxyMgr == nil {
+					return
+				}
+				if app.proxyMgr.Status().Running {
+					_ = app.proxyMgr.Stop(context.Background())
+				} else {
+					_ = app.syncGatewayDataPaths()
+					_ = app.proxyMgr.Start("127.0.0.1", app.preferredGatewayPort(), false)
+				}
+			},
+			OnQuit: stopSignals,
+		})
+		app.setTrayState(true, updateTray)
+		updateTray()
+	}
+
+	if !noOpen && !trayOnly {
 		if openErr := openAppWindow(url); openErr != nil {
 			fmt.Fprintf(os.Stderr, "warning: could not launch browser window: %v\n", openErr)
 		}
@@ -118,10 +174,15 @@ func main() {
 			fmt.Fprintf(os.Stderr, "error: server failed: %v\n", serveErr)
 			os.Exit(1)
 		}
+		stopTray()
 		return
 	}
 
+	stopTray()
 	app.stopAllJobs()
+	if app.proxyMgr != nil && app.proxyMgr.Status().Running {
+		_ = app.proxyMgr.Stop(context.Background())
+	}
 	shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if shutErr := srv.Shutdown(shutCtx); shutErr != nil {

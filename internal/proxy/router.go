@@ -3,15 +3,51 @@ package proxy
 import (
 	"fmt"
 	"net/http"
+	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/ala2524/anti/internal/apikey"
 	"github.com/ala2524/anti/internal/db"
 	"github.com/ala2524/anti/internal/provider"
 )
+
+const defaultPreExhaustionFloorPct = 5
+
+// PreExhaustionFloorPct returns the global pre-exhaustion protection reserve percentage
+// (0..50, default 5) for official subscription providers before switching to backup capacity.
+func PreExhaustionFloorPct() int {
+	if raw := strings.TrimSpace(os.Getenv("ANTI_QUOTA_SHIELD_PCT")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v >= 0 && v <= 50 {
+			return v
+		}
+	}
+	if raw, ok := db.GetSetting("quota_shield_pct"); ok {
+		if v, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && v >= 0 && v <= 50 {
+			return v
+		}
+	}
+	return defaultPreExhaustionFloorPct
+}
+
+// EffectiveMinQuotaPct returns the minimum remaining quota percentage required to admit a candidate.
+// Explicit per-key MinQuotaPct takes precedence; otherwise official subscription providers
+// ("codex", "antigravity") enforce the PreExhaustionFloorPct so accounts avoid send lockouts.
+func EffectiveMinQuotaPct(key *db.APIKeyRecord, providerID string) int {
+	if key != nil && key.MinQuotaPct > 0 {
+		return key.MinQuotaPct
+	}
+	switch strings.ToLower(strings.TrimSpace(providerID)) {
+	case "codex", "antigravity":
+		return PreExhaustionFloorPct()
+	default:
+		return 0
+	}
+}
 
 // RouterError describes a routing or candidate-availability failure.
 type RouterError struct {
@@ -231,19 +267,20 @@ func selectCandidatesInternal(key *db.APIKeyRecord, providerID, bareModel string
 			continue
 		}
 
+		effMinQuota := EffectiveMinQuotaPct(key, c.ProviderID)
 		if c.ProviderID == "codex" && len(c.Workspaces) > 0 {
 			pinnedWS := ""
 			if key.PinnedWorkspaceID != "" && (mode == "pinned" || c.ID == key.PinnedConnectionID) {
 				pinnedWS = key.PinnedWorkspaceID
 			}
-			expanded := expandCodexWorkspaceCandidates(c, pinnedWS, key.MinQuotaPct, &skipReasons)
+			expanded := expandCodexWorkspaceCandidates(c, pinnedWS, effMinQuota, &skipReasons)
 			candidates = append(candidates, expanded...)
 			continue
 		}
 
-		if key.MinQuotaPct > 0 {
-			if rem, hasQuota := minRemainingQuotaPct(c.Quota); hasQuota && rem < key.MinQuotaPct {
-				skipReasons = append(skipReasons, fmt.Sprintf("%s: kalan kota %%%d < min %%%d", c.Label, rem, key.MinQuotaPct))
+		if effMinQuota > 0 {
+			if rem, hasQuota := minRemainingQuotaPct(c.Quota); hasQuota && rem < effMinQuota {
+				skipReasons = append(skipReasons, fmt.Sprintf("%s: kalan kota %%%d < min %%%d", c.Label, rem, effMinQuota))
 				continue
 			}
 		}
@@ -426,6 +463,10 @@ func firstNonEmptyStr(a, b string) string {
 }
 
 func minRemainingQuotaPct(q *db.Quota) (int, bool) {
+	return minRemainingQuotaPctAt(q, time.Now())
+}
+
+func minRemainingQuotaPctAt(q *db.Quota, now time.Time) (int, bool) {
 	if q == nil {
 		return 0, false
 	}
@@ -434,16 +475,28 @@ func minRemainingQuotaPct(q *db.Quota) (int, bool) {
 	for _, g := range q.UsageGroups {
 		for _, b := range g.Buckets {
 			found = true
-			if b.RemainingPct < minPct {
-				minPct = b.RemainingPct
+			rem := b.RemainingPct
+			if b.ResetTime != "" {
+				if rt, err := time.Parse(time.RFC3339, strings.TrimSpace(b.ResetTime)); err == nil && !rt.After(now) {
+					rem = 100
+				}
+			}
+			if rem < minPct {
+				minPct = rem
 			}
 		}
 	}
 	if !found && len(q.Models) > 0 {
 		for _, m := range q.Models {
 			found = true
-			if m.Percentage < minPct {
-				minPct = m.Percentage
+			rem := m.Percentage
+			if m.ResetTime != "" {
+				if rt, err := time.Parse(time.RFC3339, strings.TrimSpace(m.ResetTime)); err == nil && !rt.After(now) {
+					rem = 100
+				}
+			}
+			if rem < minPct {
+				minPct = rem
 			}
 		}
 	}

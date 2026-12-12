@@ -42,6 +42,7 @@ export interface InfoResponse {
   path_installed: boolean;
   path_target_dir?: string;
   path_supported: boolean;
+  tray_active?: boolean;
   device_verification?: DeviceVerificationStatus;
 }
 
@@ -433,6 +434,7 @@ export interface GatewayProxyStatus {
 export interface GatewayProxyStatusResponse {
   status: GatewayProxyStatus;
   autostart: boolean;
+  quota_shield_pct?: number;
 }
 
 export interface GatewayACPSession {

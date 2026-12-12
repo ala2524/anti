@@ -924,17 +924,144 @@ func SetWorkspaceCooldown(connID, workspaceID string, until int64, reason string
 	return nil
 }
 
+const quotaResetJitterSec = 60
+
+// MergeObservedQuota merges an incoming passive/live quota snapshot with an existing one.
+// Within the same active reset window, usage counters are kept monotonic (never regressing
+// on out-of-order concurrent responses), while rolled-over windows or missing buckets are updated.
+func MergeObservedQuota(existing, incoming *Quota) *Quota {
+	return mergeObservedQuotaAt(existing, incoming, time.Now())
+}
+
+func mergeObservedQuotaAt(existing, incoming *Quota, now time.Time) *Quota {
+	if existing == nil {
+		return cloneQuota(incoming)
+	}
+	if incoming == nil {
+		return cloneQuota(existing)
+	}
+	merged := cloneQuota(incoming)
+	if strings.TrimSpace(merged.UpdatedAt) == "" {
+		merged.UpdatedAt = now.UTC().Format(time.RFC3339)
+	}
+
+	// Build lookup of existing buckets by group name + bucket ID/window.
+	findExistingBucket := func(groupName string, b QuotaBucket) (QuotaBucket, bool) {
+		for _, eg := range existing.UsageGroups {
+			if groupName != "" && !strings.EqualFold(eg.Name, groupName) && len(existing.UsageGroups) > 1 {
+				continue
+			}
+			for _, eb := range eg.Buckets {
+				if (b.ID != "" && strings.EqualFold(eb.ID, b.ID)) ||
+					(b.Window != "" && strings.EqualFold(eb.Window, b.Window)) {
+					return eb, true
+				}
+			}
+		}
+		return QuotaBucket{}, false
+	}
+
+	seenKeys := make(map[string]bool)
+	for gi := range merged.UsageGroups {
+		g := &merged.UsageGroups[gi]
+		for bi := range g.Buckets {
+			b := &g.Buckets[bi]
+			key := strings.ToLower(b.ID + "|" + b.Window)
+			seenKeys[key] = true
+			eb, ok := findExistingBucket(g.Name, *b)
+			if !ok {
+				continue
+			}
+			exRT, exErr := time.Parse(time.RFC3339, strings.TrimSpace(eb.ResetTime))
+			inRT, inErr := time.Parse(time.RFC3339, strings.TrimSpace(b.ResetTime))
+			sameActiveWindow := exErr == nil && inErr == nil &&
+				exRT.After(now) &&
+				!inRT.After(exRT.Add(quotaResetJitterSec*time.Second))
+			if sameActiveWindow && (eb.UsedPct > b.UsedPct || eb.RemainingPct < b.RemainingPct) {
+				b.UsedPct = eb.UsedPct
+				b.RemainingPct = eb.RemainingPct
+				b.RemainingFraction = eb.RemainingFraction
+				if eb.ResetTime != "" {
+					b.ResetTime = eb.ResetTime
+				}
+			}
+		}
+	}
+
+	// Preserve existing buckets missing from partial incoming snapshots (e.g. only 5h reported).
+	for _, eg := range existing.UsageGroups {
+		var missing []QuotaBucket
+		for _, eb := range eg.Buckets {
+			key := strings.ToLower(eb.ID + "|" + eb.Window)
+			if !seenKeys[key] {
+				missing = append(missing, eb)
+			}
+		}
+		if len(missing) == 0 {
+			continue
+		}
+		appended := false
+		for gi := range merged.UsageGroups {
+			if strings.EqualFold(merged.UsageGroups[gi].Name, eg.Name) || len(merged.UsageGroups) == 1 {
+				merged.UsageGroups[gi].Buckets = append(merged.UsageGroups[gi].Buckets, missing...)
+				appended = true
+				break
+			}
+		}
+		if !appended {
+			merged.UsageGroups = append(merged.UsageGroups, QuotaGroup{
+				Name:        eg.Name,
+				Description: eg.Description,
+				Buckets:     missing,
+			})
+		}
+	}
+
+	if len(merged.Models) == 0 && len(existing.Models) > 0 {
+		merged.Models = make(map[string]ModelQuota, len(existing.Models))
+		for k, v := range existing.Models {
+			merged.Models[k] = v
+		}
+	}
+	return merged
+}
+
+func cloneQuota(q *Quota) *Quota {
+	if q == nil {
+		return nil
+	}
+	cp := *q
+	if q.Models != nil {
+		cp.Models = make(map[string]ModelQuota, len(q.Models))
+		for k, v := range q.Models {
+			cp.Models[k] = v
+		}
+	}
+	if len(q.UsageGroups) > 0 {
+		cp.UsageGroups = make([]QuotaGroup, len(q.UsageGroups))
+		for i, g := range q.UsageGroups {
+			cp.UsageGroups[i] = g
+			if len(g.Buckets) > 0 {
+				cp.UsageGroups[i].Buckets = append([]QuotaBucket(nil), g.Buckets...)
+			}
+		}
+	}
+	return &cp
+}
+
 // UpdateWorkspaceQuota persists an individual workspace's quota snapshot and syncs connection quota when applicable.
 func UpdateWorkspaceQuota(connID, workspaceID string, quota *Quota, planType string) error {
 	wsID := strings.TrimSpace(workspaceID)
 	var activeWSID string
 	var wsCount int
+	var mergedWSQuota *Quota
 	_, err := mutateConnectionWorkspacesTx(connID, func(c *ProviderConnection) ([]WorkspaceInfo, string, string, bool, error) {
 		activeWSID = c.WorkspaceID
 		wsCount = len(c.Workspaces)
 		for i := range c.Workspaces {
 			if c.Workspaces[i].ID == wsID {
-				c.Workspaces[i].Quota = quota
+				mergedWSQuota = MergeObservedQuota(c.Workspaces[i].Quota, quota)
+				c.Workspaces[i].Quota = mergedWSQuota
 				if strings.TrimSpace(planType) != "" {
 					c.Workspaces[i].PlanType = strings.TrimSpace(planType)
 				}
@@ -946,8 +1073,11 @@ func UpdateWorkspaceQuota(connID, workspaceID string, quota *Quota, planType str
 	if err != nil {
 		return err
 	}
+	if mergedWSQuota == nil {
+		mergedWSQuota = quota
+	}
 	if wsID == "" || wsID == activeWSID || wsCount <= 1 {
-		return UpdateConnectionQuota(connID, quota, planType)
+		return UpdateConnectionQuota(connID, mergedWSQuota, planType)
 	}
 	return nil
 }
@@ -963,6 +1093,13 @@ func UpdateConnectionQuota(id string, quota *Quota, planType string) error {
 	key, err := crypto.EnsureMasterKey()
 	if err != nil {
 		return err
+	}
+	var existingRaw string
+	_ = conn.QueryRow(`SELECT COALESCE(quota_json,'') FROM provider_connections WHERE id = ?`, id).Scan(&existingRaw)
+	if existingRaw != "" {
+		if prev := decryptQuotaJSON(key, existingRaw); prev != nil {
+			quota = MergeObservedQuota(prev, quota)
+		}
 	}
 	encQuota, err := encryptJSON(key, quota)
 	if err != nil {

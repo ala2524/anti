@@ -635,6 +635,13 @@ export const bridge = {
       });
     },
 
+    setProxyQuotaShield(pct: number): Promise<{ quota_shield_pct: number }> {
+      return fetchJSON<{ quota_shield_pct: number }>("/api/gateway/proxy/quota-shield", {
+        method: "POST",
+        body: JSON.stringify({ quota_shield_pct: pct }),
+      });
+    },
+
     getUsage(hours = 24, keyId?: string): Promise<GatewayUsageResponse> {
       const params = new URLSearchParams({ hours: String(hours) });
       if (keyId) params.set("key_id", keyId);
