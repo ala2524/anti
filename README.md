@@ -1,6 +1,6 @@
 # anti
 
-Multi-account CLI (`anti`), standalone desktop control panel (`anti-gui`), and local OpenAI/Anthropic-compatible API Gateway (`v1.2.0`) for [Antigravity](https://antigravity.google/) and multi-provider coding workflows:
+Multi-account CLI (`anti`), standalone desktop control panel (`anti-gui`), and local OpenAI/Anthropic-compatible API Gateway (`v1.2.1`) for [Antigravity](https://antigravity.google/) and multi-provider coding workflows:
 
 - **Antigravity CLI** (`agy`)
 - **Antigravity IDE**
@@ -14,7 +14,7 @@ Manage accounts, live quotas, session switching, and local API routing from pure
 
 ---
 
-## Key Features (`v1.0` → `v1.2.0`)
+## Key Features (`v1.0` → `v1.2.1`)
 
 - **Antigravity Multi-Account & ACP Bridge** — Google OAuth (`anti login`), OS credential store + `state.vscdb` switching across `agy` CLI, IDE, and Desktop 2.0, plus pooled `agy acp` stdio sessions (hidden Windows console, auto-respawn, and live active-model session monitoring in `anti-gui`).
 - **Model-Group-Aware Quota Routing** — Evaluates `Gemini Models` and `Claude & GPT Models` quota groups independently so an exhausted Gemini bucket never blocks available Claude/GPT capacity (and vice versa).
@@ -52,7 +52,7 @@ On Windows, build the GUI control panel without a background console window:
 go build -ldflags "-H=windowsgui" -o anti-gui.exe ./cmd/anti-gui
 ```
 
-Prebuilt Windows portable bundles (`anti-v1.2.0-windows-amd64.zip`) are also published on [GitHub Releases](https://github.com/ala2524/anti/releases).
+Prebuilt Windows portable bundles (`anti-v1.2.1-windows-amd64.zip`) are also published on [GitHub Releases](https://github.com/ala2524/anti/releases).
 
 ### Environment
 
@@ -186,7 +186,7 @@ Created automatically on first use.
 Run `anti` and `anti-gui.exe` completely self-contained from a folder or USB drive without reading or writing `~/.antigravity-agent/`:
 
 ```plaintext
-anti-v1.2.0-windows-amd64/
+anti-v1.2.1-windows-amd64/
 ├── anti.exe
 ├── anti-gui.exe
 ├── anti.portable        # marker file enabling portable mode
@@ -372,7 +372,7 @@ go build -o anti-gui ./cmd/anti-gui
 Build a self-contained Windows `amd64` portable release bundle (`dist/anti-<Version>-windows-amd64/` and `dist/anti-<Version>-windows-amd64.zip`) from PowerShell 5.1+:
 
 ```powershell
-.\scripts\build-release.ps1 -Version v1.2.0
+.\scripts\build-release.ps1 -Version v1.2.1
 # Optional flags: -OutDir dist -SkipZip
 ```
 
