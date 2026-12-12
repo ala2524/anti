@@ -36,6 +36,7 @@ interface GatewaySidebarProps {
   keyCount: number;
   busy: boolean;
   onOpenCodexLogin: () => void;
+  onConnectAntigravity: () => void;
   onImportCodexCLI: () => void;
   onOpenNewCompat: () => void;
   onRefreshAll: () => void;
@@ -90,6 +91,7 @@ export function GatewaySidebar({
   keyCount,
   busy,
   onOpenCodexLogin,
+  onConnectAntigravity,
   onImportCodexCLI,
   onOpenNewCompat,
   onRefreshAll,
@@ -148,6 +150,22 @@ export function GatewaySidebar({
               </span>
               <span className="rounded bg-primary/20 px-1 font-mono text-[9px] text-primary">
                 PKCE
+              </span>
+            </button>
+
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onConnectAntigravity}
+              title="Yerel agy CLI ACP arayüzünü tek tıkla bağla"
+              className="col-span-2 flex h-7 items-center justify-between gap-1.5 rounded border border-sky-500/40 bg-sky-500/10 px-2 text-left text-[10px] font-medium text-foreground transition-colors hover:border-sky-500/70 hover:bg-sky-500/15 disabled:opacity-50"
+            >
+              <span className="flex items-center gap-1.5 truncate">
+                <Cpu className="h-3 w-3 shrink-0 text-sky-500" />
+                <span className="truncate">Antigravity (agy acp) Bağla</span>
+              </span>
+              <span className="rounded bg-sky-500/20 px-1 font-mono text-[9px] text-sky-600 dark:text-sky-300">
+                ACP
               </span>
             </button>
 

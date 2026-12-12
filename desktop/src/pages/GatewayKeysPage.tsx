@@ -4,8 +4,10 @@ import {
   ArrowUp,
   Check,
   Copy,
+  FlaskConical,
   KeyRound,
   Layers,
+  Loader2,
   Pause,
   Pencil,
   Play,
@@ -67,6 +69,7 @@ interface GatewayKeysPageProps {
     min_quota_pct: number;
   }) => Promise<string | null>;
   onToggleKey: (rec: GatewayKeyRecord) => Promise<void>;
+  onUpdateKey: (id: string, payload: Partial<GatewayKeyRecord>) => Promise<void>;
   onDeleteKey: (rec: GatewayKeyRecord) => void;
   onCreateCombo: (payload: {
     name: string;
@@ -74,6 +77,8 @@ interface GatewayKeysPageProps {
     strategy?: string;
     steps: GatewayComboStep[];
   }) => Promise<void>;
+  onUpdateCombo: (id: string, payload: Partial<GatewayComboRecord>) => Promise<void>;
+  onTestCombo: (rec: GatewayComboRecord) => Promise<void>;
   onToggleCombo: (rec: GatewayComboRecord) => Promise<void>;
   onDeleteCombo: (rec: GatewayComboRecord) => Promise<void>;
 }
@@ -94,27 +99,35 @@ export function GatewayKeysPage({
   onRefreshModels,
   onCreateKey,
   onToggleKey,
+  onUpdateKey,
   onDeleteKey,
   onCreateCombo,
+  onUpdateCombo,
+  onTestCombo,
   onToggleCombo,
   onDeleteCombo,
 }: GatewayKeysPageProps) {
   const [portInput, setPortInput] = React.useState<number>(proxyStatus?.port || 20128);
   const [copiedBase, setCopiedBase] = React.useState(false);
+  const [copiedSnippet, setCopiedSnippet] = React.useState(false);
   const [revealedKey, setRevealedKey] = React.useState<string | null>(null);
   const [copiedNewKey, setCopiedNewKey] = React.useState(false);
   const [snippetTab, setSnippetTab] = React.useState<"curl" | "claude" | "codex" | "sdk">("curl");
 
+  const [editingKeyId, setEditingKeyId] = React.useState<string | null>(null);
   const [name, setName] = React.useState("");
   const [mode, setMode] = React.useState<GatewayRoutingMode>("sticky_drain");
   const [pinnedConnId, setPinnedConnId] = React.useState<string>("");
   const [pinnedWsId, setPinnedWsId] = React.useState<string>("");
   const [allowedProviders, setAllowedProviders] = React.useState("");
+  const [allowedConnections, setAllowedConnections] = React.useState("");
   const [allowedModels, setAllowedModels] = React.useState("");
   const [rpm, setRpm] = React.useState(12);
   const [dailyLimit, setDailyLimit] = React.useState(0);
   const [minQuota, setMinQuota] = React.useState(15);
 
+  const [editingComboId, setEditingComboId] = React.useState<string | null>(null);
+  const [testingComboId, setTestingComboId] = React.useState<string | null>(null);
   const [comboName, setComboName] = React.useState("");
   const [comboDesc, setComboDesc] = React.useState("");
   const [comboStrategy, setComboStrategy] = React.useState<"smart_orchestrate" | "priority_fallback">("smart_orchestrate");
@@ -333,6 +346,34 @@ export function GatewayKeysPage({
     }
   };
 
+  const resetKeyForm = () => {
+    setEditingKeyId(null);
+    setName("");
+    setMode("sticky_drain");
+    setPinnedConnId(connections[0]?.id ?? "");
+    setPinnedWsId(connections[0]?.workspace_id ?? "");
+    setAllowedProviders("");
+    setAllowedConnections("");
+    setAllowedModels("");
+    setRpm(12);
+    setDailyLimit(0);
+    setMinQuota(15);
+  };
+
+  const handleStartEditKey = (k: GatewayKeyRecord) => {
+    setEditingKeyId(k.id);
+    setName(k.name);
+    setMode(k.routing_mode);
+    setPinnedConnId(k.pinned_connection_id ?? "");
+    setPinnedWsId(k.pinned_workspace_id ?? "");
+    setAllowedProviders((k.allowed_providers ?? []).join(", "));
+    setAllowedConnections((k.allowed_connections ?? []).join(", "));
+    setAllowedModels((k.allowed_models ?? []).join(", "));
+    setRpm(k.rpm_limit || 12);
+    setDailyLimit(k.daily_req_limit || 0);
+    setMinQuota(k.min_quota_pct ?? 15);
+  };
+
   const handleSubmitKey = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
@@ -340,10 +381,31 @@ export function GatewayKeysPage({
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean);
+    const connIds = allowedConnections
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
     const mods = allowedModels
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean);
+
+    if (editingKeyId) {
+      await onUpdateKey(editingKeyId, {
+        name: name.trim(),
+        routing_mode: mode,
+        pinned_connection_id: mode === "pinned" ? pinnedConnId : "",
+        pinned_workspace_id: mode === "pinned" ? pinnedWsId.trim() : "",
+        allowed_providers: provs,
+        allowed_connections: connIds,
+        allowed_models: mods,
+        rpm_limit: Number.isFinite(rpm) && rpm > 0 ? rpm : 20,
+        daily_req_limit: Number.isFinite(dailyLimit) && dailyLimit >= 0 ? dailyLimit : 0,
+        min_quota_pct: Number.isFinite(minQuota) && minQuota >= 0 ? minQuota : 10,
+      });
+      resetKeyForm();
+      return;
+    }
 
     const plaintext = await onCreateKey({
       name: name.trim(),
@@ -358,7 +420,7 @@ export function GatewayKeysPage({
     });
     if (plaintext) {
       setRevealedKey(plaintext);
-      setName("");
+      resetKeyForm();
     }
   };
 
@@ -366,7 +428,7 @@ export function GatewayKeysPage({
   const firstEnabledCombo = combos.find((c) => c.enabled);
   const firstCodexModel =
     connections.find((c) => c.enabled && c.provider_id === "codex")?.models?.[0] ||
-    "gpt-6.2-sol";
+    "gpt-5.4";
   const exampleModel = firstEnabledCombo
     ? `combo/${firstEnabledCombo.name}`
     : `codex/${firstCodexModel}`;
@@ -380,15 +442,32 @@ export function GatewayKeysPage({
     sdk: `from openai import OpenAI\nclient = OpenAI(base_url="${baseURL}", ${sdkKeyParam}="${snippetKey}")\nresp = client.chat.completions.create(\n    model="${exampleModel}",\n    messages=[{"role": "user", "content": "Merhaba"}]\n)`,
   };
 
+  const handleCopySnippet = async () => {
+    if (await copyToClipboard(snippets[snippetTab])) {
+      setCopiedSnippet(true);
+      window.setTimeout(() => setCopiedSnippet(false), 1500);
+    }
+  };
+
   const handleSubmitCombo = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!comboName.trim() || comboSteps.length === 0) return;
-    await onCreateCombo({
-      name: comboName.trim(),
-      description: comboDesc.trim() || undefined,
-      strategy: comboStrategy,
-      steps: comboSteps,
-    });
+    if (editingComboId) {
+      await onUpdateCombo(editingComboId, {
+        name: comboName.trim(),
+        description: comboDesc.trim(),
+        strategy: comboStrategy,
+        steps: comboSteps,
+      });
+    } else {
+      await onCreateCombo({
+        name: comboName.trim(),
+        description: comboDesc.trim() || undefined,
+        strategy: comboStrategy,
+        steps: comboSteps,
+      });
+    }
+    setEditingComboId(null);
     setComboName("");
     setComboDesc("");
     setComboSteps([]);
@@ -515,9 +594,21 @@ export function GatewayKeysPage({
             </div>
           </div>
 
-          <pre className="overflow-x-auto rounded-md border border-border bg-surface-sunken p-2.5 font-mono text-[11px] leading-relaxed text-foreground">
-            {snippets[snippetTab]}
-          </pre>
+          <div className="relative">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => void handleCopySnippet()}
+              className="absolute right-2 top-2 h-6 gap-1 px-2 text-[10.5px]"
+            >
+              {copiedSnippet ? <Check className="h-3 w-3 text-success" /> : <Copy className="h-3 w-3" />}
+              {copiedSnippet ? "Kopyalandı" : "Kopyala"}
+            </Button>
+            <pre className="overflow-x-auto rounded-md border border-border bg-surface-sunken p-2.5 pr-24 font-mono text-[11px] leading-relaxed text-foreground">
+              {snippets[snippetTab]}
+            </pre>
+          </div>
         </CardContent>
       </Card>
 
@@ -686,20 +777,45 @@ export function GatewayKeysPage({
 
             <div className="space-y-1 sm:col-span-2">
               <label className="font-medium text-foreground">
-                İzin Verilen Modeller (virgülle, boş=tümü, ör. gpt-6.2-*)
+                İzin Verilen Modeller (virgülle, boş=tümü, ör. gpt-5.4, gemini-4-neon*)
               </label>
               <input
                 value={allowedModels}
                 onChange={(e) => setAllowedModels(e.target.value)}
-                placeholder="gpt-6.2-sol, gpt-6.*"
+                placeholder="gpt-5.4, gemini-4-neon*"
                 className="h-8 w-full rounded-md border border-border bg-surface-sunken px-2.5 font-mono text-xs"
               />
             </div>
 
-            <div className="flex items-end justify-end">
-              <Button type="submit" size="sm" disabled={busy} className="h-8 w-full gap-1.5 text-xs">
+            {editingKeyId ? (
+              <div className="space-y-1 sm:col-span-2">
+                <label className="font-medium text-foreground">
+                  İzin Verilen Bağlantı ID&apos;leri (virgülle, boş=tümü)
+                </label>
+                <input
+                  value={allowedConnections}
+                  onChange={(e) => setAllowedConnections(e.target.value)}
+                  placeholder="conn-id-1, conn-id-2"
+                  className="h-8 w-full rounded-md border border-border bg-surface-sunken px-2.5 font-mono text-xs"
+                />
+              </div>
+            ) : null}
+
+            <div className="flex items-end justify-end gap-1.5">
+              {editingKeyId ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={resetKeyForm}
+                  className="h-8 text-xs"
+                >
+                  İptal
+                </Button>
+              ) : null}
+              <Button type="submit" size="sm" disabled={busy} className="h-8 flex-1 gap-1.5 text-xs">
                 <KeyRound className="h-3.5 w-3.5" />
-                Anahtar Oluştur
+                {editingKeyId ? "Anahtarı Güncelle" : "Anahtar Oluştur"}
               </Button>
             </div>
           </form>
@@ -747,6 +863,16 @@ export function GatewayKeysPage({
                   </div>
 
                   <div className="flex items-center gap-1.5">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => handleStartEditKey(k)}
+                      className="h-7 gap-1 text-xs"
+                    >
+                      <Pencil className="h-3 w-3" />
+                      Düzenle
+                    </Button>
                     <Button
                       size="sm"
                       variant="outline"
@@ -823,15 +949,31 @@ export function GatewayKeysPage({
                   className="h-8 w-full rounded-md border border-border bg-surface-sunken px-2.5 text-xs"
                 />
               </div>
-              <div className="flex items-end">
+              <div className="flex items-end gap-1.5">
+                {editingComboId ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      setEditingComboId(null);
+                      setComboName("");
+                      setComboDesc("");
+                      setComboSteps([]);
+                    }}
+                    className="h-8 text-xs"
+                  >
+                    İptal
+                  </Button>
+                ) : null}
                 <Button
                   type="submit"
                   size="sm"
                   disabled={busy || !comboName.trim() || comboSteps.length === 0}
-                  className="h-8 w-full gap-1 text-xs"
+                  className="h-8 flex-1 gap-1 text-xs"
                 >
                   <Plus className="h-3.5 w-3.5" />
-                  Combo Kaydet ({comboSteps.length} adım)
+                  {editingComboId ? `Combo Güncelle (${comboSteps.length})` : `Combo Kaydet (${comboSteps.length} adım)`}
                 </Button>
               </div>
             </div>
@@ -1148,7 +1290,26 @@ export function GatewayKeysPage({
                       type="button"
                       size="sm"
                       variant="outline"
+                      disabled={busy || testingComboId === c.id}
                       onClick={() => {
+                        setTestingComboId(c.id);
+                        void onTestCombo(c).finally(() => setTestingComboId(null));
+                      }}
+                      className="h-7 gap-1 text-xs"
+                    >
+                      {testingComboId === c.id ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <FlaskConical className="h-3 w-3" />
+                      )}
+                      Test Et
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setEditingComboId(c.id);
                         setComboName(c.name);
                         setComboDesc(c.description ?? "");
                         setComboStrategy(

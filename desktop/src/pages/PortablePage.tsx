@@ -106,6 +106,8 @@ export function PortablePage({
   const [dataDirInput, setDataDirInput] = React.useState("data");
   const [createMarker, setCreateMarker] = React.useState(false);
   const [savingConfig, setSavingConfig] = React.useState(false);
+  const [migrateSrcDir, setMigrateSrcDir] = React.useState("");
+  const [migrateBusy, setMigrateBusy] = React.useState(false);
   const [pathBusy, setPathBusy] = React.useState(false);
   const [copiedKey, setCopiedKey] = React.useState<string | null>(null);
 
@@ -196,6 +198,48 @@ export function PortablePage({
     } finally {
       setSavingConfig(false);
     }
+  };
+
+  const runPortableMigrate = async (src: string, overwrite: boolean) => {
+    setMigrateBusy(true);
+    try {
+      const res = await bridge.portableMigrate(src, overwrite);
+      await Promise.all([onRefreshInfo(), loadDoctor()]);
+      onRefreshAccounts();
+      toast({
+        title: "Veri aktarımı tamamlandı",
+        description: `Aktarılan: ${(res.copied ?? []).join(", ")}`,
+        variant: "success",
+      });
+      setMigrateSrcDir("");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!overwrite && msg.includes("mevcut bir cloud_accounts.db zaten var")) {
+        onConfirm({
+          title: "Mevcut Veritabanının Üzerine Yaz",
+          description:
+            "Aktif veri klasöründe zaten bir cloud_accounts.db dosyası var. Önceki sürümden içe aktarıldığında mevcut hesap/gateway verisinin üzerine yazılacak. Devam edilsin mi?",
+          confirmLabel: "Üzerine Yaz ve Aktar",
+          variant: "destructive",
+          onConfirm: () => runPortableMigrate(src, true),
+        });
+      } else {
+        toast({
+          title: "Veri aktarılamadı",
+          description: msg,
+          variant: "destructive",
+        });
+      }
+    } finally {
+      setMigrateBusy(false);
+    }
+  };
+
+  const handleMigrateSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const src = migrateSrcDir.trim();
+    if (!src) return;
+    void runPortableMigrate(src, false);
   };
 
   const handleInstallPathClick = async () => {
@@ -843,9 +887,13 @@ export function PortablePage({
               </code>{" "}
               ve{" "}
               <code className="rounded bg-surface-sunken px-1 py-0.5 text-[11px] text-foreground">
+                anti-config.json
+              </code>{" "}
+              dosyası varsa önceliklidir; yoksa{" "}
+              <code className="rounded bg-surface-sunken px-1 py-0.5 text-[11px] text-foreground">
                 anti.portable
               </code>{" "}
-              ayarlarını düzenleyin
+              işaret dosyası taşınabilir modu etkinleştirir.
             </CardDescription>
           </CardHeader>
 
@@ -918,6 +966,36 @@ export function PortablePage({
                     <Save className="h-3.5 w-3.5" />
                   )}
                   <span>Kaydet</span>
+                </Button>
+              </div>
+            </form>
+
+            <form
+              onSubmit={handleMigrateSubmit}
+              className="mt-4 space-y-2 border-t border-border/70 pt-3"
+            >
+              <p className="text-xs font-medium text-foreground">
+                Önceki Sürümden <code className="font-mono text-[11px]">data/</code> Aktar
+              </p>
+              <p className="text-[11px] text-muted-foreground">
+                Eski taşınabilir kurulumdaki <code className="font-mono">data</code> klasörünün yolunu girin; hesaplar, şifreleme anahtarı (<code className="font-mono">.mk</code>) ve gateway ayarları güvenle aktarılır.
+              </p>
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                <Input
+                  value={migrateSrcDir}
+                  onChange={(e) => setMigrateSrcDir(e.target.value)}
+                  placeholder="Örn. ..\anti-v1.0.8\data"
+                  className="flex-1 font-mono text-xs"
+                />
+                <Button
+                  type="submit"
+                  size="sm"
+                  variant="outline"
+                  disabled={migrateBusy || !migrateSrcDir.trim()}
+                  className="gap-1.5"
+                >
+                  {migrateBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+                  <span>Veriyi Aktar</span>
                 </Button>
               </div>
             </form>

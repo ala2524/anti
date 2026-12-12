@@ -208,6 +208,19 @@ export const bridge = {
     });
   },
 
+  portableMigrate(
+    sourceDir: string,
+    overwrite = false,
+  ): Promise<{ ok: boolean; copied: string[]; data_dir: string }> {
+    return fetchJSON<{ ok: boolean; copied: string[]; data_dir: string }>(
+      "/api/portable/migrate",
+      {
+        method: "POST",
+        body: JSON.stringify({ source_dir: sourceDir, overwrite }),
+      },
+    );
+  },
+
   async downloadPortableBackupZip(): Promise<void> {
     const token = getAntiToken();
     const res = await fetch("/api/backup/portable-zip", {
@@ -580,6 +593,21 @@ export const bridge = {
       return fetchJSON<{ deleted: boolean }>(
         `/api/gateway/combos/${encodeURIComponent(id)}`,
         { method: "DELETE" },
+      );
+    },
+
+    testCombo(id: string): Promise<{
+      ok: boolean;
+      status: number;
+      provider: string;
+      model: string;
+      workspace?: string;
+      latency_ms: number;
+      preview?: string;
+    }> {
+      return fetchJSON(
+        `/api/gateway/combos/${encodeURIComponent(id)}/test`,
+        { method: "POST" },
       );
     },
 

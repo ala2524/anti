@@ -24,6 +24,7 @@ import (
 
 	"github.com/ala2524/anti/internal/api"
 	"github.com/ala2524/anti/internal/browser"
+	"github.com/ala2524/anti/internal/crypto"
 	"github.com/ala2524/anti/internal/db"
 	"github.com/ala2524/anti/internal/device"
 	"github.com/ala2524/anti/internal/process"
@@ -715,6 +716,7 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/open-url", a.handleOpenURL)
 	mux.HandleFunc("GET /api/config", a.handleConfig)
 	mux.HandleFunc("POST /api/config", a.handleConfig)
+	mux.HandleFunc("POST /api/portable/migrate", a.handlePortableMigrate)
 	mux.HandleFunc("POST /api/install-path", a.handleInstallPath)
 	mux.HandleFunc("POST /api/uninstall-path", a.handleUninstallPath)
 	mux.HandleFunc("GET /api/lifecycle", a.handleLifecycle)
@@ -1554,6 +1556,155 @@ func (a *App) handleConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+func (a *App) handlePortableMigrate(w http.ResponseWriter, r *http.Request) {
+	a.refreshPortableState()
+	var req struct {
+		SourceDir string `json:"source_dir"`
+		Overwrite bool   `json:"overwrite"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 32*1024)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
+		return
+	}
+	srcRaw := strings.TrimSpace(req.SourceDir)
+	if srcRaw == "" {
+		writeError(w, http.StatusBadRequest, "kaynak veri klasörü (source_dir) gerekli")
+		return
+	}
+	if strings.HasPrefix(srcRaw, `\\`) || strings.HasPrefix(srcRaw, "//") {
+		writeError(w, http.StatusBadRequest, "UNC ağ yolları desteklenmiyor")
+		return
+	}
+
+	a.mu.RLock()
+	root := a.portableRoot
+	dstDir := a.dataDir
+	a.mu.RUnlock()
+	if strings.TrimSpace(dstDir) == "" {
+		writeError(w, http.StatusBadRequest, "aktif veri klasörü yapılandırılmamış")
+		return
+	}
+
+	srcDir := srcRaw
+	if !filepath.IsAbs(srcDir) && root != "" {
+		srcDir = filepath.Join(root, srcDir)
+	}
+	srcClean := filepath.Clean(srcDir)
+	dstClean := filepath.Clean(dstDir)
+	if strings.EqualFold(srcClean, dstClean) {
+		writeError(w, http.StatusBadRequest, "kaynak ve hedef veri klasörü aynı olamaz")
+		return
+	}
+
+	srcDB := filepath.Join(srcClean, "cloud_accounts.db")
+	if info, err := os.Stat(srcDB); err != nil || info.IsDir() {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("kaynak klasörde veritabanı bulunamadı (%s)", srcDB))
+		return
+	}
+
+	dstDB := filepath.Join(dstClean, "cloud_accounts.db")
+	if !req.Overwrite {
+		if info, err := os.Stat(dstDB); err == nil && !info.IsDir() && info.Size() > 0 {
+			writeError(w, http.StatusConflict, "hedef veri klasöründe mevcut bir cloud_accounts.db zaten var; üzerine yazmak için overwrite seçin")
+			return
+		}
+	}
+
+	if err := os.MkdirAll(dstClean, 0o700); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	// Close pooled SQLite handles before replacing the destination database file on Windows.
+	db.CloseDBPool()
+
+	var copied []string
+	// Snapshot source SQLite DB cleanly into a temp file first, then rename into destination.
+	tmpDB, err := os.CreateTemp(dstClean, "cloud_accounts.db.migrate-*")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	tmpDBPath := tmpDB.Name()
+	_ = tmpDB.Close()
+	_ = os.Remove(tmpDBPath)
+	defer os.Remove(tmpDBPath)
+
+	if err := db.SnapshotSQLiteFile(srcDB, tmpDBPath); err != nil {
+		if copyErr := copyRegularFileAtomic(srcDB, tmpDBPath); copyErr != nil {
+			writeError(w, http.StatusInternalServerError, "veritabanı kopyalanamadı: "+err.Error())
+			return
+		}
+	}
+	_ = os.Remove(dstDB + "-wal")
+	_ = os.Remove(dstDB + "-shm")
+	if err := os.Rename(tmpDBPath, dstDB); err != nil {
+		writeError(w, http.StatusInternalServerError, "veritabanı hedefe taşınamadı: "+err.Error())
+		return
+	}
+	_ = crypto.RestrictOwnerOnly(dstDB)
+	copied = append(copied, "cloud_accounts.db")
+
+	for _, extra := range []string{".mk", "aliases.json"} {
+		sPath := filepath.Join(srcClean, extra)
+		if info, err := os.Stat(sPath); err == nil && !info.IsDir() {
+			dPath := filepath.Join(dstClean, extra)
+			if err := copyRegularFileAtomic(sPath, dPath); err != nil {
+				writeError(w, http.StatusInternalServerError, fmt.Sprintf("%s kopyalanamadı: %v", extra, err))
+				return
+			}
+			_ = crypto.RestrictOwnerOnly(dPath)
+			copied = append(copied, extra)
+		}
+	}
+
+	_ = a.syncGatewayDataPaths()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"copied":   copied,
+		"data_dir": a.dataDir,
+	})
+}
+
+func copyRegularFileAtomic(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp, err := os.CreateTemp(filepath.Dir(dst), filepath.Base(dst)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := io.Copy(tmp, in); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, dst); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
 func writeJSONFileAtomic(path string, v any) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -2032,6 +2183,9 @@ func (a *App) scheduleDisconnectShutdownLocked(delay time.Duration) {
 		a.disconnectTimer = nil
 		a.lifecycleMu.Unlock()
 		if !stillDisconnected {
+			return
+		}
+		if a.proxyMgr != nil && a.proxyMgr.Status().Running {
 			return
 		}
 		a.stopAllJobs()

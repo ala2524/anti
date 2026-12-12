@@ -1499,6 +1499,11 @@ func QueryProxyUsageSummary(sinceUnix int64, keyID string) (*UsageSummary, error
 
 // ListRecentProxyUsageLogs returns recent proxy metadata log entries.
 func ListRecentProxyUsageLogs(limit int, keyID string) ([]ProxyUsageLog, error) {
+	return ListRecentProxyUsageLogsSince(limit, keyID, 0)
+}
+
+// ListRecentProxyUsageLogsSince returns recent proxy metadata log entries at or after sinceUnix.
+func ListRecentProxyUsageLogsSince(limit int, keyID string, sinceUnix int64) ([]ProxyUsageLog, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 50
 	}
@@ -1512,10 +1517,18 @@ func ListRecentProxyUsageLogs(limit int, keyID string) ([]ProxyUsageLog, error) 
 		COALESCE(workspace_id,''), COALESCE(model,''), COALESCE(endpoint,''), status_code,
 		prompt_tokens, completion_tokens, latency_ms, COALESCE(error_code,'')
 		FROM proxy_usage_logs`
+	var where []string
 	var args []any
 	if strings.TrimSpace(keyID) != "" {
-		query += ` WHERE api_key_id = ?`
+		where = append(where, `api_key_id = ?`)
 		args = append(args, strings.TrimSpace(keyID))
+	}
+	if sinceUnix > 0 {
+		where = append(where, `timestamp >= ?`)
+		args = append(args, sinceUnix)
+	}
+	if len(where) > 0 {
+		query += ` WHERE ` + strings.Join(where, ` AND `)
 	}
 	query += ` ORDER BY timestamp DESC, id DESC LIMIT ?`
 	args = append(args, limit)

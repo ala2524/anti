@@ -889,31 +889,13 @@ export function AccountAnalyticsPanel({
           </div>
         ) : null}
 
-        {isBlocked || isPaidOff ? (
-          <div
-            className={cn(
-              "flex flex-wrap items-center justify-between gap-3 rounded-lg border px-3.5 py-2.5 text-xs",
-              isBlocked
-                ? "border-destructive/45 bg-destructive/10"
-                : "border-warning/45 bg-warning/10",
-            )}
-          >
+        {isPaidOff && !isBlocked ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-warning/45 bg-warning/10 px-3.5 py-2.5 text-xs">
             <div className="flex min-w-0 flex-1 items-start gap-2">
-              {isBlocked ? (
-                <Ban className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
-              ) : (
-                <CreditCard className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
-              )}
+              <CreditCard className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
               <div className="min-w-0 space-y-0.5">
-                <p
-                  className={cn(
-                    "font-semibold",
-                    isBlocked ? "text-destructive" : "text-warning",
-                  )}
-                >
-                  {isBlocked
-                    ? "Bu hesap Antigravity tarafından bloke veya kısıtlanmış görünüyor"
-                    : "Bu hesabın ücretli (Paid / Pro / Student) özellikleri kapanmış görünüyor"}
+                <p className="font-semibold text-warning">
+                  Bu hesabın ücretli (Paid / Pro / Student) özellikleri kapanmış görünüyor
                 </p>
                 {account.status_reason ? (
                   <p className="selectable font-mono text-[11px] text-foreground/90">
@@ -923,7 +905,7 @@ export function AccountAnalyticsPanel({
               </div>
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
-              {isPaidOff && account.tier !== "free" ? (
+              {account.tier !== "free" ? (
                 <Button
                   size="sm"
                   variant="outline"

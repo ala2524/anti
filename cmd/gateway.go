@@ -125,7 +125,7 @@ func init() {
 	keyCmd.AddCommand(keyUsageCmd)
 
 	comboCreateCmd.Flags().StringVar(&comboCreateName, "name", "", "Combo name (exposed as combo/<name>, required)")
-	comboCreateCmd.Flags().StringVar(&comboCreateSteps, "steps", "", "Comma-separated provider/model steps (e.g. codex/gpt-5.6-sol,deepseek/deepseek-chat)")
+	comboCreateCmd.Flags().StringVar(&comboCreateSteps, "steps", "", "Comma-separated provider/model[:role] steps (e.g. antigravity/gemini-4-hydrogen-high:plan,codex/gpt-5.4:code)")
 	comboCreateCmd.Flags().StringVar(&comboCreateStrategy, "strategy", "smart_orchestrate", "Combo strategy (smart_orchestrate|priority_fallback)")
 	comboCreateCmd.Flags().StringVar(&comboCreateDesc, "desc", "", "Optional description")
 	comboCmd.AddCommand(comboCreateCmd)
@@ -137,10 +137,12 @@ func init() {
 	proxyStartCmd.Flags().IntVar(&proxyPortOpt, "port", proxy.DefaultPort, "Bind TCP port (default 20128)")
 	proxyStartCmd.Flags().BoolVar(&proxyAllowNonLoop, "allow-non-loopback", false, "Allow binding outside loopback interfaces")
 	proxyCmd.AddCommand(proxyStartCmd)
+	proxyStatusCmd.Flags().StringVar(&proxyHostOpt, "host", proxy.DefaultHost, "Gateway host to check (default 127.0.0.1)")
+	proxyStatusCmd.Flags().IntVar(&proxyPortOpt, "port", proxy.DefaultPort, "Gateway port to check (default 20128)")
 	proxyCmd.AddCommand(proxyStatusCmd)
 
 	proxyTestCmd.Flags().StringVar(&proxyTestKey, "key", "", "Local anti_sk_... API key")
-	proxyTestCmd.Flags().StringVar(&proxyTestModel, "model", "", "Target model (e.g. codex/gpt-5.6-sol)")
+	proxyTestCmd.Flags().StringVar(&proxyTestModel, "model", "", "Target model (e.g. codex/gpt-5.4 or antigravity/gemini-4-neon-high)")
 	proxyTestCmd.Flags().StringVar(&proxyTestBaseURL, "base-url", fmt.Sprintf("http://%s:%d/v1", proxy.DefaultHost, proxy.DefaultPort), "Local gateway /v1 base URL")
 	proxyCmd.AddCommand(proxyTestCmd)
 }
@@ -425,6 +427,11 @@ var providerRefreshCmd = &cobra.Command{
 		if q != nil {
 			_ = db.UpdateConnectionQuota(conn.ID, q, conn.PlanType)
 		}
+		if conn.Adapter == "codex_oauth" {
+			if _, wErr := provider.RefreshCodexWorkspacesQuotas(cmd.Context(), conn, nil); wErr != nil {
+				cmd.PrintErrf("Uyarı: çalışma alanı kotaları kısmen yenilenemedi: %v\n", wErr)
+			}
+		}
 		models, err := adapter.DiscoverModels(cmd.Context(), conn)
 		if err == nil && len(models) > 0 {
 			var ids []string
@@ -684,7 +691,15 @@ var proxyStatusCmd = &cobra.Command{
 	Short: "Check whether the local API gateway is responding",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		base := fmt.Sprintf("http://%s:%d/health", proxy.DefaultHost, proxy.DefaultPort)
+		host := strings.TrimSpace(proxyHostOpt)
+		if host == "" {
+			host = proxy.DefaultHost
+		}
+		port := proxyPortOpt
+		if port <= 0 {
+			port = proxy.DefaultPort
+		}
+		base := fmt.Sprintf("http://%s:%d/health", host, port)
 		client := &http.Client{Timeout: 2 * time.Second}
 		resp, err := client.Get(base)
 		if err != nil {
@@ -709,7 +724,7 @@ var proxyTestCmd = &cobra.Command{
 		base := strings.TrimRight(strings.TrimSpace(proxyTestBaseURL), "/")
 		model := strings.TrimSpace(proxyTestModel)
 		if model == "" {
-			model = "codex/gpt-5.6-sol"
+			model = "codex/gpt-5.4"
 		}
 		payload, _ := json.Marshal(map[string]any{
 			"model": model,
@@ -730,6 +745,10 @@ var proxyTestCmd = &cobra.Command{
 		}
 		defer resp.Body.Close()
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if prov := resp.Header.Get("X-Anti-Provider"); prov != "" {
+			cmd.Printf("Yönlendirilen: provider=%s model=%s workspace=%s fast_lane=%s\n",
+				prov, resp.Header.Get("X-Anti-Model"), resp.Header.Get("X-Anti-Workspace"), resp.Header.Get("X-Anti-Fast-Lane"))
+		}
 		cmd.Printf("HTTP %d:\n%s\n", resp.StatusCode, string(body))
 		if resp.StatusCode >= 400 {
 			return fmt.Errorf("proxy test HTTP %d döndürdü", resp.StatusCode)
@@ -754,11 +773,23 @@ var comboCreateCmd = &cobra.Command{
 		for _, item := range splitCSV(comboCreateSteps) {
 			parts := strings.SplitN(item, "/", 2)
 			if len(parts) != 2 {
-				return fmt.Errorf("geçersiz adım %q (beklenen: provider/model, örn. codex/gpt-5.6-sol)", item)
+				return fmt.Errorf("geçersiz adım %q (beklenen: provider/model[:role], örn. codex/gpt-5.4:code)", item)
+			}
+			provID := strings.TrimSpace(parts[0])
+			modelPart := strings.TrimSpace(parts[1])
+			role := ""
+			if colonIdx := strings.LastIndex(modelPart, ":"); colonIdx > 0 {
+				candidateRole := strings.ToLower(strings.TrimSpace(modelPart[colonIdx+1:]))
+				switch candidateRole {
+				case "plan", "code", "debug", "fast":
+					role = candidateRole
+					modelPart = strings.TrimSpace(modelPart[:colonIdx])
+				}
 			}
 			steps = append(steps, db.ComboStep{
-				ProviderID: strings.TrimSpace(parts[0]),
-				Model:      strings.TrimSpace(parts[1]),
+				ProviderID: provID,
+				Model:      modelPart,
+				Role:       role,
 			})
 		}
 		saved, err := db.UpsertCombo(&db.ComboRecord{
@@ -793,7 +824,7 @@ var comboListCmd = &cobra.Command{
 			return nil
 		}
 		if len(list) == 0 {
-			cmd.Println("Henüz combo tanımlı değil. Oluşturmak için: anti combo create --name coding-pro --steps codex/gpt-5.6-sol,deepseek/deepseek-chat")
+			cmd.Println("Henüz combo tanımlı değil. Oluşturmak için: anti combo create --name coding-pro --steps codex/gpt-5.4:code,antigravity/gemini-4-neon-high:fast")
 			return nil
 		}
 		for _, c := range list {

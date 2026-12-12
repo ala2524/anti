@@ -281,6 +281,12 @@ export default function App() {
     }
   }, [topMode, activeTab, loadAntigravityUsage]);
 
+  React.useEffect(() => {
+    if (topMode === "gateway" && gatewayTab === "usage") {
+      void loadGatewayUsage(24);
+    }
+  }, [topMode, gatewayTab, loadGatewayUsage]);
+
   const loadGatewayAll = React.useCallback(async () => {
     setGwLoading(true);
     try {
@@ -492,6 +498,14 @@ export default function App() {
     }
   }, [gwConnections, loadGatewayAll, toast]);
 
+  const handleConnectAntigravityACP = React.useCallback(async () => {
+    await handleCreateCompatConnection({
+      provider_id: "antigravity",
+      label: "Google Antigravity (agy acp)",
+      base_url: "stdio://agy-acp",
+    });
+  }, [handleCreateCompatConnection]);
+
   const handleTestGatewayConnection = React.useCallback(
     async (connId: string) => {
       setGwBusy(true);
@@ -660,25 +674,35 @@ export default function App() {
 
   const handleDeleteGatewayWorkspace = React.useCallback(
     async (connId: string, wsId: string) => {
-      setGwBusy(true);
-      try {
-        const res = await bridge.gateway.deleteWorkspace(connId, wsId);
-        setGwConnections((prev) =>
-          prev.map((c) => (c.id === connId ? res.connection : c)),
-        );
-        toast({
-          title: "Çalışma alanı silindi",
-          variant: "success",
-        });
-      } catch (err) {
-        toast({
-          title: "Çalışma alanı silinemedi",
-          description: err instanceof Error ? err.message : String(err),
-          variant: "destructive",
-        });
-      } finally {
-        setGwBusy(false);
-      }
+      setConfirmState({
+        title: "Çalışma Alanını Sil",
+        description: `${wsId} çalışma alanı bağlantı havuzundan kalıcı olarak kaldırılacak.`,
+        confirmLabel: "Sil",
+        variant: "destructive",
+        onConfirm: () => {
+          void (async () => {
+            setGwBusy(true);
+            try {
+              const res = await bridge.gateway.deleteWorkspace(connId, wsId);
+              setGwConnections((prev) =>
+                prev.map((c) => (c.id === connId ? res.connection : c)),
+              );
+              toast({
+                title: "Çalışma alanı silindi",
+                variant: "success",
+              });
+            } catch (err) {
+              toast({
+                title: "Çalışma alanı silinemedi",
+                description: err instanceof Error ? err.message : String(err),
+                variant: "destructive",
+              });
+            } finally {
+              setGwBusy(false);
+            }
+          })();
+        },
+      });
     },
     [toast],
   );
@@ -809,6 +833,26 @@ export default function App() {
     [loadGatewayAll],
   );
 
+  const handleUpdateGatewayKey = React.useCallback(
+    async (id: string, payload: Partial<GatewayKeyRecord>) => {
+      setGwBusy(true);
+      try {
+        await bridge.gateway.updateKey(id, payload);
+        await loadGatewayAll();
+        toast({ title: "API anahtarı güncellendi", variant: "success" });
+      } catch (err) {
+        toast({
+          title: "API anahtarı güncellenemedi",
+          description: err instanceof Error ? err.message : String(err),
+          variant: "destructive",
+        });
+      } finally {
+        setGwBusy(false);
+      }
+    },
+    [loadGatewayAll, toast],
+  );
+
   const handleCreateGatewayCombo = React.useCallback(
     async (payload: {
       name: string;
@@ -851,22 +895,81 @@ export default function App() {
     [loadGatewayAll],
   );
 
-  const handleDeleteGatewayCombo = React.useCallback(
-    async (rec: GatewayComboRecord) => {
+  const handleUpdateGatewayCombo = React.useCallback(
+    async (id: string, payload: Partial<GatewayComboRecord>) => {
       setGwBusy(true);
       try {
-        await bridge.gateway.deleteCombo(rec.id);
+        const res = await bridge.gateway.updateCombo(id, payload);
         await loadGatewayAll();
-        toast({ title: "Combo silindi", description: `combo/${rec.name}`, variant: "success" });
+        toast({
+          title: "Combo güncellendi",
+          description: `combo/${res.combo.name}`,
+          variant: "success",
+        });
       } catch (err) {
         toast({
-          title: "Combo silinemedi",
+          title: "Combo güncellenemedi",
           description: err instanceof Error ? err.message : String(err),
           variant: "destructive",
         });
       } finally {
         setGwBusy(false);
       }
+    },
+    [loadGatewayAll, toast],
+  );
+
+  const handleTestGatewayCombo = React.useCallback(
+    async (rec: GatewayComboRecord) => {
+      try {
+        const res = await bridge.gateway.testCombo(rec.id);
+        toast({
+          title: `Combo testi başarılı: combo/${rec.name}`,
+          description: `${res.provider}/${res.model}${res.workspace ? ` (${res.workspace})` : ""} · ${res.latency_ms} ms${res.preview ? ` · ${res.preview.slice(0, 60)}` : ""}`,
+          variant: "success",
+        });
+      } catch (err) {
+        toast({
+          title: `Combo testi başarısız: combo/${rec.name}`,
+          description: err instanceof Error ? err.message : String(err),
+          variant: "destructive",
+        });
+      }
+    },
+    [toast],
+  );
+
+  const handleDeleteGatewayCombo = React.useCallback(
+    async (rec: GatewayComboRecord) => {
+      setConfirmState({
+        title: "Combo'yu Sil",
+        description: `combo/${rec.name} kalıcı olarak silinecek ve bu sanal modeli kullanan istemciler istek atamayacak.`,
+        commandPreview: `anti combo remove ${rec.name}`,
+        confirmLabel: "Sil",
+        variant: "destructive",
+        onConfirm: () => {
+          void (async () => {
+            setGwBusy(true);
+            try {
+              await bridge.gateway.deleteCombo(rec.id);
+              await loadGatewayAll();
+              toast({
+                title: "Combo silindi",
+                description: `combo/${rec.name}`,
+                variant: "success",
+              });
+            } catch (err) {
+              toast({
+                title: "Combo silinemedi",
+                description: err instanceof Error ? err.message : String(err),
+                variant: "destructive",
+              });
+            } finally {
+              setGwBusy(false);
+            }
+          })();
+        },
+      });
     },
     [loadGatewayAll, toast],
   );
@@ -2087,6 +2190,19 @@ export default function App() {
         onToggleProxy={() => void handleToggleProxy()}
         gatewayConnectionCount={gwConnections.length}
         onOpenCommandPalette={() => setPaletteOpen(true)}
+        onRequestClose={() => {
+          if (proxyStatus?.running) {
+            setConfirmState({
+              title: "API Proxy Çalışıyor — Yine de Kapatılsın mı?",
+              description: `Yerel API Gateway (127.0.0.1:${proxyStatus.port || 20128}) şu an açık. anti-gui kapatılırsa bağlı Claude/Codex/IDE istemcilerinin bağlantısı kesilir.`,
+              confirmLabel: "Evet, Kapat",
+              variant: "destructive",
+              onConfirm: () => bridge.window.close(),
+            });
+          } else {
+            void bridge.window.close();
+          }
+        }}
       />
 
       {topMode === "antigravity" ? (
@@ -2122,6 +2238,7 @@ export default function App() {
               keyCount={gwKeys.length}
               busy={gwBusy}
               onOpenCodexLogin={() => handleOpenCodexLoginDialog("")}
+              onConnectAntigravity={() => void handleConnectAntigravityACP()}
               onImportCodexCLI={() => void handleImportCodexCLI()}
               onOpenNewCompat={() => {
                 setGatewayTab("connections");
@@ -2155,6 +2272,7 @@ export default function App() {
                     addCompatOpen={gwAddCompatOpen}
                     onSetAddCompatOpen={setGwAddCompatOpen}
                     onOpenCodexOAuth={handleOpenCodexLoginDialog}
+                    onConnectAntigravity={handleConnectAntigravityACP}
                     onImportCodexCLI={() => void handleImportCodexCLI()}
                     onCreateCompatConnection={handleCreateCompatConnection}
                     onSelectWorkspace={handleSelectGatewayWorkspace}
@@ -2191,8 +2309,11 @@ export default function App() {
                     onRefreshModels={handleRefreshAllGatewayConnections}
                     onCreateKey={handleCreateGatewayKey}
                     onToggleKey={handleToggleGatewayKey}
+                    onUpdateKey={handleUpdateGatewayKey}
                     onDeleteKey={handleDeleteGatewayKey}
                     onCreateCombo={handleCreateGatewayCombo}
+                    onUpdateCombo={handleUpdateGatewayCombo}
+                    onTestCombo={handleTestGatewayCombo}
                     onToggleCombo={handleToggleGatewayCombo}
                     onDeleteCombo={handleDeleteGatewayCombo}
                   />
@@ -2207,6 +2328,29 @@ export default function App() {
                   />
                 ) : null}
               </div>
+
+              <AnimatePresence initial={false}>
+                {drawerOpen ? (
+                  <motion.div
+                    key="gw-live-output-drawer"
+                    initial={{ opacity: 0, height: 0 }}
+                    animate={{ opacity: 1, height: 210 }}
+                    exit={{ opacity: 0, height: 0 }}
+                    transition={{ duration: 0.18, ease: "easeOut" }}
+                    className="shrink-0 overflow-hidden border-t border-border bg-surface/60 px-4 py-2.5"
+                  >
+                    <LiveTerminal
+                      terminal={terminal}
+                      onStop={handleStopJob}
+                      onClear={handleClearTerminal}
+                      onClose={() => setDrawerOpen(false)}
+                      title="OAuth / İşlem Çıktısı"
+                      className="h-full"
+                      bodyClassName="min-h-0"
+                    />
+                  </motion.div>
+                ) : null}
+              </AnimatePresence>
             </main>
           </>
         ) : (
@@ -2244,7 +2388,10 @@ export default function App() {
                     loadingInfo={loadingInfo}
                     runningCommand={terminal.status === "running"}
                     onRefreshInfo={loadInfo}
-                    onRefreshAccounts={() => void loadAccounts()}
+                    onRefreshAccounts={() => {
+                      void loadAccounts();
+                      void loadGatewayAll();
+                    }}
                     onInstallPath={handleInstallPath}
                     onUninstallPath={handleUninstallPath}
                     onVerifyDevice={handleVerifyDevice}

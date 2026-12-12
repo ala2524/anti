@@ -40,6 +40,7 @@ interface TitlebarProps {
   onToggleProxy: () => void;
   gatewayConnectionCount: number;
   onOpenCommandPalette: () => void;
+  onRequestClose?: () => void;
 }
 
 export function Titlebar({
@@ -54,6 +55,7 @@ export function Titlebar({
   onToggleProxy,
   gatewayConnectionCount,
   onOpenCommandPalette,
+  onRequestClose,
 }: TitlebarProps) {
   const { theme, toggleTheme } = useTheme();
 
@@ -302,7 +304,13 @@ export function Titlebar({
             <TooltipTrigger asChild>
               <button
                 type="button"
-                onClick={() => void bridge.window.close()}
+                onClick={() => {
+                  if (onRequestClose) {
+                    onRequestClose();
+                  } else {
+                    void bridge.window.close();
+                  }
+                }}
                 aria-label="Kapat"
                 className="flex w-11 items-center justify-center text-muted-foreground transition-colors hover:bg-destructive hover:text-destructive-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
               >

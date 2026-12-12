@@ -555,6 +555,8 @@ func categorizeCommand(name string) string {
 		return "Geçiş & Kota"
 	case "alias", "unalias", "export", "import-backup":
 		return "Yedek & Takma Ad"
+	case "proxy", "provider", "key", "combo", "launch":
+		return "API Gateway & CLI"
 	case "init", "doctor", "version", "verify-device":
 		return "Sistem & Kurulum"
 	default:

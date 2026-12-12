@@ -4,13 +4,17 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/ala2524/anti/internal/db"
+	"github.com/ala2524/anti/internal/paths"
 )
 
 func newTestGatewayApp(t *testing.T) (*App, http.Handler) {
@@ -250,5 +254,83 @@ func TestGatewayHandlersCRUDAndProxyLifecycle(t *testing.T) {
 	handler.ServeHTTP(delComboRec, delComboReq)
 	if delComboRec.Code != http.StatusOK {
 		t.Fatalf("DELETE /api/gateway/combos failed: %d %s", delComboRec.Code, delComboRec.Body.String())
+	}
+}
+
+func TestGatewayComboTestAndPortableMigrate(t *testing.T) {
+	// 1. Live combo test endpoint against an ephemeral OpenAI-compatible mock upstream.
+	mockUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/chat/completions" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"id":"cmpl-test","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}]}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer mockUpstream.Close()
+
+	app, handler := newTestGatewayApp(t)
+	connPayload, _ := json.Marshal(map[string]any{
+		"provider_id": "custom",
+		"label":       "Mock Upstream",
+		"base_url":    mockUpstream.URL + "/v1",
+		"models":      []string{"mock-model"},
+		"enabled":     true,
+	})
+	connRec := httptest.NewRecorder()
+	handler.ServeHTTP(connRec, httptest.NewRequest(http.MethodPost, "/api/gateway/connections", bytes.NewReader(connPayload)))
+	if connRec.Code != http.StatusCreated {
+		t.Fatalf("seed connection failed: %d %s", connRec.Code, connRec.Body.String())
+	}
+
+	comboRec := httptest.NewRecorder()
+	handler.ServeHTTP(comboRec, httptest.NewRequest(http.MethodPost, "/api/gateway/combos", strings.NewReader(`{"name":"test-chain","steps":[{"provider_id":"custom","model":"mock-model"}]}`)))
+	if comboRec.Code != http.StatusCreated {
+		t.Fatalf("create combo failed: %d %s", comboRec.Code, comboRec.Body.String())
+	}
+
+	testRec := httptest.NewRecorder()
+	handler.ServeHTTP(testRec, httptest.NewRequest(http.MethodPost, "/api/gateway/combos/test-chain/test", nil))
+	if testRec.Code != http.StatusOK || !strings.Contains(testRec.Body.String(), `"preview":"OK"`) {
+		t.Fatalf("POST /api/gateway/combos/test-chain/test failed: %d %s", testRec.Code, testRec.Body.String())
+	}
+
+	// 2. Portable data/ migration endpoint (conflict guard + overwrite=true).
+	srcDir := t.TempDir()
+	paths.SetDataDirOverride(srcDir)
+	if err := db.EnsureStore(); err != nil {
+		t.Fatalf("seed source dir: %v", err)
+	}
+	if _, err := db.UpsertCombo(&db.ComboRecord{
+		Name:    "migrated-combo",
+		Enabled: true,
+		Steps:   []db.ComboStep{{ProviderID: "custom", Model: "mock-model"}},
+	}); err != nil {
+		t.Fatalf("seed combo in source dir: %v", err)
+	}
+	db.CloseDBPool()
+
+	// Point back to app data dir and trigger migrate without overwrite (dest already has DB -> 409).
+	_ = app.syncGatewayDataPaths()
+	migBody1, _ := json.Marshal(map[string]any{"source_dir": srcDir, "overwrite": false})
+	migRec1 := httptest.NewRecorder()
+	handler.ServeHTTP(migRec1, httptest.NewRequest(http.MethodPost, "/api/portable/migrate", bytes.NewReader(migBody1)))
+	if migRec1.Code != http.StatusConflict {
+		t.Fatalf("expected 409 conflict without overwrite, got %d (%s)", migRec1.Code, migRec1.Body.String())
+	}
+
+	// Retry with overwrite=true -> succeeds and copies cloud_accounts.db + .mk.
+	migBody2, _ := json.Marshal(map[string]any{"source_dir": srcDir, "overwrite": true})
+	migRec2 := httptest.NewRecorder()
+	handler.ServeHTTP(migRec2, httptest.NewRequest(http.MethodPost, "/api/portable/migrate", bytes.NewReader(migBody2)))
+	if migRec2.Code != http.StatusOK || !strings.Contains(migRec2.Body.String(), `"ok":true`) {
+		t.Fatalf("expected 200 on portable migrate overwrite=true, got %d (%s)", migRec2.Code, migRec2.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(app.dataDir, "cloud_accounts.db")); err != nil {
+		t.Fatalf("expected destination DB after migrate: %v", err)
+	}
+	migratedCombo, err := db.GetComboByIDOrName("migrated-combo")
+	if err != nil || migratedCombo == nil {
+		t.Fatalf("expected migrated combo in destination DB, got err=%v", err)
 	}
 }

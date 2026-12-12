@@ -159,7 +159,7 @@ export function getCommandRiskMeta(
       label: "Orta-Yüksek Risk — Kontrollü Haftalık Sayaç Başlatıcı",
       summary: "Seçili hesaplara tek seferlik hafif prompt ile 7 günlük sayacı başlatır.",
       detail:
-        "Arka planda gizli döngü kurmaz. Yalnızca sizin onayınızla, hesap başına 60sn zorunlu soğuma aralığı ve tek seferde en fazla 3 hesap sınırıyla resmi agy CLI üzerinden en hafif modeli çalıştırır; 429 gelirse anında durur ve başlangıç CLI hesabınızı geri yükler.",
+        "Arka planda gizli döngü kurmaz. Yalnızca sizin onayınızla, hesap başına en az 30sn (varsayılan 60sn) zorunlu bekleme aralığıyla resmi agy CLI üzerinden en hafif modeli çalıştırır; 429 gelirse anında durur ve başlangıç CLI hesabınızı geri yükler.",
       pillClass: "border-destructive/40 bg-destructive/10 text-destructive",
     };
   }
@@ -419,11 +419,16 @@ export const KEYBOARD_SHORTCUTS: KeyboardShortcutSpec[] = [
   },
   {
     keys: ["Alt", "3"],
+    label: "Kullanım & Loglar",
+    description: "Hesap havuzu kota ve kullanım analizi ekranına geçer",
+  },
+  {
+    keys: ["Alt", "4"],
     label: "Komut Merkezi",
     description: "Komut Merkezi ekranına geçer",
   },
   {
-    keys: ["Alt", "4"],
+    keys: ["Alt", "5"],
     label: "Kısayollar & Yedek",
     description: "Kısayollar & Yedek ekranına geçer",
   },

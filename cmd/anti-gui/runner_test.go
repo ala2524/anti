@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -810,5 +811,50 @@ func TestOpenURLEndpointAllowlistAndAccountChooser(t *testing.T) {
 	}
 	if gotURL != "https://mail.google.com/" || gotOpts.Browser != "chrome" || gotOpts.ProfileDir != "Profile 4" {
 		t.Fatalf("unexpected open-url dispatch: url=%q opts=%+v", gotURL, gotOpts)
+	}
+}
+
+func TestAutoShutdownSkippedWhileProxyRunning(t *testing.T) {
+	shutCh := make(chan struct{}, 1)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	freePort := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+
+	app := NewApp(AppConfig{
+		PortableRoot:             t.TempDir(),
+		AutoShutdownOnDisconnect: true,
+		DisconnectGrace:          50 * time.Millisecond,
+		ShutdownFn: func() {
+			select {
+			case shutCh <- struct{}{}:
+			default:
+			}
+		},
+	})
+	if err := app.proxyMgr.Start("127.0.0.1", freePort, false); err != nil {
+		t.Fatalf("start ephemeral proxy: %v", err)
+	}
+	defer func() { _ = app.proxyMgr.Stop(context.Background()) }()
+	mux := http.NewServeMux()
+	app.registerRoutes(mux)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/lifecycle", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	_ = resp.Body.Close()
+
+	select {
+	case <-shutCh:
+		t.Fatal("expected auto-shutdown to be skipped while proxy is running")
+	case <-time.After(200 * time.Millisecond):
 	}
 }

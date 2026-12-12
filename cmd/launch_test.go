@@ -52,3 +52,26 @@ func TestLaunchClaudeCodexAndEnv(t *testing.T) {
 		t.Fatalf("unexpected launch env output:\n%s", out)
 	}
 }
+
+func TestMergeLaunchEnvAndMissingKeyGuard(t *testing.T) {
+	merged := mergeLaunchEnv(
+		[]string{"Path=C:\\Windows", "openai_api_key=old-val", "FOO=bar"},
+		[]string{"OPENAI_API_KEY=new-val", "ANTHROPIC_BASE_URL=http://127.0.0.1:20128"},
+		true,
+	)
+	joined := strings.Join(merged, "\n")
+	if strings.Contains(joined, "old-val") {
+		t.Fatalf("expected case-insensitive override to drop old-val: %v", merged)
+	}
+	if !strings.Contains(joined, "OPENAI_API_KEY=new-val") || !strings.Contains(joined, "FOO=bar") {
+		t.Fatalf("unexpected merged env: %v", merged)
+	}
+
+	origKey := launchKey
+	launchKey = ""
+	t.Cleanup(func() { launchKey = origKey })
+	t.Setenv("ANTI_API_KEY", "")
+	if _, _, err := executeRootWithOutput(t, "", "launch", "claude"); err == nil {
+		t.Fatal("expected launch claude to fail when both --key and ANTI_API_KEY are empty")
+	}
+}

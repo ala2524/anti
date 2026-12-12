@@ -55,6 +55,37 @@ function formatBucketLabel(unix: number, isDaily: boolean): string {
   return d.toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit" });
 }
 
+function formatLogTimestamp(unix: number): string {
+  const d = new Date(unix * 1000);
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  if (sameDay) {
+    return d.toLocaleTimeString("tr-TR");
+  }
+  return d.toLocaleString("tr-TR", {
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
+function formatDurationSince(iso?: string): string {
+  if (!iso) return "—";
+  const ms = Date.now() - Date.parse(iso);
+  if (!Number.isFinite(ms) || ms < 0) return "az önce";
+  const sec = Math.floor(ms / 1000);
+  if (sec < 60) return `${sec}sn`;
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}dk`;
+  const hr = Math.floor(min / 60);
+  return `${hr}sa ${min % 60}dk`;
+}
+
 export function GatewayUsagePage({
   usage,
   keys,
@@ -83,7 +114,11 @@ export function GatewayUsagePage({
 
   React.useEffect(() => {
     void loadSessions();
-  }, [loadSessions, usage]);
+    const timer = window.setInterval(() => {
+      void loadSessions();
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [loadSessions]);
 
   const handleCloseSession = React.useCallback(
     async (id: string) => {
@@ -478,7 +513,7 @@ export function GatewayUsagePage({
                 {logs.map((l) => (
                   <tr key={l.id} className="border-b border-border/50">
                     <td className="py-1.5 pr-3 text-muted-foreground">
-                      {new Date(l.timestamp * 1000).toLocaleTimeString("tr-TR")}
+                      {formatLogTimestamp(l.timestamp)}
                     </td>
                     <td className="py-1.5 pr-3">
                       {keyNameById.get(l.api_key_id) || l.api_key_id.slice(0, 8)}
@@ -490,18 +525,28 @@ export function GatewayUsagePage({
                     </td>
                     <td className="py-1.5 pr-3">{l.model || "—"}</td>
                     <td className="py-1.5 pr-3">
-                      <Badge
-                        variant={
-                          l.status_code >= 200 && l.status_code < 300
-                            ? "success"
-                            : l.status_code === 429
-                              ? "warning"
-                              : "destructive"
-                        }
-                        className="text-[10px]"
-                      >
-                        {l.status_code}
-                      </Badge>
+                      <div className="flex flex-wrap items-center gap-1">
+                        <Badge
+                          variant={
+                            l.status_code >= 200 && l.status_code < 300
+                              ? "success"
+                              : l.status_code === 429
+                                ? "warning"
+                                : "destructive"
+                          }
+                          className="text-[10px]"
+                        >
+                          {l.status_code}
+                        </Badge>
+                        {l.error_code ? (
+                          <span
+                            title={l.error_code}
+                            className="max-w-[140px] truncate rounded bg-destructive/10 px-1 py-0.5 text-[9.5px] text-destructive"
+                          >
+                            {l.error_code}
+                          </span>
+                        ) : null}
+                      </div>
                     </td>
                     <td className="py-1.5 pr-3">
                       <span className="text-sky-600 dark:text-sky-400">
@@ -576,7 +621,8 @@ export function GatewayUsagePage({
                       {s.in_flight ? "Çalışıyor" : "Hazır"}
                     </Badge>
                     <span className="text-[11px] text-muted-foreground">
-                      {s.turn_count} tur
+                      {s.turn_count} tur · süre {formatDurationSince(s.created_at)} · boşta{" "}
+                      {formatDurationSince(s.last_used_at)}
                     </span>
                   </div>
                   <Button

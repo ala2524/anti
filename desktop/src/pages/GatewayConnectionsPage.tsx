@@ -47,6 +47,7 @@ interface GatewayConnectionsPageProps {
   addCompatOpen: boolean;
   onSetAddCompatOpen: (open: boolean) => void;
   onOpenCodexOAuth: (email?: string) => void;
+  onConnectAntigravity: () => Promise<void>;
   onImportCodexCLI: () => void;
   onCreateCompatConnection: (payload: {
     provider_id: string;
@@ -97,6 +98,7 @@ export function GatewayConnectionsPage({
   addCompatOpen,
   onSetAddCompatOpen,
   onOpenCodexOAuth,
+  onConnectAntigravity,
   onImportCodexCLI,
   onCreateCompatConnection,
   onSelectWorkspace,
@@ -153,7 +155,10 @@ export function GatewayConnectionsPage({
     if (p) {
       setBaseUrl(p.default_base_url);
       setModelsInput((p.default_models ?? []).join(", "));
-      if (!label.trim()) {
+      const isAutoLabel =
+        !label.trim() ||
+        compatPresets.some((x) => x.display_name === label.trim() || x.id === label.trim());
+      if (isAutoLabel) {
         setLabel(p.display_name);
       }
     }
@@ -536,6 +541,17 @@ export function GatewayConnectionsPage({
           <Button
             size="sm"
             variant="outline"
+            onClick={() => void onConnectAntigravity()}
+            disabled={busy}
+            title="Yerel agy acp CLI bağlantısını tek tıkla ekle"
+            className="h-8 gap-1.5 border-sky-500/40 bg-sky-500/10 text-xs hover:bg-sky-500/20"
+          >
+            <Cpu className="h-3.5 w-3.5 text-sky-500" />
+            Antigravity (agy acp) Bağla
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
             onClick={onImportCodexCLI}
             disabled={busy}
             className="h-8 gap-1.5 text-xs"
@@ -623,28 +639,30 @@ export function GatewayConnectionsPage({
                     className="h-8 w-full rounded-md border border-border bg-surface-sunken px-2.5 font-mono text-xs text-foreground"
                   />
                 </div>
-                <div className="space-y-1 sm:col-span-2">
-                  <label className="font-medium text-foreground">Base URL (/v1)</label>
-                  <input
-                    required
-                    value={baseUrl}
-                    onChange={(e) => setBaseUrl(e.target.value)}
-                    placeholder="https://api.openai.com/v1"
-                    className="h-8 w-full rounded-md border border-border bg-surface-sunken px-2.5 font-mono text-xs text-foreground"
-                  />
-                </div>
-                <div className="space-y-1 sm:col-span-2">
-                  <label className="font-medium text-foreground">
-                    API Anahtarı {selectedPreset?.auth_kind === "none" ? "(Yerel sunucu için boş bırakılabilir)" : ""}
-                  </label>
-                  <input
-                    type="password"
-                    value={credInput}
-                    onChange={(e) => setCredInput(e.target.value)}
-                    placeholder={selectedPreset?.auth_kind === "none" ? "İsteğe bağlı" : "sk-..."}
-                    className="h-8 w-full rounded-md border border-border bg-surface-sunken px-2.5 font-mono text-xs text-foreground"
-                  />
-                </div>
+                {selectedPreset?.adapter !== "antigravity_acp" ? (
+                  <div className="space-y-1 sm:col-span-2">
+                    <label className="font-medium text-foreground">Base URL (/v1)</label>
+                    <input
+                      required={selectedPreset?.adapter !== "antigravity_acp"}
+                      value={baseUrl}
+                      onChange={(e) => setBaseUrl(e.target.value)}
+                      placeholder="https://api.openai.com/v1"
+                      className="h-8 w-full rounded-md border border-border bg-surface-sunken px-2.5 font-mono text-xs text-foreground"
+                    />
+                  </div>
+                ) : null}
+                {selectedPreset?.adapter !== "antigravity_acp" && selectedPreset?.auth_kind !== "none" ? (
+                  <div className="space-y-1 sm:col-span-2">
+                    <label className="font-medium text-foreground">API Anahtarı</label>
+                    <input
+                      type="password"
+                      value={credInput}
+                      onChange={(e) => setCredInput(e.target.value)}
+                      placeholder="sk-..."
+                      className="h-8 w-full rounded-md border border-border bg-surface-sunken px-2.5 font-mono text-xs text-foreground"
+                    />
+                  </div>
+                ) : null}
                 <div className="space-y-1 sm:col-span-2">
                   <label className="font-medium text-foreground">
                     Varsayılan Modeller (virgülle ayırın, isteğe bağlı)

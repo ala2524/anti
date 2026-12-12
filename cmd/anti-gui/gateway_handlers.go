@@ -78,6 +78,7 @@ func (a *App) registerGatewayRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/gateway/combos", a.handleGatewayCombosList)
 	mux.HandleFunc("POST /api/gateway/combos", a.handleGatewayCombosCreate)
 	mux.HandleFunc("PATCH /api/gateway/combos/{id}", a.handleGatewayComboPatch)
+	mux.HandleFunc("POST /api/gateway/combos/{id}/test", a.handleGatewayComboTest)
 	mux.HandleFunc("DELETE /api/gateway/combos/{id}", a.handleGatewayComboDelete)
 
 	mux.HandleFunc("GET /api/gateway/proxy/status", a.handleGatewayProxyStatus)
@@ -1009,7 +1010,7 @@ func (a *App) handleGatewayUsage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	logs, err := db.ListRecentProxyUsageLogs(50, keyID)
+	logs, err := db.ListRecentProxyUsageLogsSince(50, keyID, since)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -1153,6 +1154,121 @@ func (a *App) handleGatewayComboDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
+}
+
+func (a *App) handleGatewayComboTest(w http.ResponseWriter, r *http.Request) {
+	if err := a.syncGatewayDataPaths(); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	combo, err := db.GetComboByIDOrName(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	if len(combo.Steps) == 0 {
+		writeError(w, http.StatusBadRequest, "combo adımı tanımlı değil")
+		return
+	}
+	conns, err := db.ListProviderConnections("")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	probeBody, _ := json.Marshal(map[string]any{
+		"model":      "combo/" + combo.Name,
+		"max_tokens": 16,
+		"messages": []map[string]any{
+			{"role": "user", "content": "Reply with OK"},
+		},
+	})
+	testKey := &db.APIKeyRecord{
+		ID:          "gui-combo-test",
+		RoutingMode: "sticky_drain",
+	}
+	orderedSteps := combo.Steps
+	if strings.EqualFold(strings.TrimSpace(combo.Strategy), "smart_orchestrate") {
+		orderedSteps = proxy.OrderComboStepsForSmartOrchestration(combo.Steps, probeBody, conns, testKey)
+	}
+
+	started := time.Now()
+	var lastErr error
+	var failReasons []string
+	ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
+	defer cancel()
+
+	for _, step := range orderedSteps {
+		var stepConns []db.ProviderConnection
+		for _, c := range conns {
+			if !strings.EqualFold(c.ProviderID, step.ProviderID) {
+				continue
+			}
+			if step.ConnectionID != "" && c.ID != step.ConnectionID {
+				continue
+			}
+			stepConns = append(stepConns, c)
+		}
+		if len(stepConns) == 0 {
+			failReasons = append(failReasons, step.ProviderID+"/"+step.Model+": bağlantı yok")
+			continue
+		}
+		cands, selErr := proxy.SelectCandidates(testKey, step.ProviderID, step.Model, stepConns)
+		if selErr != nil {
+			failReasons = append(failReasons, step.ProviderID+"/"+step.Model+": "+selErr.Error())
+			continue
+		}
+		adapter, aErr := provider.GetAdapter(cands[0].Adapter)
+		if aErr != nil {
+			failReasons = append(failReasons, step.ProviderID+"/"+step.Model+": "+aErr.Error())
+			continue
+		}
+		for _, cand := range cands {
+			out, execErr := adapter.ExecuteChat(ctx, &cand, probeBody, step.Model, false)
+			if execErr != nil {
+				lastErr = execErr
+				failReasons = append(failReasons, step.ProviderID+"/"+step.Model+": "+execErr.Error())
+				continue
+			}
+			if out != nil && out.Body != nil {
+				_ = out.Body.Close()
+			}
+			preview := ""
+			if out != nil && len(out.JSONBody) > 0 {
+				var parsed struct {
+					Choices []struct {
+						Message struct {
+							Content string `json:"content"`
+						} `json:"message"`
+					} `json:"choices"`
+				}
+				if json.Unmarshal(out.JSONBody, &parsed) == nil && len(parsed.Choices) > 0 {
+					preview = strings.TrimSpace(parsed.Choices[0].Message.Content)
+				}
+			}
+			status := http.StatusOK
+			if out != nil && out.StatusCode > 0 {
+				status = out.StatusCode
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":         true,
+				"status":     status,
+				"provider":   cand.ProviderID,
+				"model":      step.Model,
+				"workspace":  cand.WorkspaceName,
+				"latency_ms": time.Since(started).Milliseconds(),
+				"preview":    preview,
+			})
+			return
+		}
+	}
+
+	errMsg := "combo testi başarısız"
+	if len(failReasons) > 0 {
+		errMsg = strings.Join(failReasons, "; ")
+	} else if lastErr != nil {
+		errMsg = lastErr.Error()
+	}
+	writeError(w, http.StatusBadGateway, errMsg)
 }
 
 func (a *App) handleGatewaySessionsList(w http.ResponseWriter, r *http.Request) {

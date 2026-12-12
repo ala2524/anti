@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/ala2524/anti/internal/db"
 )
 
 func setupGatewayCLITestDB(t *testing.T) string {
@@ -82,5 +84,26 @@ func TestGatewayCLICommands(t *testing.T) {
 	rmOut := runCLIForTest(t, "provider", "remove", "local-ollama", "-y")
 	if !strings.Contains(rmOut, "silindi") {
 		t.Fatalf("unexpected provider remove output: %s", rmOut)
+	}
+}
+
+func TestComboCreateRoleSuffixParsing(t *testing.T) {
+	setupGatewayCLITestDB(t)
+
+	out := runCLIForTest(
+		t,
+		"combo", "create",
+		"--name", "role-demo",
+		"--steps", "codex/gpt-5.4:code,antigravity/gemini-4-carbon-low:fast",
+	)
+	if !strings.Contains(out, "combo/role-demo") {
+		t.Fatalf("unexpected combo create output: %s", out)
+	}
+	rec, err := db.GetComboByIDOrName("role-demo")
+	if err != nil {
+		t.Fatalf("GetComboByIDOrName failed: %v", err)
+	}
+	if len(rec.Steps) != 2 || rec.Steps[0].Role != "code" || rec.Steps[1].Role != "fast" || rec.Steps[0].Model != "gpt-5.4" {
+		t.Fatalf("unexpected parsed combo steps: %+v", rec.Steps)
 	}
 }
