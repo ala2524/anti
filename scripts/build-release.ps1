@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$Version = "v1.0.5",
+    [string]$Version = "v1.0.6",
     [string]$OutDir = "dist",
     [switch]$SkipZip
 )

@@ -264,7 +264,33 @@ export function GatewayKeysPage({
       }
     }
     for (const entry of availableCatalog) {
-      if (entry.providerId !== "codex" && entry.connected && entry.models.length > 0) {
+      if (entry.providerId === "codex" || !entry.connected || entry.models.length === 0) {
+        continue;
+      }
+      if (entry.providerId === "antigravity") {
+        const agyPreferred: Array<{ candidates: string[]; role: string }> = [
+          { candidates: ["claude-opus-4-6-thinking", "claude-opus-4-5-high", "claude-opus-4-5-medium"], role: "plan" },
+          { candidates: ["claude-sonnet-4-6", "claude-sonnet-4-5-medium", "gemini-4-neon"], role: "code" },
+          { candidates: ["gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon-low"], role: "debug" },
+          { candidates: ["gemini-3-flash", "gemini-2.5-flash", "gemini-3.1-flash-lite"], role: "fast" },
+        ];
+        let added = 0;
+        for (const slot of agyPreferred) {
+          const match = slot.candidates.find((c) =>
+            entry.models.some((m) => m.toLowerCase() === c.toLowerCase()),
+          );
+          if (match && !next.some((s) => s.provider_id === "antigravity" && s.model === match)) {
+            next.push({ provider_id: "antigravity", model: match, role: slot.role });
+            added++;
+          }
+        }
+        if (added === 0) {
+          const roles = ["plan", "code", "debug", "fast"];
+          for (let i = 0; i < Math.min(4, entry.models.length); i++) {
+            next.push({ provider_id: "antigravity", model: entry.models[i], role: roles[i] });
+          }
+        }
+      } else {
         next.push({ provider_id: entry.providerId, model: entry.models[0] });
       }
     }
