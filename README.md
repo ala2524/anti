@@ -1,15 +1,30 @@
 # anti
 
-Multi-account CLI for [Antigravity](https://antigravity.google/) products:
+Multi-account CLI (`anti`), standalone desktop control panel (`anti-gui`), and local OpenAI/Anthropic-compatible API Gateway (`v1.2.0`) for [Antigravity](https://antigravity.google/) and multi-provider coding workflows:
 
 - **Antigravity CLI** (`agy`)
 - **Antigravity IDE**
-- **Antigravity** desktop
+- **Antigravity** Desktop 2.0
+- **Local API Gateway** (`127.0.0.1:20128/v1` — OpenAI & Anthropic protocols, Codex OAuth workspaces, Antigravity ACP bridge, Smart Combos, and OpenAI-compatible providers)
 
-Manage Google accounts, quotas, and session switching from a single static binary. Own encrypted local store — no other apps required for login or account management.
+Manage accounts, live quotas, session switching, and local API routing from pure-Go static binaries backed by an AES-256-GCM encrypted SQLite store — zero external runtime dependencies.
 
 **Module:** [`github.com/ala2524/anti`](https://github.com/ala2524/anti)  
 *(Maintained by [@ala2524](https://github.com/ala2524))*
+
+---
+
+## Key Features (`v1.0` → `v1.2.0`)
+
+- **Antigravity Multi-Account & ACP Bridge** — Google OAuth (`anti login`), OS credential store + `state.vscdb` switching across `agy` CLI, IDE, and Desktop 2.0, plus pooled `agy acp` stdio sessions (hidden Windows console, auto-respawn, and live active-model session monitoring in `anti-gui`).
+- **Model-Group-Aware Quota Routing** — Evaluates `Gemini Models` and `Claude & GPT Models` quota groups independently so an exhausted Gemini bucket never blocks available Claude/GPT capacity (and vice versa).
+- **Opt-in Safe Antigravity Auto-Switch** — Off by default; when enabled via GUI or `ANTI_ANTIGRAVITY_AUTO_SWITCH=true`, automatically switches `agy` to the highest-remaining healthy alternate account on pre-exhaustion or `429` (`credstore.lock`, stale ACP teardown, audit log, strict 3-switches/hour safety cap, skipping `blocked`/`validation_required`/`reauth_required`/cooldown accounts).
+- **Pre-Exhaustion Quota Shield** — Passively reads `x-codex-*` response quota headers and enforces a configurable minimum quota floor (`quota_shield_pct`, default `5%`) so traffic shifts to backup workspaces/providers before official accounts hit `0%` send-lock.
+- **Windows System Tray & Single-Instance Mode** — Pure-Go Win32 system tray (`--tray`, Open Panel, Start/Stop Gateway, Quit) with single-instance focus/activation so the local gateway keeps running without open browser tabs.
+- **Smart Combos & Fast-Lane Orchestration** — Reusable `combo/<name>` model chains supporting `fallback` and `smart_orchestrate` (complexity + quota-aware ordering across `plan`, `code`, `debug`, and `fast` roles), click-to-add step builder, and `Fast-Lane` lightweight prompt offloading.
+- **Codex Multi-Workspace Pool & Anti-Ban Routing** — Connect Codex OAuth via browser profile/incognito PKCE (or `anti provider import-codex-cli`), discover shared workspaces (`ChatGPT-Account-ID`), and route with `sticky_drain` (quota-ordered workspace pinning until cooldown/threshold) or `pinned` / `quota_aware` / `round_robin` / `fallback` modes.
+- **OpenAI & Anthropic Local Gateway + `anti launch`** — Serves `/v1/models`, `/v1/chat/completions`, `/v1/responses`, and `/v1/messages` with controlled local `anti_sk_...` keys (sliding-window RPM + UTC daily limits) and one-command tool launching (`anti launch claude|codex|opencode|zcode`).
+- **Hardened Security & Portable Isolation** — AES-256-GCM at-rest encryption (`anti_enc_v1:` + legacy `agm_enc_v1:`), loopback-only GUI/proxy binding, session CSRF protection (`X-Anti-Token`), SSRF guards, cross-process `credstore.lock`, singleflight token refresh, circuit breakers, 1-click portable `data/` migration, and encrypted `.zip` backups.
 
 ---
 
@@ -19,7 +34,7 @@ Manage Google accounts, quotas, and session switching from a single static binar
 go install github.com/ala2524/anti@latest
 ```
 
-Or from a clone of this repository:
+Or build from source (**Go 1.26+**; works on **Windows**, **macOS**, and **Linux**):
 
 ```bash
 git clone https://github.com/ala2524/anti.git
@@ -37,12 +52,7 @@ On Windows, build the GUI control panel without a background console window:
 go build -ldflags "-H=windowsgui" -o anti-gui.exe ./cmd/anti-gui
 ```
 
-Requires **Go 1.26+** to build. Runs on **macOS**, **Linux**, and **Windows**.
-
-```bash
-anti help
-anti version
-```
+Prebuilt Windows portable bundles (`anti-v1.2.0-windows-amd64.zip`) are also published on [GitHub Releases](https://github.com/ala2524/anti/releases).
 
 ### Environment
 
@@ -50,6 +60,7 @@ anti version
 |----------|---------|
 | `ANTI_DATA_DIR` | Data directory (default `~/.antigravity-agent`) |
 | `ANTI_DB_PATH` | Full path to `cloud_accounts.db` |
+| `ANTI_ANTIGRAVITY_AUTO_SWITCH` | Override opt-in Antigravity auto-switch (`true` \| `false`) |
 | `AGM_DATA_DIR` | Legacy alias for `ANTI_DATA_DIR` |
 | `AGM_DB_PATH` | Legacy alias for `ANTI_DB_PATH` |
 | `ANTIGRAVITY_AGENT_DIR` | Legacy alias for agent data directory |
@@ -175,7 +186,7 @@ Created automatically on first use.
 Run `anti` and `anti-gui.exe` completely self-contained from a folder or USB drive without reading or writing `~/.antigravity-agent/`:
 
 ```plaintext
-anti-v1.0.0-windows-amd64/
+anti-v1.2.0-windows-amd64/
 ├── anti.exe
 ├── anti-gui.exe
 ├── anti.portable        # marker file enabling portable mode
@@ -203,15 +214,15 @@ When Portable Mode or `--data-dir` is active, `anti` enforces strict isolation a
 
 ## Desktop GUI (`anti-gui.exe`)
 
-`anti-gui.exe` is a pure-Go standalone desktop control panel (zero external runtime dependencies) with an embedded React + TypeScript + Tailwind UI that wraps `anti.exe`:
+`anti-gui.exe` is a pure-Go standalone desktop control panel (zero external runtime dependencies) with an embedded React + TypeScript + Tailwind UI:
 
-- **Priority-ordered workflow** — `1. Kurulum & PATH` (one-click Windows User `PATH` setup & uninstall + portable folder controls), `2. Hesaplar & View Usage` (tier-sorted account list, live 5h & weekly usage/reset timers, 1-click CLI/IDE switch, passwordless account pool & sequential OAuth login), `3. Komut Merkezi` (dynamic `--help` buttons, parameter forms, live streaming terminal with Stop/Copy/Clear), and `4. Takma Ad & Yedek` (aliases + full `.zip` portable backup)
-- **Top-level `API Gateway` workspace tab** — switch between `Antigravity` and `API Gateway` from the titlebar to manage OpenAI Codex OAuth + multi-workspace (`ChatGPT-Account-ID`) connections, any OpenAI-compatible provider (`openai`, `openrouter`, `deepseek`, `groq`, `mistral`, `xai`, `together`, `ollama`, `lmstudio`, or custom `base_url`), controlled local `anti_sk_...` API keys, and the `127.0.0.1:20128/v1` proxy server
-- **Live Antigravity open/close sync** — monitors Antigravity IDE/2.0 process state every ~2s so manual open/close stays synchronized with GUI controls, and prompts before restarting an open IDE
-- **Safety guardrails & risk badges** — displays clear risk badges (`En Güvenli`, `Düşük Risk`, `Orta Risk`, `Orta-Yüksek Risk`), enforces 429 cooldowns & token reuse, and keeps opt-in `anti warmup` collapsed by default with `--delay >= 30s` pacing
+- **Antigravity Workspace** — Setup & Windows `PATH` installer, portable `data/` migration & `.zip` backups, tier-sorted account cards with live 5h/weekly usage rings, 1-click CLI/IDE switch, usage/log analytics, and dynamic `--help` Command Center.
+- **API Gateway Workspace** — Manage OpenAI Codex OAuth + multi-workspace pools, Google Antigravity (`agy acp`) with grouped quota windows + live ACP session/model viewer + opt-in auto-switch, OpenAI-compatible providers (`openrouter`, `deepseek`, `groq`, `mistral`, `xai`, `together`, `ollama`, `lmstudio`, or custom `base_url`), `anti_sk_...` keys, Quota Shield (`quota_shield_pct`), Smart Combos, and live request/token/cost dashboards.
+- **Background System Tray & Safety Sync** — Run quietly via `--tray` (Win32 tray menu), synchronize live Antigravity IDE/2.0 process state, and enforce risk badges, 429 cooldowns, token reuse, and opt-in `warmup` pacing (`--delay >= 30s`).
 
 ```powershell
 .\anti-gui.exe                       # auto-detect anti.exe + portable config, open app window
+.\anti-gui.exe --tray                # start minimized in Windows System Tray
 .\anti-gui.exe --no-open --port 9090 # serve on 127.0.0.1:9090 without launching browser
 .\anti-gui.exe --portable            # force portable mode
 .\anti-gui.exe --data-dir D:\anti-db # use explicit data directory
@@ -255,16 +266,16 @@ Restarting IDE/desktop after `switch` is best-effort. Token injection still appl
 
 ## Security
 
-- Tokens encrypted at rest with **AES-256-GCM** (`anti_enc_v1:…`, also transparently decrypts legacy `agm_enc_v1:…`)
+- Tokens & gateway credentials encrypted at rest with **AES-256-GCM** (`anti_enc_v1:…`, also transparently decrypts legacy `agm_enc_v1:…`)
 - Master key in `.mk` — keep `~/.antigravity-agent` private (`0700` / `0600`)
 - Do not commit `.mk`, databases, or export files
-- Uses the public Antigravity OAuth client (same as the official apps)
+- Loopback-only GUI & proxy (`127.0.0.1`) with session CSRF tokens (`X-Anti-Token`) and SSRF host validation
 
 ---
 
-## Modular API Gateway (Codex OAuth + Workspaces + OpenAI-Compatible Providers)
+## Modular API Gateway (`127.0.0.1:20128/v1`)
 
-Alongside Antigravity (`agy` / IDE / Desktop 2.0), `anti` includes a localhost-only (`127.0.0.1:20128/v1`) OpenAI-compatible API Gateway with AES-256-GCM encrypted credential storage:
+Run a local OpenAI- & Anthropic-compatible gateway across Antigravity ACP, OpenAI Codex OAuth workspaces, and OpenAI-compatible providers:
 
 ```bash
 # 1. Connect OpenAI Codex via email + browser profile / incognito PKCE OAuth
@@ -281,18 +292,19 @@ anti provider add openrouter --name work-or --api-key <key>
 anti provider add ollama --name local-ollama --models qwen2.5-coder
 anti provider test work-or
 
-# 3. Create controlled local API keys (`anti_sk_...`)
-anti key create --name cursor-work --mode pinned --connection you@gmail.com --rpm 20 --daily-limit 300 --min-quota 10
-anti key list
-anti key pause cursor-work
+# 3. Create controlled local API keys (`anti_sk_...`) and named model combos
+anti key create --name cursor-work --mode sticky_drain --rpm 20 --daily-limit 300 --min-quota 10
+anti combo create --name smart-mix --strategy smart_orchestrate --steps "codex/gpt-5.6-sol,antigravity/claude-sonnet-5-5-medium"
 
-# 4. Run the local OpenAI-compatible proxy (`/v1/models`, `/v1/chat/completions`, `/v1/responses`)
+# 4. Run the local OpenAI & Anthropic gateway and launch clients directly
 anti proxy start --port 20128
-anti proxy test --key anti_sk_... --model codex/gpt-5.6-sol
+anti proxy test --key anti_sk_... --model combo/smart-mix
+anti launch claude --key anti_sk_... --model combo/smart-mix
 ```
 
-- **Routing modes:** `pinned` (default — strictly pinned connection/workspace, no silent failover), `quota_aware`, `round_robin`, and `fallback` (priority-ordered failover across Codex and OpenAI-compatible providers on 429/overload cooldown).
-- **Safety guardrails:** single-flight mutex around rotating Codex refresh tokens, automatic 429/SSE-overload cooldowns, sliding-window RPM + UTC daily request limits, and metadata-only usage logs (`proxy_usage_logs`).
+- **Endpoints:** `/v1/models`, `/v1/chat/completions`, `/v1/responses`, `/v1/messages` (Anthropic Messages API bridge).
+- **Routing modes:** `pinned` (default — strictly pinned connection/workspace), `sticky_drain` (highest-quota workspace pinned until threshold/cooldown), `quota_aware`, `round_robin`, and `fallback` (priority-ordered failover on 429/overload cooldown).
+- **Guardrails:** model-group-aware Antigravity routing, opt-in 3/hr auto-switch, pre-exhaustion quota shield (`quota_shield_pct`), single-flight OAuth refresh mutex, circuit breakers, sliding-window RPM + UTC daily request limits, and metadata-only usage logs (`proxy_usage_logs`).
 
 ---
 
@@ -319,7 +331,9 @@ anti proxy test --key anti_sk_... --model codex/gpt-5.6-sol
 | `watch` | Live monitoring (`--interval >= 60`) |
 | `provider` | Manage Codex OAuth workspaces & OpenAI-compatible providers |
 | `key` | Create, pause, resume, revoke, and audit local `anti_sk_...` keys |
-| `proxy` | Run/inspect local `127.0.0.1:20128/v1` OpenAI-compatible gateway |
+| `combo` | Create, inspect, and test `combo/<name>` model chains |
+| `proxy` | Run/inspect local `127.0.0.1:20128/v1` OpenAI/Anthropic gateway |
+| `launch` | Launch CLI clients (`claude`, `codex`, `opencode`, `zcode`) pre-wired to the gateway |
 | `version` | Print version, commit, and build date |
 | `help` | Help |
 
@@ -368,15 +382,21 @@ Build a self-contained Windows `amd64` portable release bundle (`dist/anti-<Vers
 ├── go.mod                 # module github.com/ala2524/anti
 ├── cmd/
 │   ├── root.go            # CLI commands & global flags
-│   └── anti-gui/          # pure-Go standalone desktop control panel
+│   └── anti-gui/          # pure-Go standalone desktop control panel + tray
+├── desktop/               # React 18 + TypeScript + Vite + Tailwind GUI source
 ├── internal/
-│   ├── api/               # OAuth, refresh, quota
+│   ├── api/               # OAuth, refresh, live quota
+│   ├── apikey/            # local anti_sk_ auth, RPM & daily policy
+│   ├── browser/           # Chromium profile & incognito launcher
 │   ├── credstore/         # OS credential store
-│   ├── crypto/            # master key + AES-GCM
-│   ├── db/                # SQLite + IDE inject
+│   ├── crypto/            # master key + AES-256-GCM
+│   ├── db/                # SQLite + IDE inject + gateway/usage stores
+│   ├── device/            # device verification helpers
 │   ├── paths/             # standard & portable data paths
 │   ├── process/
 │   ├── proto/
+│   ├── provider/          # Codex OAuth pool, Antigravity ACP & OpenAI-compat adapters
+│   ├── proxy/             # 127.0.0.1:20128 gateway, router, quota shield & auto-switch
 │   ├── target/            # agy | ide | all
 │   ├── version/           # build-time version metadata
 │   └── aliases/
